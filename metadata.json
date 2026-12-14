@@ -1,0 +1,8 @@
+{
+  "name": "Remix Turbo Road 16",
+  "description": "Jogo de corrida arcade vertical 2D estilo 16-bit SNES inspirado em Road Fighter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
