@@ -1,5 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Music, SkipBack, SkipForward, Upload, Gauge, Trash2 } from 'lucide-react';
+import {
+  Music,
+  SkipBack,
+  SkipForward,
+  Upload,
+  Gauge,
+  Trash2,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import { RadioStateSnapshot } from '../game/audio';
 import {
   HudBannerTone,
@@ -505,6 +514,7 @@ interface GameHudProps {
   sfxMuted?: boolean;
   engineMuted?: boolean;
   crtEnabled?: boolean;
+  isFullscreen?: boolean;
   gamepadActive?: boolean;
   centerWarningsOnly?: boolean;
   radioState?: RadioStateSnapshot;
@@ -514,6 +524,7 @@ interface GameHudProps {
   onToggleBgm?: () => void;
   onToggleSfx?: () => void;
   onToggleEngineMute?: () => void;
+  onToggleFullscreen?: () => void;
   onPrevTrack?: () => void;
   onNextTrack?: () => void;
   onRequestLoadMp3?: () => void;
@@ -527,6 +538,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   hud,
   bgmMuted = false,
   engineMuted = false,
+  isFullscreen = false,
   gamepadActive = false,
   centerWarningsOnly = false,
   radioState,
@@ -535,6 +547,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onRadioPanelOpenChange,
   onToggleBgm,
   onToggleEngineMute,
+  onToggleFullscreen,
   onPrevTrack,
   onNextTrack,
   onRequestLoadMp3,
@@ -674,154 +687,173 @@ export const GameHud: React.FC<GameHudProps> = ({
         />
       )}
 
-      {/* 1. HUD MINIMALISTA FLUTUANTE (top: 8px, left: 10px, right: 10px, pointer-events: none) */}
+      {/* 1. FAIXA SUPERIOR COMPACTA HORIZONTAL (Rank/KM à esquerda | Cronômetro + Dano/HP no centro | Música, Tela Cheia e Pause à direita) */}
       <div
         ref={topBarClusterRef}
-        style={{
-          position: 'absolute',
-          top: '8px',
-          left: '10px',
-          right: '10px',
-          pointerEvents: 'none',
-        }}
-        className="z-20 flex flex-col"
+        className="pointer-events-none absolute top-2 inset-x-2.5 sm:inset-x-4 z-20 flex flex-col"
       >
-        <div className="grid grid-cols-[1fr_auto_1fr] items-start gap-1.5">
-          {/* TOPO ESQUERDA: Pontuação/Distância (KM e %) e RANK/ALVO em linha compacta */}
-          <div className="flex flex-col items-start min-w-0">
-            <div className="inline-flex flex-col rounded-lg bg-slate-950/80 border border-white/15 px-2 py-1 shadow-sm max-w-full">
-              <div className="flex items-baseline gap-1.5 leading-none">
-                <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-amber-300/95 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-                  {hud.score.toString().padStart(6, '0')}
-                </span>
-                <span className="whitespace-nowrap font-arcade text-[9.5px] font-semibold leading-none text-slate-200/90 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-                  {hud.mode === 'endless'
-                    ? `${hud.totalDistanceKm.toFixed(1)} KM`
-                    : `${hud.totalDistanceKm.toFixed(1)} KM · ${progressPct}%`}
-                </span>
-              </div>
-
-              {!isBriefingVisible &&
-              ((hud.mode === 'arcade' && !hud.bonusTrackId && hud.liveRank !== undefined) ||
-                (hud.mode === 'arcade' && !hud.bonusTrackId && hud.campaignObjective)) ? (
-                <div className="mt-0.5 flex flex-wrap items-center gap-1 font-arcade text-[9px] leading-none tabular-nums">
-                  {hud.mode === 'arcade' && !hud.bonusTrackId && hud.liveRank !== undefined ? (
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+          {/* TOPO ESQUERDA: Rank + KM em faixa horizontal compacta */}
+          <div className="flex items-center justify-start min-w-0">
+            <div className="inline-flex items-center gap-2 rounded-lg bg-[#0B0F14]/88 border border-white/15 px-2.5 py-1.5 shadow-sm max-w-full">
+              {hud.mode === 'arcade' && !hud.bonusTrackId && hud.liveRank !== undefined ? (
+                <span
+                  data-testid="hud-the-run-rank"
+                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 font-arcade text-[10.5px] font-bold leading-none tabular-nums transition-colors ${
+                    hud.rankPassEvent
+                      ? 'bg-emerald-500/35 text-emerald-200 animate-pulse'
+                      : hud.rankTarget !== undefined && hud.liveRank <= hud.rankTarget
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  <span>RANK #{hud.liveRank}</span>
+                  {hud.rankPassEvent && (
                     <span
-                      data-testid="hud-the-run-rank"
-                      className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1 py-[1px] font-bold leading-none transition-colors ${
-                        hud.rankPassEvent
-                          ? 'bg-emerald-500/35 text-emerald-200 animate-pulse'
-                          : hud.rankTarget !== undefined && hud.liveRank <= hud.rankTarget
-                          ? 'text-emerald-300'
-                          : 'text-slate-100/95'
-                      }`}
+                      data-testid="hud-rank-pass-delta"
+                      className="text-[8.5px] text-emerald-300"
                     >
-                      <span>RANK #{hud.liveRank}/100</span>
-                      {hud.rankPassEvent && (
-                        <span
-                          data-testid="hud-rank-pass-delta"
-                          className="text-[8px] text-emerald-300"
-                        >
-                          #{hud.rankPassEvent.fromRank}→#{hud.rankPassEvent.toRank}
-                        </span>
-                      )}
+                      #{hud.rankPassEvent.fromRank}→#{hud.rankPassEvent.toRank}
                     </span>
-                  ) : hud.mode === 'arcade' && !hud.bonusTrackId && hud.campaignObjective ? (
-                    <span
-                      data-testid="campaign-objective-hud"
-                      className={`whitespace-nowrap font-bold drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${
-                        hud.campaignObjective.met
-                          ? 'text-emerald-300/90'
-                          : hud.campaignObjective.kind === 'target_time'
-                          ? 'text-rose-200/85'
-                          : 'text-slate-200/85'
-                      }`}
-                    >
-                      {hud.campaignObjective.kind === 'finish_1st'
-                        ? `POS ${hud.raceTelemetry?.position ?? 1}º/6`
-                        : `ALVO ${formatCareerTime(hud.campaignObjective.targetTimeSec ?? 150)}`}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          {/* TOPO CENTRO: Cronômetro limpo e estrelas de perseguição discretas logo abaixo */}
-          <div className="flex flex-col items-center justify-start">
-            <div className="inline-flex flex-col items-center rounded-lg bg-slate-950/80 border border-white/15 px-2.5 py-1 shadow-sm">
-              {hud.mode === 'time_attack' ? (
-                <div data-testid="time-attack-hud-inline" className="flex items-baseline gap-1.5">
-                  <span className="font-arcade text-[14px] font-bold leading-none tracking-wider text-white tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-                    {formatTimeAttackClock(hud.stageTimeSec)}
-                  </span>
-                  {hud.timeAttackHasGhost &&
-                    hud.timeAttackDeltaSec !== null &&
-                    hud.timeAttackDeltaSec !== undefined && (
-                      <span
-                        data-testid="time-attack-delta"
-                        className={`font-arcade text-[9.5px] font-semibold leading-none tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${
-                          hud.timeAttackDeltaSec <= 0 ? 'text-emerald-300' : 'text-red-300'
-                        }`}
-                      >
-                        {formatGhostDelta(hud.timeAttackDeltaSec)}
-                      </span>
-                    )}
-                </div>
-              ) : hasCheckpointCountdown ? (
-                <div className="flex items-center gap-2">
-                  <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-white tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-                    {formatCompactRaceTimer(hud.stageTimeSec)}
-                  </span>
-                  <span
-                    data-testid="checkpoint-remaining-hud"
-                    className={`font-arcade text-[12px] font-bold leading-none tracking-wider tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${
-                      cpLow
-                        ? 'text-red-400 [animation:pulse_0.5s_ease-in-out_infinite]'
-                        : 'text-cyan-200'
-                    }`}
-                  >
-                    {cpSecs.toString().padStart(2, '0')}s
-                  </span>
-                </div>
+                  )}
+                </span>
+              ) : hud.mode === 'arcade' && !hud.bonusTrackId && hud.campaignObjective ? (
+                <span
+                  data-testid="campaign-objective-hud"
+                  className={`whitespace-nowrap font-arcade text-[10.5px] font-bold leading-none tabular-nums ${
+                    hud.campaignObjective.met
+                      ? 'text-emerald-300'
+                      : hud.campaignObjective.kind === 'target_time'
+                      ? 'text-rose-200'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {hud.campaignObjective.kind === 'finish_1st'
+                    ? `POS ${hud.raceTelemetry?.position ?? 1}º/6`
+                    : `ALVO ${formatCareerTime(hud.campaignObjective.targetTimeSec ?? 150)}`}
+                </span>
               ) : (
-                <span className="font-arcade text-[14px] font-bold leading-none tracking-wider text-white tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-                  {formatCompactRaceTimer(hud.stageTimeSec)}
+                <span className="font-arcade text-[11px] font-bold leading-none tracking-wider text-amber-300 tabular-nums">
+                  {hud.score.toString().padStart(6, '0')}
                 </span>
               )}
 
-              {/* Estrelas de perseguição discretas logo abaixo */}
-              <div
-                data-testid="wanted-hud-bar"
-                aria-label={`Nível de procurado ${activeStars} de 5`}
-                className="mt-0.5 flex items-center gap-0.5"
-              >
-                {[1, 2, 3, 4, 5].map((star) => {
-                  const active = star <= activeStars;
-                  return (
+              <span aria-hidden="true" className="h-3 w-px bg-white/15 shrink-0" />
+
+              <span className="whitespace-nowrap font-arcade text-[10.5px] font-bold leading-none text-slate-100 tabular-nums">
+                {hud.mode === 'endless'
+                  ? `${hud.totalDistanceKm.toFixed(1)} KM`
+                  : `${hud.totalDistanceKm.toFixed(1)} KM · ${progressPct}%`}
+              </span>
+            </div>
+          </div>
+
+          {/* TOPO CENTRO: Cronômetro + Barra de Dano / HP juntos numa única faixa limpa */}
+          <div className="flex flex-col items-center justify-center">
+            <div className="inline-flex items-center gap-2.5 rounded-lg bg-[#0B0F14]/88 border border-white/15 px-3 py-1.5 shadow-sm">
+              {/* Cronômetro */}
+              <div className="flex items-center gap-1.5">
+                {hud.mode === 'time_attack' ? (
+                  <div data-testid="time-attack-hud-inline" className="flex items-baseline gap-1.5">
+                    <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-white tabular-nums">
+                      {formatTimeAttackClock(hud.stageTimeSec)}
+                    </span>
+                    {hud.timeAttackHasGhost &&
+                      hud.timeAttackDeltaSec !== null &&
+                      hud.timeAttackDeltaSec !== undefined && (
+                        <span
+                          data-testid="time-attack-delta"
+                          className={`font-arcade text-[9.5px] font-semibold leading-none tabular-nums ${
+                            hud.timeAttackDeltaSec <= 0 ? 'text-emerald-300' : 'text-red-300'
+                          }`}
+                        >
+                          {formatGhostDelta(hud.timeAttackDeltaSec)}
+                        </span>
+                      )}
+                  </div>
+                ) : hasCheckpointCountdown ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-arcade text-[12.5px] font-bold leading-none tracking-wider text-white tabular-nums">
+                      {formatCompactRaceTimer(hud.stageTimeSec)}
+                    </span>
                     <span
-                      key={star}
-                      className={`text-[9px] leading-none transition-colors ${
-                        active
-                          ? activeStars >= 4
-                            ? 'text-red-400 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] animate-pulse'
-                            : 'text-amber-300 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]'
-                          : 'text-white/20'
+                      data-testid="checkpoint-remaining-hud"
+                      className={`font-arcade text-[11px] font-bold leading-none tabular-nums ${
+                        cpLow
+                          ? 'text-red-400 [animation:pulse_0.5s_ease-in-out_infinite]'
+                          : 'text-cyan-200'
                       }`}
                     >
-                      ★
+                      {cpSecs.toString().padStart(2, '0')}s
                     </span>
-                  );
-                })}
+                  </div>
+                ) : (
+                  <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-white tabular-nums">
+                    {formatCompactRaceTimer(hud.stageTimeSec)}
+                  </span>
+                )}
+
+                {/* Estrelas de perseguição compactas quando ativas */}
+                {activeStars > 0 && (
+                  <div
+                    data-testid="wanted-hud-bar"
+                    aria-label={`Nível de procurado ${activeStars} de 5`}
+                    className="hidden sm:flex items-center gap-0.5"
+                  >
+                    {[1, 2, 3, 4, 5].map((star) => {
+                      const active = star <= activeStars;
+                      return (
+                        <span
+                          key={star}
+                          className={`text-[8.5px] leading-none ${
+                            active
+                              ? activeStars >= 4
+                                ? 'text-red-400 animate-pulse'
+                                : 'text-amber-300'
+                              : 'text-white/15'
+                          }`}
+                        >
+                          ★
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <span aria-hidden="true" className="h-3.5 w-px bg-white/15 shrink-0" />
+
+              {/* Barra de Dano / HP */}
+              <div
+                data-testid="player-hp-bar"
+                className={`flex items-center gap-1.5 ${
+                  hpStyle.isCritical || damagePct >= 75
+                    ? '[animation:pulse_0.5s_ease-in-out_infinite]'
+                    : ''
+                }`}
+              >
+                <span
+                  data-testid="player-hp-value"
+                  className={`whitespace-nowrap font-arcade text-[9.5px] font-bold uppercase tracking-wide leading-none tabular-nums ${damageTextClass}`}
+                >
+                  DANO {damagePct}%
+                </span>
+                <div className="h-[5px] w-14 sm:w-20 overflow-hidden rounded-full bg-white/15">
+                  <div
+                    data-testid="player-hp-fill"
+                    className={`h-full transition-all duration-100 ${damageBarClass}`}
+                    style={{ width: `${damagePct}%` }}
+                  />
+                </div>
               </div>
             </div>
 
-            {/* Indicadores finos opcionais (DESPISTANDO / RIVAL / NEMESIS) — ocultos enquanto o banner da pista estiver visível */}
+            {/* Indicadores finos opcionais (DESPISTANDO / RIVAL / NEMESIS) */}
             {!isBriefingVisible && hud.evadingActive && (
               <div
                 data-testid="evading-hud-bar"
                 aria-label="Despistando a polícia"
-                className="mt-1 flex items-center gap-1 rounded-full bg-slate-950/80 border border-white/15 px-2 py-0.5"
+                className="mt-1 flex items-center gap-1 rounded-full bg-[#0B0F14]/88 border border-white/15 px-2 py-0.5"
               >
                 <span className="font-arcade text-[7.5px] font-bold uppercase tracking-wider text-sky-300">
                   DESPISTANDO
@@ -844,9 +876,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             {!isBriefingVisible && hud.mode === 'takedown' && hud.rival && (
               <div
                 data-testid="rival-hud-bar"
-                className="mt-1 flex items-center gap-1.5 rounded-full bg-slate-950/80 border border-white/15 px-2 py-0.5"
+                className="mt-1 flex items-center gap-1.5 rounded-full bg-[#0B0F14]/88 border border-white/15 px-2 py-0.5"
               >
-                <span className="font-arcade text-[8.5px] font-semibold uppercase tracking-wide text-slate-200/90 truncate max-w-[64px]">
+                <span className="font-arcade text-[8.5px] font-semibold uppercase tracking-wide text-slate-200/90 truncate max-w-[74px]">
                   {hud.rival.name.split(' (')[0]}
                 </span>
                 <div className="h-[2.5px] w-12 overflow-hidden rounded-full bg-white/15">
@@ -876,9 +908,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             {!isBriefingVisible && hud.nemesisHud?.isBonusBoss && (
               <div
                 data-testid="bonus-boss-hud-bar"
-                className="mt-1 flex items-center gap-1.5 rounded-full bg-slate-950/80 border border-white/15 px-2 py-0.5"
+                className="mt-1 flex items-center gap-1.5 rounded-full bg-[#0B0F14]/88 border border-white/15 px-2 py-0.5"
               >
-                <span className="font-arcade text-[8.5px] font-semibold uppercase tracking-wide text-fuchsia-200/90 truncate max-w-[70px]">
+                <span className="font-arcade text-[8.5px] font-semibold uppercase tracking-wide text-fuchsia-200/90 truncate max-w-[74px]">
                   {hud.nemesisHud.name}
                 </span>
                 <div className="h-[2.5px] w-12 overflow-hidden rounded-full bg-white/15">
@@ -902,35 +934,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             )}
           </div>
 
-          {/* TOPO DIREITA: Medidor limpo de DAMAGE + botão de Rádio e Pausa */}
+          {/* TOPO DIREITA: Botões de Música, Tela Cheia e Pause */}
           <div className="flex items-center justify-end gap-1.5">
-            <div className="flex flex-col items-end justify-center rounded-lg bg-slate-950/80 border border-white/15 px-2.5 py-1.5 shadow-sm">
-              {/* Barra slim de DAMAGE (0% a 100%, enchendo de âmbar para vermelho conforme o carro bate) */}
-              <div
-                data-testid="player-hp-bar"
-                className={`flex items-center gap-1.5 ${
-                  hpStyle.isCritical || damagePct >= 75
-                    ? '[animation:pulse_0.5s_ease-in-out_infinite]'
-                    : ''
-                }`}
-              >
-                <span
-                  data-testid="player-hp-value"
-                  className={`whitespace-nowrap font-arcade text-[9px] font-bold uppercase tracking-wide leading-none tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${damageTextClass}`}
-                >
-                  DAMAGE {damagePct}%
-                </span>
-                <div className="h-[4.5px] w-12 sm:w-14 overflow-hidden rounded-full bg-white/15">
-                  <div
-                    data-testid="player-hp-fill"
-                    className={`h-full transition-all duration-100 ${damageBarClass}`}
-                    style={{ width: `${damagePct}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Botão discreto de Rádio / Música (pointer-events-auto) */}
+            {/* Botão Música / Rádio */}
             <button
               type="button"
               tabIndex={-1}
@@ -939,21 +945,48 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 setRadioPanelOpen((prev) => !prev);
               }}
-              aria-label="Abrir rádio e controles de som"
+              aria-label="Abrir rádio e controles de música"
               aria-expanded={radioPanelOpen}
-              title="Rádio / MP3"
+              title="Música / Rádio"
               className={`pointer-events-auto cursor-pointer flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 shadow-sm ${
                 radioPanelOpen
                   ? 'bg-amber-400 border-black text-black'
-                  : radioState?.hasTracks
-                    ? 'bg-slate-950/85 border-amber-400/70 text-amber-300 hover:bg-slate-900'
-                    : 'bg-slate-950/80 border-white/15 text-white/90 hover:bg-slate-900/90 hover:text-white'
+                  : bgmMuted
+                    ? 'bg-[#0B0F14]/86 border-white/15 text-slate-400 hover:text-white'
+                    : radioState?.hasTracks
+                      ? 'bg-[#0B0F14]/88 border-amber-400/70 text-amber-300 hover:bg-slate-900'
+                      : 'bg-[#0B0F14]/88 border-white/15 text-emerald-300 hover:bg-slate-900 hover:text-white'
               }`}
             >
               <Music className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
 
-            {/* Botão compacto de Pausa (pointer-events-auto) */}
+            {/* Botão Tela Cheia (Fullscreen) */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-fullscreen-button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleFullscreen?.();
+              }}
+              aria-pressed={isFullscreen}
+              aria-label={isFullscreen ? 'Sair da tela cheia' : 'Ativar tela cheia'}
+              title="Tela Cheia"
+              className={`pointer-events-auto cursor-pointer flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 shadow-sm ${
+                isFullscreen
+                  ? 'bg-sky-950/90 border-sky-400/60 text-sky-200 hover:bg-sky-900'
+                  : 'bg-[#0B0F14]/88 border-white/15 text-white/90 hover:bg-slate-900 hover:text-white'
+              }`}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            {/* Botão Pause */}
             <button
               type="button"
               tabIndex={-1}
@@ -965,9 +998,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               aria-label="Pausar jogo"
               title="Pausar (P)"
-              className="pointer-events-auto cursor-pointer flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-950/80 border border-white/15 text-white/90 hover:bg-slate-900/90 hover:text-white active:scale-95 transition-colors shadow-sm"
+              className="pointer-events-auto cursor-pointer flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0B0F14]/88 border border-white/15 text-white/90 hover:bg-slate-900 hover:text-white active:scale-95 transition-colors shadow-sm"
             >
-              <span className="font-arcade text-[11px] font-bold tracking-tighter drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+              <span className="font-arcade text-[11px] font-bold tracking-tighter">
                 ||
               </span>
             </button>
@@ -1093,23 +1126,40 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
       <div />
 
-      {/* When Gamepad is active in Portrait (TouchControlsDeck hidden), keep a subtle bottom speed readout */}
+      {/* When Gamepad is active (TouchControlsDeck hidden), keep compact bottom-center horizontal telemetry bar */}
       {gamepadActive ? (
         <div className="flex items-end justify-center pb-2">
-          <div className="flex flex-col items-center drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+          <div className="inline-flex items-center gap-3 rounded-lg bg-[#0B0F14]/88 border border-white/15 px-3 py-1.5 shadow-md">
             <div className="flex items-baseline gap-1">
               <span className="font-arcade text-base font-bold text-white tabular-nums leading-none">
-                {hud.speedKmh}
+                {hud.speedKmh.toString().padStart(3, '0')}
               </span>
-              <span className="font-arcade text-[9px] font-medium text-slate-300/80">km/h</span>
+              <span className="font-arcade text-[8.5px] font-bold text-cyan-300">KM/H</span>
               <span
                 data-testid="speedometer-gear-badge"
-                className="ml-1 font-arcade text-[9px] font-semibold text-amber-300/90"
+                className="ml-1 font-arcade text-[9px] font-bold text-amber-300"
               >
                 {hud.gear}
               </span>
             </div>
-            <ThinRpmMicroBar rpm={hud.rpm} />
+            <div className="flex flex-col gap-0.5">
+              <span className="font-arcade text-[7px] font-bold uppercase tracking-wider text-slate-400 leading-none">
+                RPM
+              </span>
+              <ThinRpmMicroBar rpm={hud.rpm} />
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between gap-2 font-arcade text-[7px] font-bold uppercase leading-none">
+                <span className="text-cyan-300">NITRO</span>
+                <span className="text-cyan-200 tabular-nums">{Math.round(hud.nos)}%</span>
+              </div>
+              <div className="h-[4px] w-16 overflow-hidden rounded-full bg-white/15">
+                <div
+                  className="h-full bg-cyan-400 transition-all duration-75"
+                  style={{ width: `${Math.max(0, Math.min(100, Math.round(hud.nos)))}%` }}
+                />
+              </div>
+            </div>
           </div>
         </div>
       ) : (

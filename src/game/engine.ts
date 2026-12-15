@@ -278,6 +278,12 @@ import {
 } from './trackProfiles';
 import { renderScenery } from './trackScenery';
 import {
+  getPlayableVehicle,
+  isValidPlayableVehicleId,
+  loadSavedPlayableVehicleId,
+  PlayableVehicleId,
+} from './playableCars';
+import {
   Biome3DKind,
   CelShadedRenderer3D,
   createRenderer3DFrameState,
@@ -1892,6 +1898,12 @@ export class RoadFighterEngine {
   private lastTimeMs = 0;
   private lastHudEmitMs = 0;
 
+  private selectedPlayableVehicleId: PlayableVehicleId = loadSavedPlayableVehicleId();
+  private cachedEffectiveCarId: CarId | null = null;
+  private cachedEffectiveVehicleId: PlayableVehicleId | null = null;
+  private cachedEffectiveEconomy: EconomyState | null = null;
+  private cachedEffectiveCarResult: EffectiveCarStatsResult | null = null;
+
   private phase: GamePhase = 'title';
   private settings: GameSettingsWithSprite = {
     mode: 'arcade',
@@ -1899,6 +1911,7 @@ export class RoadFighterEngine {
     difficultySystem: 'standard',
     standardDifficulty: 'medium',
     carId: 'apex_gt96',
+    vehicleId: loadSavedPlayableVehicleId(),
     selectedCarSprite: resolveSelectedPlayerSpriteState('apex_gt96'),
     neonColor: 'green',
     takedownStartStage: 1,
@@ -2288,7 +2301,7 @@ export class RoadFighterEngine {
     this.preloadCanvasFont();
 
     try {
-      this.renderer3d = new CelShadedRenderer3D(canvas);
+      this.renderer3d = new CelShadedRenderer3D(canvas, this.selectedPlayableVehicleId);
     } catch {
       this.renderer3d = null;
     }
@@ -2398,6 +2411,13 @@ export class RoadFighterEngine {
     this.selectedPlayerSprite = resolvedSprite;
     merged.selectedCarSprite = resolvedSprite;
     this.settings = merged;
+    if (
+      partial.vehicleId &&
+      isValidPlayableVehicleId(partial.vehicleId) &&
+      partial.vehicleId !== this.selectedPlayableVehicleId
+    ) {
+      void this.setPlayableVehicle(partial.vehicleId);
+    }
     this.audio.setEngineProfileForCar(nextCarId);
     saveSelectedCarSprite(resolvedSprite);
     if (partial.transmission && this.player) {
@@ -2416,10 +2436,93 @@ export class RoadFighterEngine {
     return this.settings;
   }
 
+  public getPlayableVehicle(): PlayableVehicleId {
+    return this.selectedPlayableVehicleId;
+  }
+
+  public setPlayableVehicle(vehicleId: PlayableVehicleId): Promise<void> {
+    const safeId: PlayableVehicleId = isValidPlayableVehicleId(vehicleId) ? vehicleId : 'torino';
+    this.selectedPlayableVehicleId = safeId;
+    this.settings.vehicleId = safeId;
+    this.cachedEffectiveCarResult = null;
+    return this.renderer3d ? this.renderer3d.setPlayerVehicle(safeId) : Promise.resolve();
+  }
+
+  public rotateShowroom(deltaRad: number): void {
+    this.renderer3d?.rotateShowroomBy(deltaRad);
+  }
+
+  public setShowroomDragging(dragging: boolean): void {
+    this.renderer3d?.setShowroomDragging(dragging);
+  }
+
   private getEffectiveCarResult(): EffectiveCarStatsResult {
-    const baseCar = CAR_SPECS[this.settings.carId] ?? CAR_SPECS.apex_gt96;
+    const carId = this.settings.carId;
+    const vehicleId = this.selectedPlayableVehicleId;
+    if (
+      this.cachedEffectiveCarResult &&
+      this.cachedEffectiveCarId === carId &&
+      this.cachedEffectiveVehicleId === vehicleId &&
+      this.cachedEffectiveEconomy === this.economyState
+    ) {
+      return this.cachedEffectiveCarResult;
+    }
+
+    const baseCar = CAR_SPECS[carId] ?? CAR_SPECS.apex_gt96;
     const equipped = getEquippedPartsForCar(this.economyState, baseCar.id);
-    return computeEffectiveCarStats(baseCar, equipped);
+    const result = computeEffectiveCarStats(baseCar, equipped);
+    const vehicle = getPlayableVehicle(vehicleId);
+    const vPhys = vehicle.physics;
+
+    // Authoritative 6-vehicle physics profile (Velocidade, Aceleração, Curva e Blindagem)
+    result.physics.topSpeedDeltaKmh = vPhys.topSpeedDeltaKmh;
+    result.physics.accelScale *= vPhys.accelMult;
+    result.physics.steerAgilityScale *= vPhys.steerAgilityMult;
+    result.physics.skidRecoveryScale *= vPhys.skidRecoveryMult;
+    result.physics.curveDriftFactor = clamp(
+      result.physics.curveDriftFactor + vPhys.curveDriftDelta,
+      -0.35,
+      0.55
+    );
+    result.physics.nosSpeedBonusKmh = vPhys.nosSpeedBonusKmh;
+    result.physics.armorPenaltyScale = clamp(
+      result.physics.armorPenaltyScale * vPhys.armorPenaltyScale,
+      0.45,
+      1.25
+    );
+    result.physics.takedownDamageMult = clamp(
+      result.physics.takedownDamageMult * vPhys.takedownDamageMult,
+      0.75,
+      1.75
+    );
+    result.physics.impactWeightMult = clamp(
+      (result.physics.impactWeightMult ?? 1) * vPhys.impactWeightMult,
+      0.75,
+      1.75
+    );
+    result.modifiers.maxHpMult = clamp(
+      result.modifiers.maxHpMult * vPhys.maxHpMult,
+      0.85,
+      1.65
+    );
+    result.modifiers.effectiveGripStat = clamp(
+      result.modifiers.effectiveGripStat + vPhys.gripStatDelta,
+      1,
+      12
+    );
+    result.stats = {
+      speed: vehicle.stats.speed,
+      accel: vehicle.stats.accel,
+      grip: vehicle.stats.handling,
+      armor: vehicle.stats.armor,
+      impact: vehicle.stats.armor,
+    };
+
+    this.cachedEffectiveCarId = carId;
+    this.cachedEffectiveVehicleId = vehicleId;
+    this.cachedEffectiveEconomy = this.economyState;
+    this.cachedEffectiveCarResult = result;
+    return result;
   }
 
   private createInitialPlayer(transmission: 'MANUAL' | 'AUTO'): PlayerState {
@@ -2429,7 +2532,7 @@ export class RoadFighterEngine {
         this.getEffectiveCarResult().modifiers.maxHpMult
     );
     return {
-      x: laneToX(1),
+      x: ROAD_CENTER_X,
       y: this.getPlayerY(),
       vx: 0,
       speedKmh: 0,
@@ -2541,6 +2644,14 @@ export class RoadFighterEngine {
 
   public isTcsEnabled(): boolean {
     return this.tcsEnabled;
+  }
+
+  public isPlayerVehicleReady(): boolean {
+    return this.renderer3d ? this.renderer3d.isPlayerModelReady() : true;
+  }
+
+  public waitForPlayerVehicleReady(): Promise<void> {
+    return this.renderer3d ? this.renderer3d.waitForPlayerModel() : Promise.resolve();
   }
 
   public triggerManualShift(): void {
@@ -3038,8 +3149,19 @@ export class RoadFighterEngine {
     if (!preserveMomentum) {
       this.resetInputs();
       this.downshiftBrakeTimer = 0;
+      if (resetFull) {
+        this.trackDistance = 0;
+        this.distanceMeters = 0;
+      }
       this.player = this.createInitialPlayer(prevTrans);
       const startWorldY = resetFull ? 0 : this.trackDistance;
+      this.syncRoadCurveFrameCache(
+        trackId,
+        resetFull ? 0 : this.distanceMeters,
+        startWorldY,
+        0,
+        this.getEffectiveStageDistance()
+      );
       const startBounds = getEffectiveRoadBoundsAtWorldY(
         trackId,
         startWorldY,
@@ -3050,6 +3172,8 @@ export class RoadFighterEngine {
       this.player.x = startBounds.center;
       this.player.vx = 0;
       this.player.steerAngle = 0;
+      this.player.driftAngle = 0;
+      this.player.steerMomentumVx = 0;
       this.curvePushVx = 0;
       this.player.rpm = 0.1;
       this.player.speedKmh = 0;
@@ -5729,9 +5853,8 @@ export class RoadFighterEngine {
       carMods,
       empDisabled
     );
-    const rawBaseNormalMaxSpeed =
-      GEAR_HI_MAX_KMH + (carProfile.topSpeedDeltaKmh ?? 0) + (stage.overdriveSpeedBonusKmh ?? 0);
-    const profileSpeedCapMult = clamp(this.activeTrackProfile.speedCap, 0.75, 1.35);
+    const rawBaseNormalMaxSpeed = GEAR_HI_MAX_KMH + (carProfile.topSpeedDeltaKmh ?? 0);
+    const profileSpeedCapMult = clamp(this.activeTrackProfile.speedCap, 0.96, 1.02);
     const baseNormalMaxSpeed = Math.round(rawBaseNormalMaxSpeed * profileSpeedCapMult);
     const profileSpeedCapDeltaKmh = baseNormalMaxSpeed - rawBaseNormalMaxSpeed;
     const rawSlopeHere = getRoadSlopeAtDistance(this.distanceMeters, trackId);
@@ -5768,7 +5891,7 @@ export class RoadFighterEngine {
     this.speedStepOptsScratch.isRaining = stage.hasRain;
     this.speedStepOptsScratch.carId = this.settings.carId;
     this.speedStepOptsScratch.overdriveSpeedBonusKmh =
-      (stage.overdriveSpeedBonusKmh ?? 0) + profileSpeedCapDeltaKmh + slipstreamBonusKmh;
+      profileSpeedCapDeltaKmh + slipstreamBonusKmh;
     this.speedStepOptsScratch.carProfile = carProfile;
     this.speedStepOptsScratch.roadSlopeGrade = roadSlopeGrade;
     const prevSpeedKmh = this.player.speedKmh;
@@ -6201,20 +6324,30 @@ export class RoadFighterEngine {
       this.player.skidDir !== 0
         ? this.player.skidDir * 0.92 * caduVisualScale
         : clamp(
-            rawSteerInput * 0.78 +
-              (this.player.driftAngle ?? 0) * 0.42 +
+            rawSteerInput * 0.82 +
+              (this.player.driftAngle ?? 0) * 0.45 +
               this.caduSmoothSteerBlend * 0.52,
             -1.15,
             1.15
           );
     const smoothCaduSteerActive =
       this.caduSkidRampTimer > 0 || Math.abs(this.caduSmoothSteerBlend) > 0.03;
-    // Frame-1 visual snap on steer press/reverse/release (interpolado suavemente durante a curva do Cadu)
-    if (!smoothCaduSteerActive && (rawSteerInput !== 0 || Math.abs(steerTarget) < 0.02)) {
-      this.player.steerAngle = steerTarget;
-    } else {
-      const steerLerpRate = smoothCaduSteerActive ? 7.5 : 32;
-      this.player.steerAngle += (steerTarget - this.player.steerAngle) * Math.min(1, dt * steerLerpRate);
+    // Progressive steering entry & return curve (eliminates dry frame-1 digital snap)
+    const isReversingSteer =
+      rawSteerInput !== 0 &&
+      Math.abs(this.player.steerAngle) > 0.08 &&
+      Math.sign(rawSteerInput) !== Math.sign(this.player.steerAngle);
+    const steerTau = smoothCaduSteerActive
+      ? 0.14
+      : rawSteerInput === 0
+        ? 0.135
+        : isReversingSteer
+          ? 0.075
+          : 0.095;
+    const steerAlpha = 1 - Math.exp(-Math.max(0, dt) / steerTau);
+    this.player.steerAngle += (steerTarget - this.player.steerAngle) * steerAlpha;
+    if (rawSteerInput === 0 && Math.abs(steerTarget) < 0.01 && Math.abs(this.player.steerAngle) < 0.005) {
+      this.player.steerAngle = 0;
     }
 
     if (
@@ -6716,15 +6849,19 @@ export class RoadFighterEngine {
           this.player.driftAngle = wallRes.driftAngle;
           this.player.wallGrindTimer = wallRes.wallGrindTimer;
           const prevSteerMom = this.player.steerMomentumVx ?? 0;
+          const reboundSign = hitLeft ? 1 : -1;
           if (prevSteerMom * wallDir > 0) {
-            this.player.steerMomentumVx = -prevSteerMom * WALL_BOUNCE_COEF;
+            this.player.steerMomentumVx =
+              reboundSign * Math.max(Math.abs(prevSteerMom) * WALL_BOUNCE_COEF, 38);
+          } else {
+            this.player.steerMomentumVx = prevSteerMom + reboundSign * 26;
           }
           if (wallRes.nosCancelled) {
             this.player.nosActive = false;
             this.player.nitroChainCount = 0;
           }
-          if (movingIntoWall) {
-            this.player.x = clamp(this.player.x + (hitLeft ? 4.0 : -4.0), wallLeftEdge, wallRightEdge);
+          if (movingIntoWall || pressingIntoWall) {
+            this.player.x = clamp(this.player.x + reboundSign * 5.0, wallLeftEdge, wallRightEdge);
           }
 
           this.applyTimeAttackPenalty(wallRes.heavyImpact ? 0.8 : 0.4, 'MURETA');
@@ -8954,6 +9091,7 @@ export class RoadFighterEngine {
       if (
         car.isTanker &&
         !car.wrecked &&
+        this.player.invulnTimer <= 0 &&
         (car.hitCooldown ?? 0) <= 0 &&
         Math.abs(this.player.x - car.x) < (PLAYER_WIDTH + car.width) * 0.5 - 2 &&
         Math.abs(this.player.y - car.y) < (PLAYER_HEIGHT + car.height) * 0.5 - 2
@@ -8961,8 +9099,23 @@ export class RoadFighterEngine {
         markVehicleCollided(this.drivingFlowState, car.id);
         this.registerChaosEvent('traffic_crash');
         this.detonateExplosiveTanker(car, true);
-        this.player.speedKmh = Math.max(70, this.player.speedKmh * (this.player.nosActive ? 0.84 : 0.68));
-        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.55);
+        const preTankerKmh = this.player.speedKmh;
+        this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
+          preTankerKmh,
+          preTankerKmh * (this.player.nosActive ? 0.75 : 0.68)
+        );
+        const tankerKickDir: -1 | 1 =
+          Math.abs(this.player.x - car.x) >= 6
+            ? this.player.x >= car.x
+              ? 1
+              : -1
+            : this.player.x - leftEdge >= rightEdge - this.player.x
+              ? -1
+              : 1;
+        this.player.x = clamp(this.player.x + tankerKickDir * 14, leftEdge, rightEdge);
+        this.player.recoilVx = tankerKickDir * 140;
+        this.player.recoilTimer = 0.22;
+        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
         continue;
       }
 
@@ -9142,16 +9295,28 @@ export class RoadFighterEngine {
           this.player.recoilTimer = 0.18;
         }
 
-        const massRetentionBonus = clamp((playerMass - 1.0) * 0.08, -0.04, 0.06);
+        const massRetentionBonus = clamp((playerMass - 1.0) * 0.04, -0.02, 0.03);
         const weightRetention = clamp(
-          (isPit ? 0.86 : isLateral ? 0.82 : 0.72) + massRetentionBonus,
-          0.68,
-          0.92
+          (isPit ? 0.75 : isLateral ? 0.75 : 0.68) + massRetentionBonus,
+          0.65,
+          0.75
         );
         this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
           preHitSpeed,
-          Math.max(45, preHitSpeed * weightRetention)
+          preHitSpeed * weightRetention
         );
+        // Clean lateral separation + 0.6s grace period so the car never gets stuck bouncing on traffic
+        const sepSide: -1 | 1 =
+          Math.abs(this.player.x - car.x) >= 4
+            ? kickDir
+            : this.player.x - leftEdge >= rightEdge - this.player.x
+              ? -1
+              : 1;
+        this.player.x = clamp(this.player.x + sepSide * (isLateral ? 10 : 12), leftEdge, rightEdge);
+        this.player.recoilVx = sepSide * (isLateral ? 135 : 145);
+        this.player.recoilTimer = Math.max(this.player.recoilTimer, 0.22);
+        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
+        car.hitCooldown = Math.max(car.hitCooldown ?? 0, 0.6);
         if (!isRacerOpponent && !isLateral && !isPit) {
           this.trafficCrashBustRecoveryTimer = Math.max(
             this.trafficCrashBustRecoveryTimer,
@@ -9159,13 +9324,13 @@ export class RoadFighterEngine {
           );
         }
         this.player.driftAngle = clamp(
-          (this.player.driftAngle ?? 0) + kickDir * (isLateral ? 0.44 : isPit ? 0.36 : 0.58),
+          (this.player.driftAngle ?? 0) + sepSide * (isLateral ? 0.34 : isPit ? 0.28 : 0.42),
           -1,
           1
         );
         if (!isPit && !this.player.nosActive) {
-          this.player.skidDir = kickDir;
-          this.player.skidTimer = Math.max(this.player.skidTimer, isLateral ? 0.42 : 0.56);
+          this.player.skidDir = sepSide;
+          this.player.skidTimer = Math.max(this.player.skidTimer, isLateral ? 0.32 : 0.42);
         }
         if (!isPit && !isLateral) {
           this.player.nosActive = false;
@@ -9326,7 +9491,7 @@ export class RoadFighterEngine {
 
         car.lateralVx = pushDir * (car.kind === 'truck' ? 78 : 115);
         car.shovedByPlayerTimer = 1.25;
-        car.hitCooldown = COMBAT_HIT_COOLDOWN_SEC;
+        car.hitCooldown = Math.max(car.hitCooldown ?? 0, 0.6);
         car.changingLane = false;
         car.signalDir = 0;
         car.roadOffsetX = clamp(car.roadOffsetX + pushDir * (6 + curOverlap * 0.5), -maxHalf, maxHalf);
@@ -9336,7 +9501,7 @@ export class RoadFighterEngine {
         const preSkidSpeedKmh = this.player.speedKmh;
         this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
           preSkidSpeedKmh,
-          Math.max(35, preSkidSpeedKmh * (isTruck ? 0.70 : 0.80))
+          preSkidSpeedKmh * (isTruck ? 0.68 : 0.75)
         );
         if (isTruck) {
           this.trafficCrashBustRecoveryTimer = Math.max(
@@ -9344,20 +9509,21 @@ export class RoadFighterEngine {
             TRAFFIC_CRASH_BUST_RECOVERY_SEC
           );
         }
-        this.player.recoilVx = skidDir * (isTruck ? 135 : 105);
-        this.player.recoilTimer = isTruck ? 0.22 : 0.18;
+        this.player.recoilVx = skidDir * (isTruck ? 150 : 125);
+        this.player.recoilTimer = isTruck ? 0.24 : 0.2;
+        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
         this.player.driftAngle = clamp(
-          (this.player.driftAngle ?? 0) + skidDir * (isTruck ? 0.65 : 0.45),
+          (this.player.driftAngle ?? 0) + skidDir * (isTruck ? 0.46 : 0.34),
           -1,
           1
         );
         this.player.skidDir = skidDir;
-        this.player.skidTimer = Math.max(this.player.skidTimer, isTruck ? 0.65 : 0.45);
+        this.player.skidTimer = Math.max(this.player.skidTimer, isTruck ? 0.45 : 0.34);
         if (isTruck) {
           this.player.nosActive = false;
           this.player.nitroChainCount = 0;
         }
-        this.player.x = clamp(this.player.x + skidDir * (4 + curOverlap * 0.5), leftEdge, rightEdge);
+        this.player.x = clamp(this.player.x + skidDir * (10 + curOverlap * 0.65), leftEdge, rightEdge);
         this.applyTimeAttackPenalty(isTruck ? 1.5 : 1.0, 'TRÁFEGO');
 
         this.vfxImpactSeq += 1;
@@ -9406,26 +9572,38 @@ export class RoadFighterEngine {
       } else if (outcome === 'rear_crash') {
         markVehicleCollided(this.drivingFlowState, car.id);
         this.registerChaosEvent('traffic_crash');
-        // Heavy truck rear impact: capped at -35% speed loss + 1.2s police bust recovery window
-        const kickDir: -1 | 1 = this.player.x >= car.x ? 1 : -1;
-        car.hitCooldown = COMBAT_HIT_COOLDOWN_SEC;
-        car.y = Math.min(car.y, this.player.y - (PLAYER_HEIGHT * 0.5 + car.height * 0.5 + 3));
+        // Heavy truck rear impact: -30% to -35% speed (floor >= 110 km/h), firm lateral push-out, and 0.6s grace period
+        const spaceLeft = this.player.x - leftEdge;
+        const spaceRight = rightEdge - this.player.x;
+        const kickDir: -1 | 1 =
+          Math.abs(this.player.x - car.x) >= 6
+            ? this.player.x >= car.x
+              ? 1
+              : -1
+            : spaceRight >= spaceLeft
+              ? 1
+              : -1;
+        car.hitCooldown = Math.max(car.hitCooldown ?? 0, 0.6);
+        car.y = Math.min(car.y, this.player.y - (PLAYER_HEIGHT * 0.5 + car.height * 0.5 + 4));
         const preRearCrashKmh = this.player.speedKmh;
         this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
           preRearCrashKmh,
-          Math.max(38, preRearCrashKmh * 0.65)
+          preRearCrashKmh * 0.67
         );
+        const rearSepNeeded = Math.max(14, (PLAYER_WIDTH + car.width) * 0.5 - Math.abs(this.player.x - car.x) + 8);
+        this.player.x = clamp(this.player.x + kickDir * rearSepNeeded, leftEdge, rightEdge);
         this.trafficCrashBustRecoveryTimer = Math.max(
           this.trafficCrashBustRecoveryTimer,
           TRAFFIC_CRASH_BUST_RECOVERY_SEC
         );
+        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
         this.player.nosActive = false;
         this.player.nitroChainCount = 0;
-        this.player.recoilVx = kickDir * 148;
-        this.player.recoilTimer = 0.24;
-        this.player.driftAngle = kickDir * 0.85;
+        this.player.recoilVx = kickDir * 162;
+        this.player.recoilTimer = 0.25;
+        this.player.driftAngle = kickDir * 0.52;
         this.player.skidDir = kickDir;
-        this.player.skidTimer = Math.max(this.player.skidTimer, 0.82);
+        this.player.skidTimer = Math.max(this.player.skidTimer, 0.48);
         this.applyTimeAttackPenalty(1.8, 'CAMINHÃO');
 
         this.vfxImpactSeq += 1;

@@ -1,579 +1,562 @@
-import React from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
+import { Lock, Maximize2, Minimize2, Play, Volume2, VolumeX } from 'lucide-react';
 import { computeCareerRank } from '../game/carDossier';
-import { ALL_CARS } from '../game/stages';
-import { formatPtNumber, loadCareerStats } from '../game/stats';
+import {
+  PLAYABLE_VEHICLES,
+  PlayableVehicleId,
+  PlayableVehicleSpec,
+  getPlayableVehicle,
+} from '../game/playableCars';
+import { loadCareerStats } from '../game/stats';
 import { loadUnlockState } from '../game/unlocks';
-import { PixelHelmetIcon, TricolorIdentityStripe } from './ArcadeHeader';
-import { DossierModal } from './DossierModal';
-import { TacticalManualModal } from './TacticalManualModal';
 
 interface TitleOverlayProps {
   highScore: number;
-  credits?: number;
-  scrap?: number;
-  unlockedLegendaryCount?: number;
-  tutorialEnabled?: boolean;
-  isLandscape?: boolean;
+  credits: number;
+  scrap: number;
+  unlockedLegendaryCount: number;
+  tutorialEnabled: boolean;
+  isLandscape: boolean;
+  bgmMuted: boolean;
+  isFullscreen: boolean;
+  selectedVehicleId: PlayableVehicleId;
+  onSelectVehicle: (vehicleId: PlayableVehicleId) => void;
+  onQuickRace: () => void;
   onPressStart: () => void;
-  onToggleTutorial?: () => void;
-  onUiToggleSound?: () => void;
-  onResetCareerStats?: () => void;
+  onToggleBgm: () => void;
+  onToggleFullscreen: () => void;
+  onToggleTutorial: () => void;
+  onUiToggleSound: () => void;
+  onResetCareerStats: () => void;
+  onRotateShowroom?: (deltaRad: number) => void;
+  onShowroomDraggingChange?: (dragging: boolean) => void;
 }
 
-export const ApexLogoSvg: React.FC<{ compact?: boolean }> = ({ compact = false }) => (
+const STAT_ROWS: Array<{
+  key: keyof PlayableVehicleSpec['stats'];
+  label: string;
+}> = [
+  { key: 'speed', label: 'VELOCIDADE' },
+  { key: 'accel', label: 'ACELERAÇÃO' },
+  { key: 'handling', label: 'CURVA' },
+  { key: 'armor', label: 'BLINDAGEM' },
+];
+
+const SEGMENT_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
+const PilotHelmetSvg: React.FC = () => (
   <svg
-    viewBox="0 0 460 132"
-    className={`${
-      compact ? 'w-[244px] sm:w-[290px]' : 'w-[280px] sm:w-[360px]'
-    } drop-shadow-[0_6px_0_#05080d] select-none overflow-visible`}
-    role="img"
-    aria-label="APEX '96 — World Arcade Edition"
+    viewBox="0 0 64 64"
+    className="h-11 w-11 sm:h-12 sm:w-12 drop-shadow-[0_2px_6px_rgba(56,189,248,0.45)]"
+    aria-hidden="true"
   >
-    <defs>
-      {/* Brushed motorsport metallic silver/white for APEX */}
-      <linearGradient id="apexCockpitSteel" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#ffffff" />
-        <stop offset="34%" stopColor="#f5f7fa" />
-        <stop offset="52%" stopColor="#cbd5e1" />
-        <stop offset="72%" stopColor="#e2e8f0" />
-        <stop offset="100%" stopColor="#94a3b8" />
-      </linearGradient>
-
-      {/* Rich Grená Motorsport Metallic for '96 */}
-      <linearGradient id="apexGrena96" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#fda4af" />
-        <stop offset="28%" stopColor="#be185d" />
-        <stop offset="54%" stopColor="#8a1538" />
-        <stop offset="82%" stopColor="#9f1239" />
-        <stop offset="100%" stopColor="#6b0f2a" />
-      </linearGradient>
-    </defs>
-
-    {/* Subtle Tricolor speed accents on flanks */}
-    <g opacity="0.95">
-      <polygon points="14,32 54,32 50,36 10,36" fill="#8A1538" />
-      <polygon points="6,42 46,42 42,46 2,46" fill="#F5F7FA" />
-      <polygon points="16,52 50,52 46,56 12,56" fill="#008B5E" />
-
-      <polygon points="406,32 446,32 442,36 402,36" fill="#008B5E" />
-      <polygon points="414,42 454,42 450,46 410,46" fill="#F5F7FA" />
-      <polygon points="408,52 444,52 440,56 404,56" fill="#8A1538" />
-    </g>
-
-    {/* Deep Carbon Extrusion */}
-    <g transform="translate(6, 7) skewX(-12)">
-      <text
-        x="176"
-        y="74"
-        textAnchor="middle"
-        fontFamily="'Chakra Petch', sans-serif"
-        fontWeight="700"
-        fontSize="74"
-        letterSpacing="2"
-        fill="#05080d"
-        stroke="#05080d"
-        strokeWidth="12"
-        strokeLinejoin="miter"
-      >
-        APEX
-      </text>
-      <text
-        x="354"
-        y="74"
-        textAnchor="middle"
-        fontFamily="'Chakra Petch', sans-serif"
-        fontWeight="700"
-        fontSize="72"
-        letterSpacing="-1"
-        fill="#05080d"
-        stroke="#05080d"
-        strokeWidth="12"
-        strokeLinejoin="miter"
-      >
-        &apos;96
-      </text>
-    </g>
-
-    {/* Main Face: Metallic White APEX + Grená '96 */}
-    <g transform="skewX(-12)">
-      <text
-        x="176"
-        y="74"
-        textAnchor="middle"
-        fontFamily="'Chakra Petch', sans-serif"
-        fontWeight="700"
-        fontSize="74"
-        letterSpacing="2"
-        fill="url(#apexCockpitSteel)"
-        stroke="#0b0f14"
-        strokeWidth="5"
-        strokeLinejoin="miter"
-        paintOrder="stroke fill"
-      >
-        APEX
-      </text>
-      <text
-        x="176"
-        y="72.8"
-        textAnchor="middle"
-        fontFamily="'Chakra Petch', sans-serif"
-        fontWeight="700"
-        fontSize="74"
-        letterSpacing="2"
-        fill="none"
-        stroke="#ffffff"
-        strokeWidth="1"
-        opacity="0.7"
-      >
-        APEX
-      </text>
-
-      <text
-        x="354"
-        y="74"
-        textAnchor="middle"
-        fontFamily="'Chakra Petch', sans-serif"
-        fontWeight="700"
-        fontSize="72"
-        letterSpacing="-1"
-        fill="url(#apexGrena96)"
-        stroke="#0b0f14"
-        strokeWidth="5"
-        strokeLinejoin="miter"
-        paintOrder="stroke fill"
-      >
-        &apos;96
-      </text>
-      <text
-        x="354"
-        y="72.8"
-        textAnchor="middle"
-        fontFamily="'Chakra Petch', sans-serif"
-        fontWeight="700"
-        fontSize="72"
-        letterSpacing="-1"
-        fill="none"
-        stroke="#fda4af"
-        strokeWidth="1"
-        opacity="0.65"
-      >
-        &apos;96
-      </text>
-    </g>
-
-    {/* Crisp Slanted Tricolor Racing Stripe */}
-    <g transform="skewX(-12)">
-      <rect x="86" y="86" width="102" height="4" fill="#8A1538" />
-      <rect x="188" y="86" width="102" height="4" fill="#F5F7FA" />
-      <rect x="290" y="86" width="102" height="4" fill="#008B5E" />
-    </g>
-
-    {/* Clean Carbon Sub-Ribbon: WORLD ARCADE EDITION */}
-    <polygon
-      points="76,97 400,97 390,123 66,123"
-      fill="#0B0F14"
-      stroke="#334155"
-      strokeWidth="1.5"
+    {/* Outer Helmet Shell */}
+    <path
+      d="M12 37 C12 20, 22 11, 35 11 C46 11, 53 19, 53 31 L55 39 C55 44, 50 48, 43 49 L22 49 C15 49, 12 44, 12 37 Z"
+      fill="#e2e8f0"
+      stroke="#0f172a"
+      strokeWidth="2.5"
+      strokeLinejoin="round"
     />
-    <text
-      x="233"
-      y="115"
-      textAnchor="middle"
-      fontFamily="'Chakra Petch', sans-serif"
-      fontWeight="700"
-      fontSize="14.5"
-      letterSpacing="3.2"
-      fill="#F5F7FA"
-    >
-      WORLD ARCADE EDITION
-    </text>
+    {/* Racing Top Stripe */}
+    <path
+      d="M27 12 C34 11, 41 13, 46 18 L41 21 C37 17, 32 16, 26 16 Z"
+      fill="#38bdf8"
+    />
+    {/* Dark Tinted Visor */}
+    <path
+      d="M31 24 L51 24 C53 28, 53 33, 50 37 L33 37 C29 34, 29 27, 31 24 Z"
+      fill="#0b1324"
+      stroke="#38bdf8"
+      strokeWidth="1.8"
+      strokeLinejoin="round"
+    />
+    {/* Visor Specular Reflection */}
+    <path
+      d="M35 27 L47 27 L45 30 L34 30 Z"
+      fill="#7dd3fc"
+      opacity="0.72"
+    />
+    {/* Chin Guard Vent & Ear Pivot */}
+    <circle cx="24" cy="35" r="4.2" fill="#1e293b" stroke="#38bdf8" strokeWidth="1.5" />
+    <rect x="37" y="42" width="11" height="3" rx="1.5" fill="#1e293b" />
+    {/* Collar Base */}
+    <path
+      d="M17 48 L47 48 L45 53 L19 53 Z"
+      fill="#1e293b"
+      stroke="#0f172a"
+      strokeWidth="1.6"
+    />
   </svg>
 );
 
-export const TitleOverlay: React.FC<TitleOverlayProps> = ({
-  highScore,
-  credits = 0,
-  scrap = 0,
-  unlockedLegendaryCount,
-  tutorialEnabled = true,
-  isLandscape = false,
-  onPressStart,
-  onToggleTutorial,
-  onUiToggleSound,
-  onResetCareerStats,
+const CarMiniThumbnail: React.FC<{ vehicle: PlayableVehicleSpec; selected: boolean }> = ({
+  vehicle,
+  selected,
 }) => {
-  const [showHowToPlay, setShowHowToPlay] = React.useState(false);
-  const [controlsTab, setControlsTab] = React.useState<'touch' | 'keyboard' | 'gamepad'>('touch');
-  const [showDossier, setShowDossier] = React.useState(false);
-  const [showManual, setShowManual] = React.useState(false);
+  const bodyColor = vehicle.paintHex;
+  const accent = vehicle.accentColor;
 
-  const { rank, totalCars } = React.useMemo(() => {
+  return (
+    <svg
+      viewBox="0 0 112 46"
+      className="h-7 w-full max-w-[92px] sm:h-9 sm:max-w-[106px]"
+      aria-hidden="true"
+    >
+      {/* Subtle Under-Car Shadow */}
+      <ellipse cx="56" cy="39.5" rx="44" ry="4" fill="#020617" opacity="0.78" />
+
+      {vehicle.id === 'torino' && (
+        <>
+          {/* Compact boxy widebody rally hatch + roof spoiler */}
+          <path
+            d="M14 29 L17 20 L29 18 L40 10 L71 10 L82 18 L97 21 L99 30 L95 34 L16 34 Z"
+            fill={bodyColor}
+            stroke="#090d16"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+          {/* Roof spoiler */}
+          <path d="M70 10 L81 7 L82 11 L73 12 Z" fill="#111827" />
+          {/* Dark rally side stripe */}
+          <rect x="20" y="25.5" width="72" height="3.2" fill="#111827" opacity="0.82" />
+          {/* Cabin glass */}
+          <path d="M41 12.5 L68 12.5 L76 19 L34 19 Z" fill="#0f172a" stroke="#64748b" strokeWidth="1" />
+          <rect x="93" y="22.5" width="5" height="3.5" rx="0.8" fill="#fef08a" />
+          <rect x="14" y="22.5" width="4" height="4" rx="0.8" fill="#ef4444" />
+        </>
+      )}
+
+      {vehicle.id === 'blackbird' && (
+        <>
+          {/* Long-hood matte black V8 muscle car + chrome supercharger blower */}
+          <path
+            d="M11 29 L14 20 L38 19 L50 11 L75 11 L89 19 L101 21 L101 30 L96 34 L14 34 Z"
+            fill={bodyColor}
+            stroke="#334155"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          {/* Chrome V8 blower sticking out of hood */}
+          <rect x="25" y="13.5" width="12" height="6" rx="1.2" fill="#cbd5e1" stroke="#0f172a" strokeWidth="1.2" />
+          <rect x="23" y="14.5" width="3.5" height="3.5" fill={accent} />
+          {/* Red muscle pin stripe */}
+          <rect x="15" y="26.5" width="83" height="2.2" fill={accent} />
+          <path d="M51 13 L73 13 L83 19.5 L44 19.5 Z" fill="#090d16" stroke="#475569" strokeWidth="1" />
+          <rect x="96" y="22.5" width="4.5" height="3.2" fill="#fde68a" />
+          <rect x="11.5" y="22.5" width="4" height="3.6" fill="#ef4444" />
+        </>
+      )}
+
+      {vehicle.id === 'champs' && (
+        <>
+          {/* Rounded classic compact coupe with racing roundel */}
+          <path
+            d="M15 30 C16 21, 24 19, 34 18 C40 10, 52 8, 66 9 C78 10, 84 17, 94 21 C99 23, 100 29, 97 34 L17 34 Z"
+            fill={bodyColor}
+            stroke="#0f172a"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+          {/* Classic blue/red twin stripe + roundel */}
+          <rect x="18" y="26" width="76" height="2.4" fill="#ef4444" />
+          <rect x="18" y="28.4" width="76" height="1.8" fill="#2563eb" />
+          <circle cx="57" cy="24.5" r="5" fill="#ffffff" stroke="#0f172a" strokeWidth="1.2" />
+          <path d="M41 12.5 C50 10.5, 64 11, 74 14 L78 19 L37 19 Z" fill="#0f172a" stroke="#94a3b8" strokeWidth="1" />
+          <circle cx="94" cy="23.5" r="2.2" fill="#fef08a" />
+          <rect x="16" y="23.5" width="3.5" height="3.5" rx="1" fill="#ef4444" />
+        </>
+      )}
+
+      {vehicle.id === 'chrono' && (
+        <>
+          {/* Sharp brushed-steel 80s wedge coupe + rear window louvers */}
+          <path
+            d="M11 29 L16 20 L38 17 L55 10 L76 11 L93 19 L102 22 L100 31 L95 34 L14 34 Z"
+            fill={bodyColor}
+            stroke="#0f172a"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+          {/* Black beltline trim + cyan flux accent */}
+          <rect x="14" y="25.5" width="84" height="2.6" fill="#1e293b" />
+          <rect x="76" y="14" width="12" height="1.8" fill="#38bdf8" />
+          <path d="M55 12.5 L74 13 L84 19 L43 19 Z" fill="#0f172a" stroke="#64748b" strokeWidth="1" />
+          {/* Rear louvers */}
+          <line x1="75" y1="13.5" x2="86" y2="18.5" stroke="#334155" strokeWidth="2.4" />
+          <rect x="96" y="23" width="5" height="2.8" fill="#e0f2fe" />
+          <rect x="12" y="22.5" width="4.5" height="3.2" fill="#ef4444" />
+        </>
+      )}
+
+      {vehicle.id === 'shadow' && (
+        <>
+          {/* Ultra-low stealth wedge supercar + crimson scanner nose */}
+          <path
+            d="M10 30 L15 21 L39 18 L53 11.5 L75 11.5 L92 18.5 L103 23 L102 31 L96 34 L13 34 Z"
+            fill={bodyColor}
+            stroke="#334155"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          {/* Crimson knight scanner & side intake */}
+          <rect x="95" y="24.5" width="7" height="2.6" rx="1" fill={accent} />
+          <path d="M56 24 L74 22 L72 28 L54 28 Z" fill="#1e293b" stroke={accent} strokeWidth="0.9" />
+          <path d="M53 13.5 L73 13.5 L85 19 L44 19 Z" fill="#020617" stroke="#475569" strokeWidth="1" />
+          <rect x="11" y="23" width="5" height="2.6" fill="#f43f5e" />
+        </>
+      )}
+
+      {vehicle.id === 'vulcan' && (
+        <>
+          {/* Sleek metallic navy sport sedan + subtle decklid lip spoiler */}
+          <path
+            d="M12 29 L16 20 L34 18.5 L45 11 L74 11 L86 18.5 L100 21.5 L100 30.5 L96 34 L15 34 Z"
+            fill={bodyColor}
+            stroke="#0f172a"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+          {/* Rear trunk lip spoiler */}
+          <path d="M13 20 L20 17.5 L21 20.5 Z" fill="#0f172a" />
+          {/* Metallic blue shoulder highlight */}
+          <rect x="18" y="24.5" width="78" height="2.2" fill={accent} opacity="0.85" />
+          <path d="M46 13 L72 13 L81 19 L39 19 Z" fill="#0f172a" stroke="#60a5fa" strokeWidth="1" />
+          <rect x="94.5" y="23" width="5" height="3.2" rx="0.6" fill="#e0f2fe" />
+          <rect x="13" y="22.5" width="4.5" height="3.2" fill="#ef4444" />
+        </>
+      )}
+
+      {/* Grounded Front & Rear Alloy Wheels */}
+      <circle cx="32" cy="34" r="6.8" fill="#0f172a" stroke="#020617" strokeWidth="1.5" />
+      <circle cx="32" cy="34" r="3.4" fill={selected ? '#a7f3d0' : '#94a3b8'} />
+      <circle cx="81" cy="34" r="6.8" fill="#0f172a" stroke="#020617" strokeWidth="1.5" />
+      <circle cx="81" cy="34" r="3.4" fill={selected ? '#a7f3d0' : '#94a3b8'} />
+    </svg>
+  );
+};
+
+export const TitleOverlay: React.FC<TitleOverlayProps> = ({
+  bgmMuted,
+  isFullscreen,
+  selectedVehicleId,
+  onSelectVehicle,
+  onQuickRace,
+  onToggleBgm,
+  onToggleFullscreen,
+  onRotateShowroom,
+  onShowroomDraggingChange,
+}) => {
+  const activeVehicle = getPlayableVehicle(selectedVehicleId);
+  const unlockedCount = useMemo(
+    () => PLAYABLE_VEHICLES.filter((v) => v.unlocked).length,
+    []
+  );
+
+  const careerRank = useMemo(() => {
     const stats = loadCareerStats();
     const unlocks = loadUnlockState();
-    const rp = computeCareerRank(stats, unlocks);
-    const unlockedCount = unlockedLegendaryCount ?? unlocks.unlockedCars.length;
-    return {
-      rank: rp.rank,
-      totalCars: 6 + unlockedCount,
-    };
-  }, [unlockedLegendaryCount]);
+    return computeCareerRank(stats, unlocks);
+  }, []);
 
-  React.useEffect(() => {
-    if (!showHowToPlay && !showDossier) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
-        e.stopPropagation();
-        setShowHowToPlay(false);
-        setShowDossier(false);
+  // Horizontal pointer drag on the open center showroom rotates the 3D turntable smoothly
+  const dragPointerIdRef = useRef<number | null>(null);
+  const dragLastXRef = useRef(0);
+
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      dragPointerIdRef.current = e.pointerId;
+      dragLastXRef.current = e.clientX;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture is unsupported
       }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [showHowToPlay, showDossier]);
+      onShowroomDraggingChange?.(true);
+    },
+    [onShowroomDraggingChange]
+  );
 
-  const handleOpenDossier = (e: React.MouseEvent) => {
+  const handleStagePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (dragPointerIdRef.current !== e.pointerId) return;
+      const dx = e.clientX - dragLastXRef.current;
+      dragLastXRef.current = e.clientX;
+      if (dx !== 0) {
+        onRotateShowroom?.(dx * 0.0085);
+      }
+    },
+    [onRotateShowroom]
+  );
+
+  const handleStagePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (dragPointerIdRef.current !== e.pointerId) return;
+      dragPointerIdRef.current = null;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      onShowroomDraggingChange?.(false);
+    },
+    [onShowroomDraggingChange]
+  );
+
+  const stopStageDrag = useCallback((e: React.PointerEvent) => {
     e.stopPropagation();
-    onUiToggleSound?.();
-    setShowHowToPlay(false);
-    setShowDossier(true);
-  };
-
-  const handleCloseDossier = () => {
-    onUiToggleSound?.();
-    setShowDossier(false);
-  };
-
-  const activeControlItems: ReadonlyArray<{ badge: string; label: string }> =
-    controlsTab === 'touch'
-      ? [
-          { badge: '<  >', label: 'Direção' },
-          { badge: 'GÁS', label: 'Acelerar' },
-          { badge: 'FREIO', label: 'Frear / Drift' },
-          { badge: 'MARCHA', label: 'Trocar LO/HI' },
-          { badge: 'NITRO', label: 'Turbo NOS' },
-          { badge: 'PULSO', label: 'Jammer EMP' },
-        ]
-      : controlsTab === 'keyboard'
-      ? [
-          { badge: 'A/D · ◀▶', label: 'Direção' },
-          { badge: 'W · ▲', label: 'Acelerar' },
-          { badge: 'S · ▼', label: 'Frear / Drift' },
-          { badge: 'ESPAÇO', label: 'Marcha LO/HI' },
-          { badge: 'N · SHIFT', label: 'Turbo NOS' },
-          { badge: 'E · J', label: 'Pulso EMP' },
-        ]
-      : [
-          { badge: 'STICK', label: 'Direção' },
-          { badge: 'R2 / RT', label: 'Acelerar' },
-          { badge: 'L2 / LT', label: 'Frear / Drift' },
-          { badge: 'X / A', label: 'Marcha LO/HI' },
-          { badge: 'Y / R1', label: 'Turbo NOS' },
-          { badge: 'START', label: 'Pausar' },
-        ];
-
-  const arcadeTechniques: ReadonlyArray<{ badge: string; text: string; tone: 'emerald' | 'grena' | 'neutral' }> = [
-    {
-      badge: 'FINA +NOS',
-      text: 'Passe rente ao trânsito para recarregar o tanque de Nitro.',
-      tone: 'emerald',
-    },
-    {
-      badge: 'TAKEDOWN',
-      text: 'Toque na traseira ou jogue rivais e viaturas nas muretas.',
-      tone: 'grena',
-    },
-    {
-      badge: 'MARCHA HI',
-      text: 'Suba para HI perto de 215 km/h para superar 450 km/h.',
-      tone: 'neutral',
-    },
-    {
-      badge: 'PULSO EMP',
-      text: 'Corta mira do helicóptero e afasta cercos policiais.',
-      tone: 'emerald',
-    },
-  ];
-
-  const howToPlayModal = showHowToPlay ? (
-    <div
-      data-testid="how-to-play-modal"
-      onClick={(e) => {
-        e.stopPropagation();
-        onUiToggleSound?.();
-        setShowHowToPlay(false);
-      }}
-      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#06090e]/85 backdrop-blur-[4px] p-3"
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="how-to-play-title"
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[380px] overflow-hidden rounded-lg border border-slate-700/80 bg-[#0B0F14] text-left shadow-[0_24px_60px_rgba(0,0,0,0.88)]"
-      >
-        <TricolorIdentityStripe className="h-1.5 w-full" />
-
-        <div className="p-4">
-          <div className="flex items-center justify-between border-b border-slate-800/90 pb-2.5">
-            <h2
-              id="how-to-play-title"
-              className="font-motorsport-title text-base uppercase tracking-wider text-[#F5F7FA]"
-            >
-              CONTROLES &amp; TÁTICAS
-            </h2>
-            <button
-              type="button"
-              onClick={() => {
-                onUiToggleSound?.();
-                setShowHowToPlay(false);
-              }}
-              aria-label="Fechar controles"
-              className="cursor-pointer flex h-7 w-7 items-center justify-center rounded border border-slate-700/80 bg-[#11171F] font-arcade text-xs font-bold text-slate-300 transition-colors hover:border-slate-500 hover:bg-[#161e29] hover:text-white"
-            >
-              X
-            </button>
-          </div>
-
-          <div className="mt-3">
-            <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-800/90 bg-[#080c11] p-1">
-              {(
-                [
-                  { id: 'touch', label: 'TOUCH' },
-                  { id: 'keyboard', label: 'TECLADO' },
-                  { id: 'gamepad', label: 'GAMEPAD' },
-                ] as const
-              ).map((tab) => {
-                const active = controlsTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    data-testid={`controls-tab-${tab.id}`}
-                    onClick={() => {
-                      onUiToggleSound?.();
-                      setControlsTab(tab.id);
-                    }}
-                    aria-selected={active}
-                    className={`cursor-pointer rounded py-1.5 font-arcade text-xs font-bold uppercase tracking-wider transition-colors ${
-                      active
-                        ? 'bg-[#161e29] text-[#F5F7FA] border border-[#008B5E]/70'
-                        : 'border border-transparent bg-transparent text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-2 grid grid-cols-2 gap-1.5">
-              {activeControlItems.map((item) => (
-                <div
-                  key={item.badge}
-                  className="flex items-center justify-between gap-2 rounded border border-slate-800/90 bg-[#11171F] px-2.5 py-2"
-                >
-                  <span className="shrink-0 rounded border border-slate-700/80 bg-[#0B0F14] px-1.5 py-0.5 font-arcade text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                    {item.badge}
-                  </span>
-                  <span className="font-arcade text-xs font-medium text-slate-200 truncate">
-                    {item.label}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-3.5">
-            <div className="mb-1.5 px-0.5 font-motorsport-title text-[11px] uppercase tracking-widest text-slate-400">
-              TÉCNICAS DE PISTA
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              {arcadeTechniques.map((tech) => (
-                <div
-                  key={tech.badge}
-                  className="grid grid-cols-[86px_1fr] items-center gap-2.5 rounded border border-slate-800/90 bg-[#11171F] px-2.5 py-2"
-                >
-                  <span
-                    className={`inline-flex items-center justify-center rounded border px-1.5 py-1 font-arcade text-[10px] font-bold uppercase tracking-wider text-center leading-none ${
-                      tech.tone === 'emerald'
-                        ? 'border-[#008B5E]/60 bg-[#008B5E]/15 text-emerald-300'
-                        : tech.tone === 'grena'
-                        ? 'border-[#8A1538]/70 bg-[#8A1538]/20 text-rose-200'
-                        : 'border-slate-700/80 bg-[#0B0F14] text-[#F5F7FA]'
-                    }`}
-                  >
-                    {tech.badge}
-                  </span>
-                  <span className="font-arcade text-xs font-medium leading-tight text-slate-200">
-                    {tech.text}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              onUiToggleSound?.();
-              setShowHowToPlay(false);
-            }}
-            className="mt-4 w-full cursor-pointer rounded border border-emerald-400/35 bg-[#008B5E] py-2.5 font-motorsport-title text-sm uppercase tracking-[0.14em] text-white shadow-[0_4px_14px_rgba(0,139,94,0.35)] transition-colors hover:bg-[#00a36f] active:scale-[0.99]"
-          >
-            ENTENDIDO
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
+  }, []);
 
   return (
     <div
       data-testid="title-overlay"
-      onClick={() => {
-        if (!showHowToPlay && !showDossier && !showManual) {
-          onPressStart();
-        }
-      }}
-      className="pointer-events-auto absolute inset-0 z-20 flex flex-col items-center justify-between px-3.5 py-3.5 sm:px-5 sm:py-4 cursor-pointer bg-[linear-gradient(180deg,rgba(6,9,14,0.58)_0%,rgba(6,9,14,0.12)_38%,rgba(6,9,14,0.14)_62%,rgba(6,9,14,0.72)_100%)]"
+      className="absolute inset-0 z-20 flex h-full w-full flex-col justify-between overflow-hidden select-none text-white"
     >
-      {/* Top Bar: Carbon HI-SCORE & Pilot Badge + Discreet ? Guide Button */}
-      <div className="flex w-full flex-col items-center gap-2.5 sm:gap-3">
-        <div className="flex w-full items-center justify-between gap-2">
-          <div className="overflow-hidden rounded-lg border border-slate-700/80 bg-[#0B0F14]/88 backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.5)]">
-            <TricolorIdentityStripe className="h-[3px] w-full" />
-            <div className="flex flex-col justify-center px-3 py-1.5">
-              <div className="font-arcade text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400 leading-none">
-                HI-SCORE
-              </div>
-              <div className="mt-1 font-score-mono text-xs sm:text-sm text-[#F5F7FA] tabular-nums leading-none">
-                {highScore.toString().padStart(6, '0')}
-              </div>
-              <div
-                data-testid="title-wallet-readout"
-                className="mt-1 flex items-center gap-1.5 font-arcade text-[9.5px] font-bold tabular-nums leading-none"
-              >
-                <span className="text-emerald-300">{formatPtNumber(credits)} CR$</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className="text-rose-200">{formatPtNumber(scrap)} SUC</span>
-              </div>
-            </div>
-          </div>
-
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex items-center gap-1.5 min-w-0"
-          >
-            <div
-              data-testid="pilot-badge-compact"
-              className="flex items-center gap-2 rounded-lg border border-slate-700/80 bg-[#0B0F14]/88 backdrop-blur-md px-3 py-1.5 shadow-[0_6px_18px_rgba(0,0,0,0.5)]"
-            >
-              <PixelHelmetIcon className="h-6 w-6 shrink-0" />
-              <div className="flex flex-col leading-none min-w-0">
-                <span className="font-motorsport-title text-[11px] uppercase tracking-wider text-[#F5F7FA] truncate">
-                  {rank}
-                </span>
-                <span className="mt-1 font-arcade text-[11px] font-bold text-emerald-300 tabular-nums whitespace-nowrap">
-                  {totalCars}/{ALL_CARS.length} CARROS
-                </span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              data-testid="manual-btn-title"
-              aria-label="Abrir Manual Tático"
-              title="Manual Tático"
-              onClick={(e) => {
-                e.stopPropagation();
-                onUiToggleSound?.();
-                setShowHowToPlay(false);
-                setShowDossier(false);
-                setShowManual(true);
-              }}
-              className="cursor-pointer flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-700/85 bg-[#0B0F14]/90 backdrop-blur-md font-motorsport-title text-base text-emerald-300 shadow-[0_6px_18px_rgba(0,0,0,0.5)] transition-colors hover:border-[#008B5E] hover:bg-[#11171F] hover:text-white active:scale-[0.97]"
-            >
-              ?
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-col items-center justify-center text-center pt-1 sm:pt-2 px-5 py-2.5 rounded-2xl bg-[radial-gradient(ellipse_at_center,rgba(8,12,18,0.88)_0%,rgba(8,12,18,0.56)_62%,transparent_86%)]">
-          <ApexLogoSvg compact={isLandscape} />
-        </div>
-      </div>
-
-      {/* Bottom Cockpit Action Dock: Solid Emerald Primary CTA + Structured Graphite Secondary Row */}
+      {/* Interactive transparent 3D turntable drag layer behind UI flanks */}
       <div
-        onClick={(e) => e.stopPropagation()}
-        className="flex flex-col items-center gap-2 pb-1 sm:pb-2 w-full max-w-[388px] rounded-2xl px-3 py-2.5 bg-[radial-gradient(ellipse_at_center,rgba(8,12,18,0.82)_0%,rgba(8,12,18,0.48)_68%,transparent_96%)]"
-      >
-        <button
-          type="button"
-          data-press-start="true"
-          onClick={(e) => {
-            e.stopPropagation();
-            onPressStart();
-          }}
-          className="w-full cursor-pointer rounded-lg border border-emerald-400/40 bg-[#008B5E] px-5 py-3 font-motorsport-title text-base sm:text-lg uppercase tracking-[0.16em] text-white shadow-[0_8px_24px_rgba(0,139,94,0.38)] transition-colors duration-150 hover:bg-[#00a36f] active:scale-[0.99] whitespace-nowrap"
-        >
-          JOGAR
-        </button>
+        data-testid="showroom-drag-surface"
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
+        className="absolute inset-0 z-0 cursor-grab touch-none active:cursor-grabbing"
+        aria-label="Arraste horizontalmente para girar o carro em 360 graus"
+      />
 
-        <div className="grid w-full grid-cols-2 gap-2">
-          <button
-            type="button"
-            data-testid="stats-btn"
-            onClick={handleOpenDossier}
-            className="cursor-pointer rounded-lg border border-slate-700/85 bg-[#11171F]/92 backdrop-blur-md px-3 py-2.5 font-arcade text-xs sm:text-sm font-bold uppercase tracking-wider text-[#F5F7FA] shadow-[0_4px_14px_rgba(0,0,0,0.45)] transition-colors duration-150 hover:border-[#8A1538]/85 hover:bg-[#161e29] active:scale-[0.98] whitespace-nowrap"
-          >
-            DOSSIÊ
-          </button>
+      {/* TOP BAR: Centered GARAGEM SHOWROOM title + Compact Audio & Fullscreen buttons on right */}
+      <header className="pointer-events-none relative z-10 flex w-full shrink-0 items-start justify-between px-3 pt-2 sm:px-5 sm:pt-3">
+        {/* Left symmetry spacer */}
+        <div className="w-[82px] shrink-0 sm:w-[116px]" aria-hidden="true" />
 
-          <button
-            type="button"
-            data-testid="how-to-play-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              onUiToggleSound?.();
-              setShowDossier(false);
-              setShowHowToPlay(true);
-            }}
-            className="cursor-pointer rounded-lg border border-slate-700/85 bg-[#11171F]/92 backdrop-blur-md px-3 py-2.5 font-arcade text-xs sm:text-sm font-bold uppercase tracking-wider text-[#F5F7FA] shadow-[0_4px_14px_rgba(0,0,0,0.45)] transition-colors duration-150 hover:border-[#8A1538]/85 hover:bg-[#161e29] active:scale-[0.98] whitespace-nowrap"
-          >
-            CONTROLES
-          </button>
+        {/* Centered Showroom Title */}
+        <div className="flex flex-col items-center text-center">
+          <h1 className="font-black italic tracking-[0.14em] uppercase text-white text-base sm:text-2xl md:text-[26px] leading-none drop-shadow-[0_2px_12px_rgba(34,211,238,0.45)]">
+            GARAGEM SHOWROOM
+          </h1>
+          <div className="mt-1 flex items-center gap-2">
+            <span className="h-[1.5px] w-5 bg-cyan-400/70 sm:w-8" />
+            <p className="text-[9px] sm:text-[11px] font-bold tracking-[0.26em] uppercase text-cyan-300">
+              SELECIONE SEU CARRO
+            </p>
+            <span className="h-[1.5px] w-5 bg-cyan-400/70 sm:w-8" />
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onPressStart}
-          className="cursor-pointer mt-0.5 px-3 py-0.5 font-arcade text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-200/95 drop-shadow-[0_2px_4px_rgba(0,0,0,0.98)]"
+        {/* Top-Right Compact Audio & Fullscreen Buttons */}
+        <div
+          onPointerDown={stopStageDrag}
+          className="pointer-events-auto flex w-[82px] shrink-0 items-center justify-end gap-1.5 sm:w-[116px] sm:gap-2"
         >
-          TOQUE PARA INICIAR
-        </button>
+          <button
+            type="button"
+            data-testid="title-bgm-toggle"
+            onClick={onToggleBgm}
+            aria-label={bgmMuted ? 'Ativar música e som' : 'Silenciar música e som'}
+            title={bgmMuted ? 'Som desativado' : 'Som ativado'}
+            className={`flex h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-lg border text-[10px] font-bold tracking-wider uppercase transition-colors cursor-pointer ${
+              bgmMuted
+                ? 'border-slate-600/80 bg-[#09111f]/90 text-slate-400 hover:border-slate-400 hover:text-slate-200'
+                : 'border-cyan-400/60 bg-[#091526]/90 text-cyan-200 hover:border-cyan-300 hover:bg-[#0d1f38]'
+            }`}
+          >
+            {bgmMuted ? <VolumeX className="h-4 w-4 shrink-0" /> : <Volume2 className="h-4 w-4 shrink-0" />}
+            <span className="hidden sm:inline">{bgmMuted ? 'MUDO' : 'SOM'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="title-fullscreen-toggle"
+            onClick={onToggleFullscreen}
+            aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+            title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+            className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-cyan-400/60 bg-[#091526]/90 text-cyan-200 transition-colors hover:border-cyan-300 hover:bg-[#0d1f38] cursor-pointer"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-4 w-4" />
+            ) : (
+              <Maximize2 className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* MIDDLE ROW: Left 4 Segmented Attribute Bars | Clear 3D Car Center | Right Driver Badge + CORRER CTA */}
+      <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 items-center justify-between px-3 py-1 sm:px-5">
+        {/* LEFT FLANK: 4 Segmented Attribute Bars (Cyan Frames + Green Segments) */}
+        <aside
+          onPointerDown={stopStageDrag}
+          aria-label="Atributos do veículo selecionado"
+          className="pointer-events-auto w-[148px] shrink-0 sm:w-[192px] md:w-[218px] rounded-xl border border-cyan-400/50 bg-[#08101e]/88 p-2 sm:p-3 shadow-[0_0_24px_rgba(8,145,178,0.2)]"
+        >
+          <div className="mb-1.5 sm:mb-2.5 flex items-baseline justify-between border-b border-cyan-400/25 pb-1">
+            <span className="truncate text-[10px] sm:text-xs font-black italic tracking-wider uppercase text-white">
+              {activeVehicle.name}
+            </span>
+            <span className="ml-1.5 shrink-0 text-[8px] sm:text-[9px] font-bold tracking-widest uppercase text-cyan-300/80">
+              SPEC
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-1.5 sm:gap-2.5">
+            {STAT_ROWS.map((row) => {
+              const value = activeVehicle.stats[row.key];
+              return (
+                <div key={row.key} className="flex flex-col gap-0.5 sm:gap-1">
+                  <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-extrabold tracking-[0.12em] uppercase">
+                    <span className="text-cyan-200">{row.label}</span>
+                    <span className="font-mono tabular-nums text-emerald-300">{value}/10</span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label={row.label}
+                    aria-valuenow={value}
+                    aria-valuemin={0}
+                    aria-valuemax={10}
+                    className="grid grid-cols-10 gap-[2px] rounded-[4px] border border-cyan-400/75 bg-[#040913] p-[2.5px] sm:p-[3px]"
+                  >
+                    {SEGMENT_INDICES.map((seg) => {
+                      const filled = seg < value;
+                      return (
+                        <span
+                          key={seg}
+                          className={`h-2 sm:h-2.5 rounded-[1px] transition-colors duration-150 ${
+                            filled
+                              ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]'
+                              : 'bg-slate-800/85'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* CENTER STAGE: 100% Unobstructed view of the 3D car on the glowing turntable */}
+        <div className="pointer-events-none flex-1" aria-hidden="true" />
+
+        {/* RIGHT FLANK: Stylized Pilot Badge (Crachá) + Prominent CORRER CTA */}
+        <aside
+          onPointerDown={stopStageDrag}
+          className="pointer-events-auto flex w-[144px] shrink-0 flex-col gap-2 sm:w-[180px] sm:gap-2.5 md:w-[198px]"
+        >
+          {/* Crachá de Piloto com Presilha Superior */}
+          <div className="relative pt-2.5">
+            {/* Top Metallic Lanyard Clip (Presilha) */}
+            <div
+              className="absolute left-1/2 top-0 z-10 flex -translate-x-1/2 flex-col items-center"
+              aria-hidden="true"
+            >
+              <div className="h-2 w-7 rounded-t-md border border-slate-400/80 bg-slate-600 shadow-sm" />
+              <div className="-mt-0.5 h-2 w-10 rounded-b-sm border border-sky-300/60 bg-slate-800" />
+            </div>
+
+            {/* Badge Card Body */}
+            <div
+              data-testid="pilot-badge"
+              className="flex flex-col items-center rounded-xl border-2 border-sky-400/80 bg-[#091426]/92 px-2 pb-2 pt-3 sm:px-3 sm:pb-2.5 sm:pt-3.5 text-center shadow-[0_0_22px_rgba(56,189,248,0.24)]"
+            >
+              {/* Punch Slot */}
+              <div className="mb-1 h-1.5 w-8 rounded-full border border-sky-400/45 bg-[#030712]" />
+
+              <span className="text-[8px] sm:text-[9px] font-bold tracking-[0.22em] uppercase text-sky-300/85">
+                CRACHÁ DE PILOTO
+              </span>
+
+              {/* Stylized Racing Helmet Emblem */}
+              <div className="my-1 sm:my-1.5 flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full border border-sky-400/60 bg-[#0e1f3a]">
+                <PilotHelmetSvg />
+              </div>
+
+              <div className="w-full rounded-md border border-sky-400/35 bg-[#050c19] px-1.5 py-1">
+                <p className="truncate text-[9px] sm:text-[10px] font-black tracking-[0.08em] uppercase text-sky-200">
+                  PATENTE: <span className="text-white">{careerRank.rank}</span>
+                </p>
+                <p className="mt-0.5 font-mono text-[9px] sm:text-[10px] font-bold tabular-nums tracking-wider text-cyan-300">
+                  {unlockedCount}/{PLAYABLE_VEHICLES.length} CARROS
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Primary CORRER CTA Button */}
+          <button
+            type="button"
+            data-testid="title-start-btn"
+            disabled={!activeVehicle.unlocked}
+            onClick={onQuickRace}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-emerald-200/85 bg-gradient-to-b from-emerald-400 to-emerald-600 px-3 py-2 sm:py-2.5 text-sm sm:text-base font-black italic tracking-[0.16em] uppercase text-slate-950 shadow-[0_0_24px_rgba(16,185,129,0.52)] transition-transform hover:from-emerald-300 hover:to-emerald-500 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+          >
+            <Play className="h-4 w-4 sm:h-5 sm:w-5 fill-slate-950 stroke-slate-950" />
+            <span>CORRER</span>
+          </button>
+        </aside>
       </div>
 
-      {howToPlayModal}
-      <TacticalManualModal
-        open={showManual}
-        tutorialEnabled={tutorialEnabled}
-        onToggleTutorial={() => {
-          onUiToggleSound?.();
-          onToggleTutorial?.();
-        }}
-        onClose={() => setShowManual(false)}
-        onUiToggleSound={onUiToggleSound}
-      />
-      <DossierModal
-        open={showDossier}
-        tutorialEnabled={tutorialEnabled}
-        onToggleTutorial={onToggleTutorial}
-        onClose={handleCloseDossier}
-        onUiToggleSound={onUiToggleSound}
-        onResetAllData={onResetCareerStats}
-      />
+      {/* BOTTOM HORIZONTAL SELECTION BAR: All 6 Cars in 1 Compact Row */}
+      <footer
+        onPointerDown={stopStageDrag}
+        className="pointer-events-auto relative z-10 w-full shrink-0 px-3 pb-2 pt-1 sm:px-5 sm:pb-3"
+      >
+        <div
+          role="listbox"
+          aria-label="Lista de carros da garagem"
+          className="mx-auto grid w-full max-w-[960px] grid-cols-6 gap-1.5 sm:gap-2"
+        >
+          {PLAYABLE_VEHICLES.map((vehicle) => {
+            const isSelected = vehicle.id === activeVehicle.id;
+            const isLocked = !vehicle.unlocked;
+            return (
+              <button
+                key={vehicle.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                data-testid={`vehicle-card-${vehicle.id}`}
+                onClick={() => onSelectVehicle(vehicle.id)}
+                className={`relative flex flex-col items-center justify-between overflow-hidden rounded-lg px-1 py-1 sm:px-2 sm:py-1.5 transition-all cursor-pointer ${
+                  isSelected
+                    ? 'border-2 border-emerald-400 bg-[#0b1f27]/95 shadow-[0_0_18px_rgba(52,211,153,0.42)]'
+                    : 'border border-cyan-500/35 bg-[#08101e]/90 hover:border-cyan-300/75 hover:bg-[#0d192d]/95'
+                } ${isLocked ? 'opacity-70' : ''}`}
+              >
+                {/* Selected top neon-green bar accent */}
+                {isSelected && (
+                  <span
+                    className="absolute inset-x-0 top-0 h-[2.5px] bg-emerald-400"
+                    aria-hidden="true"
+                  />
+                )}
+
+                {/* Discreet Lock Icon ONLY when unlocked === false */}
+                {isLocked && (
+                  <span
+                    className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded bg-slate-950/90 text-amber-300"
+                    title="Bloqueado"
+                  >
+                    <Lock className="h-2.5 w-2.5" />
+                  </span>
+                )}
+
+                <CarMiniThumbnail vehicle={vehicle} selected={isSelected} />
+
+                <span
+                  className={`mt-0.5 w-full truncate text-center text-[8px] sm:text-[10px] md:text-[11px] font-black tracking-[0.06em] uppercase ${
+                    isSelected ? 'text-emerald-300' : 'text-slate-200'
+                  }`}
+                >
+                  {vehicle.name}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </footer>
     </div>
   );
 };

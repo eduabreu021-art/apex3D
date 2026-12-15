@@ -136,11 +136,11 @@ export const FLOATING_TEXT_STACK_SPACING_PX = 22;
 export const COMBAT_HIT_COOLDOWN_SEC = 0.3; // 0.25s-0.35s cooldown on same target
 export const COMBAT_NITRO_FINISHER_HP_RATIO = 0.7; // <70% HP + Nitro (or Nitro Wall/Traffic Slam) = instant Takedown
 
-export const STEER_TAU_LOW = 0.09;
-export const STEER_TAU_HIGH = 0.17;
+export const STEER_TAU_LOW = 0.115;
+export const STEER_TAU_HIGH = 0.195;
 export const STEER_LAT_MAX_FRAC_TOP = 0.6;
-export const STEER_RETURN_TAU = 0.12;
-export const STEER_BRAKE_BONUS = 0.15;
+export const STEER_RETURN_TAU = 0.145;
+export const STEER_BRAKE_BONUS = 0.18;
 export const STEER_GAS_PENALTY = 0.05;
 
 export const APEX_MIN_CURVATURE = 0.13;
@@ -168,10 +168,10 @@ export const CENTRIFUGAL_STEER_MARGIN = 0.9;
 export const CURVE_FILTER_TAU = 0.22;
 
 export const CENTRIFUGAL_RAMP_TIME = 0.4;
-export const WALL_BOUNCE_COEF = 0.35;
-export const WALL_RECOVERY_BOOST = 1.4;
+export const WALL_BOUNCE_COEF = 0.52;
+export const WALL_RECOVERY_BOOST = 1.45;
 export const WALL_RECOVERY_TIME = 0.6;
-export const WALL_SCRAPE_MAX_DECEL_KMH_PER_S = 35;
+export const WALL_SCRAPE_MAX_DECEL_KMH_PER_S = 28;
 
 export const CREST_UNLOAD_DURATION = 0.35;
 export const CREST_GRIP_PENALTY = 0.14;
@@ -1054,14 +1054,14 @@ export function stepSpeedAndGear(
   if (input.shiftJustPressed) {
     gear = gear === 'LO' ? 'HI' : 'LO';
     shiftedTo = gear;
-  } else if (player.transmission === 'AUTO' && nosBoost && gear === 'LO' && speed >= 210) {
+  } else if (player.transmission === 'AUTO' && nosBoost && gear === 'LO' && speed >= 165) {
     // Em AUTO com NOS ativo em alta velocidade, engata SPORT automaticamente
     gear = 'HI';
     shiftedTo = 'HI';
   }
 
   // Impulso imediato ao ativar o modo SPORT em velocidade de cruzeiro
-  if (shiftedTo === 'HI' && carProfile.shiftSpeedMult > 1.1 && speed >= 145) {
+  if (shiftedTo === 'HI' && carProfile.shiftSpeedMult > 1.1 && speed >= 120) {
     speed = Math.min(maxHiNormal, speed + 8 * carProfile.shiftSpeedMult);
   }
 
@@ -1616,15 +1616,15 @@ export function computeActiveCurveCentrifugalForce(
         // with steep overspeed surge above 320 km/h so entering medium/tight curves flat-out breaks grip and washes wide.
         // Right curve (curvature > 0) pushes left (-x, outside); left curve (< 0) pushes right (+x, outside)
         const refMaxSpeed = Math.max(140, maxSpeedKmh ?? GEAR_HI_MAX_KMH + (carPhys.topSpeedDeltaKmh ?? 0));
-        const speedRatio = clamp(speedKmh / refMaxSpeed, 0, 1.38);
+        const speedRatio = clamp(speedKmh / refMaxSpeed, 0, 1.32);
         const speedSq = speedRatio * speedRatio;
-        const overspeedExcess = speedRatio > 0.68 ? speedRatio - 0.68 : 0;
-        const over320 = speedKmh > 320 ? (speedKmh - 320) / 80 : 0;
+        const overspeedExcess = speedRatio > 0.72 ? speedRatio - 0.72 : 0;
+        const over240 = speedKmh > 240 ? (speedKmh - 240) / 70 : 0;
         const highSpeedSurge =
-          1 + overspeedExcess * overspeedExcess * 2.2 + over320 * 1.15 + over320 * over320 * 1.65;
+          1 + overspeedExcess * overspeedExcess * 1.9 + over240 * 0.85 + over240 * over240 * 1.1;
         const rawPush =
-          -trackCurvature * speedSq * highSpeedSurge * 235 * gripResistance * tcsCurveMult * diffScale;
-        targetPush = clamp(rawPush, -540, 540);
+          -trackCurvature * speedSq * highSpeedSurge * 215 * gripResistance * tcsCurveMult * diffScale;
+        targetPush = clamp(rawPush, -480, 480);
       }
     } else if (speedKmh > 95) {
       const absSlope = Math.abs(curveSlope);
@@ -1786,43 +1786,43 @@ export function stepPlayerWeightAndDrift(
   const gripBase = (158 + (gripStat - 4) * 12) * (isAwd ? 1.06 : isRwd ? 0.93 : 1.0);
   const rainGripScale = isRaining ? (carPhys.rainGripBonus ? 0.90 : 0.80) : 1.0;
   const tcsGripScale = tcsEnabled ? (driveMode === 'DRIVE' ? 1.06 : 1.0) : 0.86;
-  const brakeGripBonus = input.brake && player.speedKmh <= 325 ? 1.16 : 1.0;
+  const brakeGripBonus = input.brake && player.speedKmh <= 265 ? 1.16 : 1.0;
   const crestGripScale = tcsOptions?.crestUnloadActive ? 1 - CREST_GRIP_PENALTY : 1.0;
   const gripLimit = gripBase * rainGripScale * tcsGripScale * brakeGripBonus * crestGripScale;
 
   const absCentrifugal = Math.abs(centrifugalForce);
   const absCurvature = Math.abs(currentCurvature);
-  const speedRatioForGrip = clamp(player.speedKmh / maxSpeedKmh, 0, 1.38);
+  const speedRatioForGrip = clamp(player.speedKmh / maxSpeedKmh, 0, 1.32);
   const steerDemand = Math.abs(nextMomentumVx) * (0.48 + 0.36 * speedRatioForGrip);
   const lateralDemand = absCentrifugal + steerDemand;
   const inCurveZone = absCentrifugal > 18 || absCurvature > 0.14;
   const unbrakedOverspeedCurve =
-    !input.brake && player.speedKmh > 320 && absCurvature > 0.72;
+    !input.brake && player.speedKmh > 240 && absCurvature > 0.72;
 
   let gripSlipExcess = 0;
-  if (inCurveZone && player.speedKmh > 115 && lateralDemand > gripLimit) {
-    gripSlipExcess = clamp((lateralDemand - gripLimit) / Math.max(45, gripLimit), 0, 1.65);
+  if (inCurveZone && player.speedKmh > 110 && lateralDemand > gripLimit) {
+    gripSlipExcess = clamp((lateralDemand - gripLimit) / Math.max(45, gripLimit), 0, 1.5);
   }
   if (unbrakedOverspeedCurve) {
-    const over320Frac = clamp((player.speedKmh - 320) / 90, 0.12, 1.35);
-    const curveFrac = clamp((absCurvature - 0.65) / 1.15, 0.25, 1.35);
-    gripSlipExcess = Math.max(gripSlipExcess, clamp(over320Frac * curveFrac * 1.15, 0.18, 1.65));
+    const over240Frac = clamp((player.speedKmh - 240) / 75, 0.12, 1.25);
+    const curveFrac = clamp((absCurvature - 0.65) / 1.15, 0.25, 1.25);
+    gripSlipExcess = Math.max(gripSlipExcess, clamp(over240Frac * curveFrac * 1.05, 0.16, 1.5));
   }
   const gripExceeded = gripSlipExcess > 0.02;
 
   // 3. Slip / Drift Angle & Subtle Counter-Steer Dynamics
-  const highSpeedRatio = clamp((player.speedKmh - (tcsEnabled ? 145 : 122)) / 235, 0, 1.15);
+  const highSpeedRatio = clamp((player.speedKmh - (tcsEnabled ? 132 : 112)) / 225, 0, 1.15);
   const counterSteerActive =
     steerInput !== 0 &&
-    Math.abs(prevDrift) >= 0.22 &&
+    Math.abs(prevDrift) >= 0.18 &&
     Math.sign(steerInput) === -Math.sign(prevDrift);
 
-  const maxDriftCap = tcsEnabled ? (driveMode === 'DRIVE' ? 0.78 : 0.90) : 1.0;
+  const maxDriftCap = tcsEnabled ? (driveMode === 'DRIVE' ? 0.84 : 0.94) : 1.0;
 
   let nextDrift = prevDrift;
   if (counterSteerActive) {
-    const tcsRecoveryMult = tcsEnabled ? 1.32 : 0.94;
-    const recoveryRate = (6.2 + (gripStat - 5) * 0.4) * carPhys.skidRecoveryScale * tcsRecoveryMult;
+    const tcsRecoveryMult = tcsEnabled ? 1.35 : 0.98;
+    const recoveryRate = (6.6 + (gripStat - 5) * 0.42) * carPhys.skidRecoveryScale * tcsRecoveryMult;
     const step = Math.sign(prevDrift) * recoveryRate * dt;
     if (Math.abs(step) >= Math.abs(prevDrift)) {
       nextDrift = 0;
@@ -1837,25 +1837,26 @@ export function stepPlayerWeightAndDrift(
         : currentCurvature !== 0
           ? Math.sign(currentCurvature)
           : -Math.sign(centrifugalForce || 1);
-    const slipBuildRate = (1.65 + gripSlipExcess * 2.4) * driftLiveliness;
+    const slipBuildRate = (1.75 + gripSlipExcess * 2.45) * driftLiveliness;
     nextDrift = clamp(prevDrift + slideDir * slipBuildRate * dt, -maxDriftCap, maxDriftCap);
-  } else if (steerInput !== 0 && (highSpeedRatio > 0.05 || (input.brake && player.speedKmh > 120))) {
+  } else if (steerInput !== 0 && (highSpeedRatio > 0.05 || (input.brake && player.speedKmh > 85))) {
     const curveAssist =
       Math.abs(currentCurvature) > 0.03 && Math.sign(steerInput) === Math.sign(currentCurvature)
         ? tcsEnabled
-          ? 1.24
-          : 1.44
+          ? 1.28
+          : 1.48
         : 1.0;
-    const snapBoost = directionSnap ? 1.56 : 1.0;
-    const brakeDriftBoost = input.brake && player.speedKmh > 120 ? (tcsEnabled ? 1.42 : 1.68) : 1.0;
-    const effectiveSpeedRatio = Math.max(highSpeedRatio, input.brake && player.speedKmh > 120 ? 0.55 : 0);
+    const snapBoost = directionSnap ? 1.52 : 1.0;
+    const brakeDrifting = Boolean(input.brake && player.speedKmh > 85);
+    const brakeDriftBoost = brakeDrifting ? (tcsEnabled ? 1.72 : 2.05) : 1.0;
+    const effectiveSpeedRatio = Math.max(highSpeedRatio, brakeDrifting ? 0.72 : 0);
     const buildRate =
-      1.76 * effectiveSpeedRatio * driftLiveliness * curveAssist * snapBoost * brakeDriftBoost;
+      1.85 * effectiveSpeedRatio * driftLiveliness * curveAssist * snapBoost * brakeDriftBoost;
     nextDrift = clamp(prevDrift + steerInput * buildRate * dt, -maxDriftCap, maxDriftCap);
   } else {
-    const tcsCenterMult = tcsEnabled ? 1.34 : 0.64;
+    const tcsCenterMult = tcsEnabled ? 1.24 : 0.72;
     const selfCenterRate =
-      ((isAwd ? 3.2 : isRwd ? 2.15 : 2.65) + (gripStat - 5) * 0.2) * tcsCenterMult;
+      ((isAwd ? 3.1 : isRwd ? 2.25 : 2.65) + (gripStat - 5) * 0.22) * tcsCenterMult;
     const step = Math.sign(prevDrift) * selfCenterRate * dt;
     if (Math.abs(step) >= Math.abs(prevDrift)) {
       nextDrift = 0;
@@ -2209,13 +2210,14 @@ export function applyGuardrailWallGrind(
     }
   }
 
-  // Reflect incoming lateral velocity back onto the track with WALL_BOUNCE_COEF
+  // Reflect incoming lateral velocity back onto the track with guaranteed elastic guardrail bounce
   const frameIntoWall = hasLastFrameTotalLateralVx
     ? Math.max(0, lastFrameTotalLateralVx * wallDir)
     : 0;
   const steerIntoWall = Math.max(0, (player.steerMomentumVx ?? 0) * wallDir);
   const intoWallSpeed = Math.max(frameIntoWall, steerIntoWall, absLatSpeed);
-  const reboundSpeed = intoWallSpeed * WALL_BOUNCE_COEF;
+  const minElasticBounce = isInitialHit ? 66 : pressingIntoWall ? 44 : 52;
+  const reboundSpeed = clamp(Math.max(intoWallSpeed * WALL_BOUNCE_COEF, minElasticBounce), 42, 165);
 
   let nextSpeed = player.speedKmh;
   // Reserve heavy frontal impact strictly for steep, direct high-speed collisions outside curve grazing
@@ -2232,12 +2234,12 @@ export function applyGuardrailWallGrind(
   let driftKick: number;
 
   if (isDirectFrontalImpact) {
-    nextSpeed *= 0.86;
+    nextSpeed *= 0.90;
     const frontalFactor = clamp((nextSpeed - 240) / 180, 0, 1);
     damageHp = Math.round(18 + frontalFactor * 10); // 18..28 HP for direct frontal wall slam
     damageCooldownSec = 0.65;
-    recoilTimer = reboundSpeed > 1 ? 0.18 : 0;
-    driftKick = 0.34;
+    recoilTimer = 0.22;
+    driftKick = 0.30;
   } else {
     // Contact-angle proportional wall scrape deceleration capped at WALL_SCRAPE_MAX_DECEL_KMH_PER_S
     const forwardSpeedPx = Math.max(60, player.speedKmh * WORLD_SCROLL_PX_PER_KMH);
@@ -2246,13 +2248,13 @@ export function applyGuardrailWallGrind(
     const contactAngleRad = Math.max(velAngleRad, headingIntoWallRad * 0.75, absHeading * 0.25);
     const angleRatio = clamp(contactAngleRad / 0.65, 0.08, 1);
     const scrapeDragRate = WALL_SCRAPE_MAX_DECEL_KMH_PER_S * angleRatio;
-    nextSpeed = Math.max(72, nextSpeed - scrapeDragRate * safeDt);
+    nextSpeed = Math.max(82, nextSpeed - scrapeDragRate * safeDt);
     const speedFactor = clamp(player.speedKmh / 420, 0, 1);
     const latFactor = clamp(intoWallSpeed / 190, 0, 1);
     damageHp = clamp(Math.round(5 + speedFactor * 2 + latFactor * 1), 5, 8);
     damageCooldownSec = 0.6;
-    recoilTimer = reboundSpeed > 1 ? 0.15 : 0;
-    driftKick = 0.12;
+    recoilTimer = 0.18;
+    driftKick = 0.14;
   }
 
   const nextGrindTimer = prevGrind + safeDt;
@@ -4461,7 +4463,8 @@ export function clampCivilianRearCrashSpeedKmh(
 ): number {
   const safePre = Math.max(0, preCrashSpeedKmh);
   const minRetained = safePre * (1 - TRAFFIC_REAR_CRASH_MAX_SPEED_LOSS_RATIO);
-  return Math.max(candidatePostSpeedKmh, minRetained);
+  const minArcadeFloor = safePre >= 110 ? 110 : Math.max(minRetained, safePre * 0.72);
+  return Math.max(candidatePostSpeedKmh, minRetained, minArcadeFloor);
 }
 
 export interface PoliceBustedStepResult {
@@ -4648,7 +4651,7 @@ export function checkBridgeJetTrigger(
   if (stageId !== 1 || jet.triggeredThisStage) return false;
   const bridge = STAGES[1].bridgeRange;
   if (!bridge) return false;
-  return progress >= bridge[0] && progress <= bridge[1] && speedKmh > 360;
+  return progress >= bridge[0] && progress <= bridge[1] && speedKmh > 245;
 }
 
 export function applyFuelTick(

@@ -215,14 +215,14 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     <div
       data-testid="status-modal-backdrop"
       onClick={isPaused ? onResume : undefined}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06090e]/85 backdrop-blur-[4px] p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06090e]/85 backdrop-blur-[4px] p-2 sm:p-3"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="status-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-[356px] max-h-[92vh] overflow-y-auto rounded-lg border bg-[#0B0F14] text-center shadow-[0_24px_60px_rgba(0,0,0,0.88)] ${cardBorderClass}`}
+        className={`w-full max-w-[520px] max-h-[90dvh] overflow-y-auto rounded-lg border bg-[#0B0F14] text-center shadow-[0_24px_60px_rgba(0,0,0,0.88)] ${cardBorderClass}`}
       >
         {/* Top Accent Bar: Full Tricolor on Pause, Emerald-accented Tricolor on Victory, Grená on Defeat */}
         <div
@@ -251,24 +251,24 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           )}
         </div>
 
-        <div className="p-4 sm:p-5">
+        <div className="p-3 sm:p-4">
           {/* Header Badge & Title */}
           <div className="flex items-center justify-center">
             <span
-              className={`rounded border px-2.5 py-0.5 font-motorsport-title text-[10px] tracking-[0.18em] ${tagClass}`}
+              className={`rounded border px-2 py-0.5 font-motorsport-title text-[9.5px] tracking-[0.18em] ${tagClass}`}
             >
               {statusTag}
             </span>
           </div>
           <h2
             id="status-modal-title"
-            className={`mt-2 font-motorsport-title leading-tight ${
-              isPaused ? 'text-2xl' : 'text-lg sm:text-xl'
+            className={`mt-1 font-motorsport-title leading-tight ${
+              isPaused ? 'text-xl sm:text-2xl' : 'text-lg sm:text-xl'
             } ${titleColorClass}`}
           >
             {title}
           </h2>
-          <p className="mt-1 font-arcade text-xs font-medium text-slate-400 leading-snug">
+          <p className="mt-0.5 font-arcade text-[11px] font-medium text-slate-400 leading-snug">
             {subtitle}
           </p>
 
@@ -578,33 +578,33 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           ) : (
             <div
               data-testid="pause-telemetry-grid"
-              className="mt-3.5 grid grid-cols-2 gap-2 border-y border-slate-800/90 py-3"
+              className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5 border-y border-slate-800/90 py-2"
             >
-              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2.5 py-2">
-                <div className="font-arcade text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
+                <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
                   PONTUAÇÃO
                 </div>
-                <div className="mt-0.5 font-arcade text-sm font-bold text-[#F5F7FA] tabular-nums">
+                <div className="mt-0.5 font-arcade text-xs sm:text-sm font-bold text-[#F5F7FA] tabular-nums">
                   {hud.score.toString().padStart(6, '0')}
                 </div>
               </div>
-              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2.5 py-2">
-                <div className="font-arcade text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
+                <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
                   RECORDE
                 </div>
-                <div className="mt-0.5 font-arcade text-sm font-bold text-emerald-300 tabular-nums">
+                <div className="mt-0.5 font-arcade text-xs sm:text-sm font-bold text-emerald-300 tabular-nums">
                   {hud.highScore.toString().padStart(6, '0')}
                 </div>
               </div>
-              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2.5 py-2">
-                <div className="font-arcade text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
+                <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
                   {hud.mode === 'endless'
                     ? 'DISTÂNCIA'
                     : hud.mode === 'takedown'
                     ? 'HP RIVAL'
                     : 'PROGRESSO'}
                 </div>
-                <div className="mt-0.5 font-arcade text-sm font-bold text-[#F5F7FA] tabular-nums">
+                <div className="mt-0.5 font-arcade text-xs sm:text-sm font-bold text-[#F5F7FA] tabular-nums">
                   {hud.mode === 'endless'
                     ? `${hud.totalDistanceKm.toFixed(1)} km`
                     : hud.mode === 'takedown' && hud.rival
@@ -612,11 +612,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                     : `${Math.round(hud.progress * 100)}%`}
                 </div>
               </div>
-              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2.5 py-2">
-                <div className="font-arcade text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
+                <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
                   {hud.mode === 'endless' ? 'PROCURADO' : 'TEMPO'}
                 </div>
-                <div className="mt-0.5 font-arcade text-sm font-bold text-[#F5F7FA] tabular-nums">
+                <div className="mt-0.5 font-arcade text-xs sm:text-sm font-bold text-[#F5F7FA] tabular-nums">
                   {hud.mode === 'endless'
                     ? `${'★'.repeat(hud.wantedLevel)}`
                     : `${Math.round(hud.stageTimeSec)}s`}
@@ -744,64 +744,57 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           {isPaused && (
             <div
               data-testid="pause-settings-panel"
-              className="mt-3 flex flex-col gap-1.5"
+              className="mt-2 flex flex-col gap-1.5"
             >
               <div className="flex items-center justify-between gap-2 px-0.5">
-                <span className="font-arcade text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
+                <span className="font-arcade text-[9.5px] font-bold uppercase tracking-[0.14em] text-slate-400">
                   PAINEL DO COCKPIT
                 </span>
-                <button
-                  type="button"
-                  data-testid="pause-manual-btn"
-                  onClick={() => {
-                    onUiToggleSound?.();
-                    setShowManual(true);
-                  }}
-                  aria-label="Abrir Manual Tático"
-                  className="cursor-pointer inline-flex items-center gap-1 rounded border border-slate-700/80 bg-[#11171F] px-2 py-0.5 font-arcade text-[9.5px] font-bold uppercase tracking-wider text-emerald-300 transition-colors hover:border-[#008B5E] hover:bg-[#17202b] hover:text-white active:scale-[0.98]"
-                >
-                  <span aria-hidden="true">?</span>
-                  <span>MANUAL</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {onToggleTutorial && (
+                    <button
+                      type="button"
+                      data-testid="pause-tutorial-toggle"
+                      onClick={() => {
+                        onUiToggleSound?.();
+                        onToggleTutorial();
+                      }}
+                      aria-pressed={tutorialEnabled}
+                      className="cursor-pointer inline-flex items-center gap-1 rounded border border-slate-700/80 bg-[#11171F] px-2 py-0.5 font-arcade text-[9.5px] font-bold uppercase tracking-wider text-slate-200 transition-colors hover:border-[#008B5E]/70 hover:bg-[#17202b] active:scale-[0.98]"
+                    >
+                      <Lightbulb
+                        className={`h-3 w-3 shrink-0 ${
+                          tutorialEnabled ? 'text-emerald-300' : 'text-slate-500'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>DICAS {tutorialEnabled ? 'ON' : 'OFF'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="pause-manual-btn"
+                    onClick={() => {
+                      onUiToggleSound?.();
+                      setShowManual(true);
+                    }}
+                    aria-label="Abrir Manual Tático"
+                    className="cursor-pointer inline-flex items-center gap-1 rounded border border-slate-700/80 bg-[#11171F] px-2 py-0.5 font-arcade text-[9.5px] font-bold uppercase tracking-wider text-emerald-300 transition-colors hover:border-[#008B5E] hover:bg-[#17202b] hover:text-white active:scale-[0.98]"
+                  >
+                    <span aria-hidden="true">?</span>
+                    <span>MANUAL</span>
+                  </button>
+                </div>
               </div>
-
-              {onToggleTutorial && (
-                <button
-                  type="button"
-                  data-testid="pause-tutorial-toggle"
-                  onClick={() => {
-                    onUiToggleSound?.();
-                    onToggleTutorial();
-                  }}
-                  aria-pressed={tutorialEnabled}
-                  className="cursor-pointer flex w-full items-center justify-between rounded border border-slate-700/80 bg-[#11171F] px-2.5 py-2 font-arcade text-[10.5px] font-bold text-slate-200 transition-colors hover:border-[#008B5E]/70 hover:bg-[#17202b] active:scale-[0.98]"
-                >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <Lightbulb
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        tutorialEnabled ? 'text-emerald-300' : 'text-slate-500'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="text-slate-300 truncate">TUTORIAL / DICAS</span>
-                  </span>
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    <span className={tutorialEnabled ? 'text-emerald-300' : 'text-slate-400'}>
-                      {tutorialEnabled ? 'ON' : 'OFF'}
-                    </span>
-                    <span className={ledClass(tutorialEnabled)} aria-hidden="true" />
-                  </span>
-                </button>
-              )}
 
               {/* Rádio Player & Carregar MP3 do Celular */}
               <div
                 data-testid="pause-radio-panel"
-                className="rounded border border-slate-700/80 bg-[#0D131A] p-2 flex flex-col gap-1.5"
+                className="rounded border border-slate-700/80 bg-[#0D131A] p-1.5 flex flex-col gap-1"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <Music className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                    <Music className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
                     <span className="font-arcade text-[9.5px] font-bold uppercase tracking-wider text-amber-300 truncate">
                       {radioState?.currentTitle ?? "APEX '96 // SYNTH"}
                     </span>
@@ -814,7 +807,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                       onClick={onPrevTrack}
                       aria-label="Faixa anterior"
                       title="Faixa anterior"
-                      className="cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex h-6 w-7 items-center justify-center rounded border border-slate-700 bg-[#151D27] text-slate-200 hover:border-amber-400/70 hover:text-white active:scale-95 transition-colors"
+                      className="cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex h-6 w-6 items-center justify-center rounded border border-slate-700 bg-[#151D27] text-slate-200 hover:border-amber-400/70 hover:text-white active:scale-95 transition-colors"
                     >
                       <SkipBack className="h-3 w-3" />
                     </button>
@@ -825,46 +818,45 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                       onClick={onNextTrack}
                       aria-label="Próxima faixa"
                       title="Próxima faixa"
-                      className="cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex h-6 w-7 items-center justify-center rounded border border-slate-700 bg-[#151D27] text-slate-200 hover:border-amber-400/70 hover:text-white active:scale-95 transition-colors"
+                      className="cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex h-6 w-6 items-center justify-center rounded border border-slate-700 bg-[#151D27] text-slate-200 hover:border-amber-400/70 hover:text-white active:scale-95 transition-colors"
                     >
                       <SkipForward className="h-3 w-3" />
                     </button>
+                    <button
+                      type="button"
+                      data-testid="pause-load-mp3-btn"
+                      onClick={() => onRequestLoadMp3?.()}
+                      className="cursor-pointer inline-flex h-6 items-center gap-1 rounded border border-amber-400/60 bg-amber-500/15 px-2 font-arcade text-[9px] font-bold uppercase tracking-wider text-amber-200 hover:bg-amber-500/25 hover:text-white active:scale-[0.98] transition-colors"
+                    >
+                      <Upload className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>MP3</span>
+                    </button>
+                    {radioState?.hasLocalTracks && (
+                      <button
+                        type="button"
+                        data-testid="pause-clear-radio-btn"
+                        onClick={() => onClearRadioList?.()}
+                        aria-label="Limpar lista MP3"
+                        title="Limpar lista MP3"
+                        className="cursor-pointer flex h-6 w-6 items-center justify-center rounded border border-red-500/35 bg-red-950/30 text-red-200/85 hover:bg-red-900/45 hover:text-white active:scale-[0.98] transition-colors"
+                      >
+                        <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  data-testid="pause-load-mp3-btn"
-                  onClick={() => onRequestLoadMp3?.()}
-                  className="cursor-pointer flex w-full items-center justify-center gap-1.5 rounded border border-amber-400/60 bg-amber-500/15 px-2.5 py-1.5 font-arcade text-[10px] font-bold uppercase tracking-wider text-amber-200 hover:bg-amber-500/25 hover:text-white active:scale-[0.98] transition-colors"
-                >
-                  <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>CARREGAR MP3 DO CELULAR</span>
-                </button>
-
-                {radioState?.hasLocalTracks && (
-                  <button
-                    type="button"
-                    data-testid="pause-clear-radio-btn"
-                    onClick={() => onClearRadioList?.()}
-                    className="cursor-pointer flex w-full items-center justify-center gap-1.5 rounded border border-red-500/35 bg-red-950/30 px-2 py-1 font-arcade text-[9px] font-bold uppercase tracking-wider text-red-200/85 hover:bg-red-900/45 hover:text-white active:scale-[0.98] transition-colors"
-                  >
-                    <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>LIMPAR LISTA</span>
-                  </button>
-                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 <button
                   type="button"
                   data-testid="pause-music-toggle"
                   onClick={onToggleBgm}
                   aria-label={bgmMuted ? 'Desmutar música' : 'Mutar música'}
                   aria-pressed={!bgmMuted}
-                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
                 >
-                  <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="flex items-center gap-1 min-w-0">
                     <Music className="h-3 w-3 shrink-0 text-slate-400" />
                     <span className="truncate">MÚSICA</span>
                   </span>
@@ -877,25 +869,23 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   onClick={onToggleEngineMute}
                   aria-label={engineMuted ? 'Desmutar motor' : 'Mutar motor'}
                   aria-pressed={!engineMuted}
-                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
                 >
-                  <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="flex items-center gap-1 min-w-0">
                     <Gauge className="h-3 w-3 shrink-0 text-slate-400" />
                     <span className="truncate">MOTOR</span>
                   </span>
                   <span className={ledClass(!engineMuted)} aria-hidden="true" />
                 </button>
-              </div>
 
-              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={onToggleSfx}
                   aria-label={sfxMuted ? 'Ativar efeitos sonoros' : 'Mutar efeitos sonoros'}
                   aria-pressed={!sfxMuted}
-                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
                 >
-                  <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="flex items-center gap-1 min-w-0">
                     {sfxMuted ? (
                       <VolumeX className="h-3 w-3 shrink-0 text-slate-500" />
                     ) : (
@@ -911,9 +901,9 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   onClick={onToggleCrt}
                   aria-label={crtEnabled ? 'Desativar filtro CRT' : 'Ativar filtro CRT'}
                   aria-pressed={crtEnabled}
-                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                  className="cursor-pointer flex items-center justify-between gap-1 rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
                 >
-                  <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="flex items-center gap-1 min-w-0">
                     <Monitor className="h-3 w-3 shrink-0 text-slate-400" />
                     <span className="truncate">CRT</span>
                   </span>
@@ -926,7 +916,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   type="button"
                   onClick={onToggleTransmission}
                   aria-label={`Alternar câmbio (atual: ${hud.transmission})`}
-                  className="cursor-pointer flex items-center justify-between gap-1.5 rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                  className="cursor-pointer flex items-center justify-between gap-1.5 rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
                     <span className={ledClass(hud.transmission === 'MANUAL')} aria-hidden="true" />
@@ -939,7 +929,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   type="button"
                   onClick={onToggleAutoGas}
                   aria-pressed={autoGas}
-                  className="cursor-pointer flex items-center justify-between gap-1.5 rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                  className="cursor-pointer flex items-center justify-between gap-1.5 rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
                     <span className={ledClass(autoGas)} aria-hidden="true" />
@@ -951,40 +941,44 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 </button>
               </div>
 
-              {onCycleSteerSensitivity && (
-                <button
-                  type="button"
-                  data-testid="pause-steer-sensitivity-toggle"
-                  onClick={onCycleSteerSensitivity}
-                  aria-label={`Alternar sensibilidade da direção (atual: ${getSteerSensitivityLabel(steerSensitivity)})`}
-                  className="cursor-pointer flex w-full items-center justify-between rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span className={ledClass(true)} aria-hidden="true" />
-                    <span className="text-slate-400">SENSIBILIDADE</span>
-                  </span>
-                  <span className="text-[#F5F7FA] tracking-wider">
-                    {getSteerSensitivityLabel(steerSensitivity)}
-                  </span>
-                </button>
-              )}
+              {(onCycleSteerSensitivity || onCycleWeatherOverride) && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {onCycleSteerSensitivity && (
+                    <button
+                      type="button"
+                      data-testid="pause-steer-sensitivity-toggle"
+                      onClick={onCycleSteerSensitivity}
+                      aria-label={`Alternar sensibilidade da direção (atual: ${getSteerSensitivityLabel(steerSensitivity)})`}
+                      className="cursor-pointer flex w-full items-center justify-between rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className={ledClass(true)} aria-hidden="true" />
+                        <span className="text-slate-400 truncate">DIREÇÃO</span>
+                      </span>
+                      <span className="text-[#F5F7FA] tracking-wider shrink-0">
+                        {getSteerSensitivityLabel(steerSensitivity)}
+                      </span>
+                    </button>
+                  )}
 
-              {onCycleWeatherOverride && (
-                <button
-                  type="button"
-                  data-testid="pause-weather-toggle"
-                  onClick={onCycleWeatherOverride}
-                  aria-label={`Alternar clima 3D (atual: ${getWeatherOverrideLabel(weatherOverride)})`}
-                  className="cursor-pointer flex w-full items-center justify-between rounded border border-slate-700/75 bg-[#11171F] px-2.5 py-2 font-arcade text-[10px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span className={ledClass(weatherOverride !== 'auto')} aria-hidden="true" />
-                    <span className="text-slate-400">CLIMA</span>
-                  </span>
-                  <span className="text-[#F5F7FA] tracking-wider">
-                    {getWeatherOverrideLabel(weatherOverride)}
-                  </span>
-                </button>
+                  {onCycleWeatherOverride && (
+                    <button
+                      type="button"
+                      data-testid="pause-weather-toggle"
+                      onClick={onCycleWeatherOverride}
+                      aria-label={`Alternar clima 3D (atual: ${getWeatherOverrideLabel(weatherOverride)})`}
+                      className="cursor-pointer flex w-full items-center justify-between rounded border border-slate-700/75 bg-[#11171F] px-2 py-1.5 font-arcade text-[9.5px] font-bold text-slate-200 transition-colors hover:bg-[#17202b] active:scale-[0.98]"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className={ledClass(weatherOverride !== 'auto')} aria-hidden="true" />
+                        <span className="text-slate-400 truncate">CLIMA</span>
+                      </span>
+                      <span className="text-[#F5F7FA] tracking-wider shrink-0">
+                        {getWeatherOverrideLabel(weatherOverride)}
+                      </span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -1038,29 +1032,29 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             )}
 
           {/* Action Button Hierarchy */}
-          <div className="mt-4 flex flex-col gap-2">
+          <div className="mt-3 flex flex-col gap-1.5">
             {isPaused ? (
               <>
                 <button
                   type="button"
                   onClick={onResume}
-                  className="cursor-pointer w-full rounded border border-emerald-400/35 bg-[#008B5E] py-2.5 font-motorsport-title text-sm tracking-[0.14em] text-white shadow-[0_4px_14px_rgba(0,139,94,0.35)] transition-colors hover:bg-[#00a36f] active:scale-[0.99]"
+                  className="cursor-pointer w-full rounded border border-emerald-400/35 bg-[#008B5E] py-2 font-motorsport-title text-sm tracking-[0.14em] text-white shadow-[0_4px_14px_rgba(0,139,94,0.35)] transition-colors hover:bg-[#00a36f] active:scale-[0.99]"
                 >
                   CONTINUAR
                 </button>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
                     onClick={onRestart}
-                    className="cursor-pointer rounded border border-[#b82853]/40 bg-[#8A1538] py-2 font-arcade text-xs font-bold uppercase tracking-wider text-[#F5F7FA] transition-colors hover:bg-[#a11b44] active:scale-[0.99]"
+                    className="cursor-pointer rounded border border-[#b82853]/40 bg-[#8A1538] py-1.5 font-arcade text-xs font-bold uppercase tracking-wider text-[#F5F7FA] transition-colors hover:bg-[#a11b44] active:scale-[0.99]"
                   >
                     REINICIAR
                   </button>
                   <button
                     type="button"
                     onClick={onTitle}
-                    className="cursor-pointer rounded border border-slate-700/85 bg-[#161e29] py-2 font-arcade text-xs font-bold uppercase tracking-wider text-slate-200 transition-colors hover:bg-[#1f2a38] active:scale-[0.99]"
+                    className="cursor-pointer rounded border border-slate-700/85 bg-[#161e29] py-1.5 font-arcade text-xs font-bold uppercase tracking-wider text-slate-200 transition-colors hover:bg-[#1f2a38] active:scale-[0.99]"
                   >
                     TELA INICIAL
                   </button>
@@ -1073,7 +1067,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                     type="button"
                     data-start="true"
                     onClick={onNextStage}
-                    className="cursor-pointer w-full rounded border border-emerald-400/35 bg-[#008B5E] py-2.5 font-motorsport-title text-sm tracking-[0.12em] text-white shadow-[0_4px_14px_rgba(0,139,94,0.35)] transition-colors hover:bg-[#00a36f] active:scale-[0.99]"
+                    className="cursor-pointer w-full rounded border border-emerald-400/35 bg-[#008B5E] py-2 font-motorsport-title text-sm tracking-[0.12em] text-white shadow-[0_4px_14px_rgba(0,139,94,0.35)] transition-colors hover:bg-[#00a36f] active:scale-[0.99]"
                   >
                     PRÓXIMA FASE
                   </button>
@@ -1084,7 +1078,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                     type="button"
                     data-start="true"
                     onClick={onRestart}
-                    className="cursor-pointer w-full rounded border border-emerald-400/35 bg-[#008B5E] py-2.5 font-motorsport-title text-sm tracking-[0.12em] text-white shadow-[0_4px_14px_rgba(0,139,94,0.35)] transition-colors hover:bg-[#00a36f] active:scale-[0.99]"
+                    className="cursor-pointer w-full rounded border border-emerald-400/35 bg-[#008B5E] py-2 font-motorsport-title text-sm tracking-[0.12em] text-white shadow-[0_4px_14px_rgba(0,139,94,0.35)] transition-colors hover:bg-[#00a36f] active:scale-[0.99]"
                   >
                     {isGameOver ? 'TENTAR NOVAMENTE' : 'CORRER NOVAMENTE'}
                   </button>

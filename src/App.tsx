@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Maximize2, RotateCw } from 'lucide-react';
 import {
   GameHud,
-  LandscapeLeftHud,
-  LandscapeRightHud,
   RadioOnAirToast,
   TouchControlsDeck,
 } from './components/GameHud';
@@ -30,6 +29,13 @@ import {
   isValidSteerSensitivity,
 } from './game/touchControls';
 import {
+  PlayableVehicleId,
+  cyclePlayableVehicleId,
+  getPlayableVehicle,
+  loadSavedPlayableVehicleId,
+  savePlayableVehicleId,
+} from './game/playableCars';
+import {
   WeatherOverrideMode,
   cycleWeatherOverrideMode,
   isValidWeatherOverrideMode,
@@ -54,14 +60,25 @@ runSaveMigrationV4();
 runSaveMigrationV5TheRun();
 runEconomySaveMigration();
 
+const INITIAL_VEHICLE_ID: PlayableVehicleId = loadSavedPlayableVehicleId();
+
 function detectLandscape(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.innerWidth > window.innerHeight && window.innerWidth >= 560;
+  if (typeof window === 'undefined') return true;
+  return window.innerWidth >= window.innerHeight;
 }
 
-function detectShortLandscape(): boolean {
+function detectMobilePortrait(): boolean {
   if (typeof window === 'undefined') return false;
-  return detectLandscape() && window.innerHeight < 600;
+  const isPortrait = window.innerHeight > window.innerWidth;
+  if (!isPortrait) return false;
+  const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  return isCoarsePointer || window.innerWidth < 768;
+}
+
+function readFullscreenActive(): boolean {
+  if (typeof document === 'undefined') return false;
+  const doc = document as Document & { webkitFullscreenElement?: Element | null };
+  return Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
 }
 
 const INITIAL_UNLOCKS = loadUnlockState();
@@ -73,6 +90,7 @@ const INITIAL_SETTINGS: GameSettings = {
   difficultySystem: 'standard',
   standardDifficulty: 'medium',
   carId: 'apex_gt96',
+  vehicleId: INITIAL_VEHICLE_ID,
   neonColor: 'green',
   takedownStartStage: 1,
   selectedStage: 1,
@@ -237,8 +255,12 @@ export default function App() {
   );
   const [tutorialEnabled, setTutorialEnabled] = useState<boolean>(initialPrefs.tutorialEnabled);
   const [isLandscape, setIsLandscape] = useState<boolean>(detectLandscape);
-  const [isShortLandscape, setIsShortLandscape] = useState<boolean>(detectShortLandscape);
+  const [isMobilePortrait, setIsMobilePortrait] = useState<boolean>(detectMobilePortrait);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(readFullscreenActive);
   const [gamepadActive, setGamepadActive] = useState(false);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<PlayableVehicleId>(INITIAL_VEHICLE_ID);
+  const selectedVehicleIdRef = useRef<PlayableVehicleId>(selectedVehicleId);
+  selectedVehicleIdRef.current = selectedVehicleId;
 
   const menuStepRef = useRef<MenuStep>(menuStep);
   menuStepRef.current = menuStep;
@@ -284,18 +306,23 @@ export default function App() {
     tutorialEnabled,
   ]);
 
-  // Track responsive portrait / landscape transitions
+  // Track responsive portrait / landscape & fullscreen transitions
   useEffect(() => {
     const updateOrientation = () => {
       setIsLandscape(detectLandscape());
-      setIsShortLandscape(detectShortLandscape());
+      setIsMobilePortrait(detectMobilePortrait());
+      setIsFullscreen(readFullscreenActive());
     };
     updateOrientation();
     window.addEventListener('resize', updateOrientation);
     window.addEventListener('orientationchange', updateOrientation);
+    document.addEventListener('fullscreenchange', updateOrientation);
+    document.addEventListener('webkitfullscreenchange', updateOrientation as EventListener);
     return () => {
       window.removeEventListener('resize', updateOrientation);
       window.removeEventListener('orientationchange', updateOrientation);
+      document.removeEventListener('fullscreenchange', updateOrientation);
+      document.removeEventListener('webkitfullscreenchange', updateOrientation as EventListener);
     };
   }, []);
 
@@ -360,6 +387,7 @@ export default function App() {
     // Support ?autostart=1 (&mode=time_attack|arcade|takedown|endless) without triggering browser autoplay warning
     const params = new URLSearchParams(window.location.search);
     let unlockOnGesture: (() => void) | null = null;
+    let autostartCancelled = false;
     if (params.get('autostart') === '1') {
       const reqMode = params.get('mode');
       if (
@@ -376,16 +404,20 @@ export default function App() {
         setSettings(nextSettings);
         engine.updateSettings(nextSettings);
       }
-      engine.startNewGame({ silentAudio: true });
-      unlockOnGesture = () => {
-        if (engine.getPhase() === 'playing') {
-          engine.audio.startGameplayAudio();
-        }
-        window.removeEventListener('pointerdown', unlockOnGesture!);
-        window.removeEventListener('keydown', unlockOnGesture!);
+      const launchAutostart = () => {
+        if (autostartCancelled) return;
+        engine.startNewGame({ silentAudio: true });
+        unlockOnGesture = () => {
+          if (engine.getPhase() === 'playing') {
+            engine.audio.startGameplayAudio();
+          }
+          window.removeEventListener('pointerdown', unlockOnGesture!);
+          window.removeEventListener('keydown', unlockOnGesture!);
+        };
+        window.addEventListener('pointerdown', unlockOnGesture, { once: true });
+        window.addEventListener('keydown', unlockOnGesture, { once: true });
       };
-      window.addEventListener('pointerdown', unlockOnGesture, { once: true });
-      window.addEventListener('keydown', unlockOnGesture, { once: true });
+      launchAutostart();
     }
 
     const host = playfieldRef.current;
@@ -406,9 +438,24 @@ export default function App() {
       canvas.style.imageRendering = 'auto';
     };
 
+    let resizeRafId = 0;
+    const syncViewportNow = () => {
+      const rect = host?.getBoundingClientRect();
+      const w = rect && rect.width > 0 ? rect.width : window.innerWidth;
+      const h = rect && rect.height > 0 ? rect.height : window.innerHeight;
+      syncHiDpiCanvasBuffer(w, h);
+    };
+    const onViewportChange = () => {
+      syncViewportNow();
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        syncViewportNow();
+      });
+    };
+
     if (host) {
-      const rect = host.getBoundingClientRect();
-      syncHiDpiCanvasBuffer(rect.width, rect.height);
+      syncViewportNow();
       observer = new ResizeObserver((entries) => {
         for (const entry of entries) {
           syncHiDpiCanvasBuffer(entry.contentRect.width, entry.contentRect.height);
@@ -416,6 +463,9 @@ export default function App() {
       });
       observer.observe(host);
     }
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    document.addEventListener('fullscreenchange', onViewportChange);
 
     const preventTouchMenu = (ev: Event) => {
       ev.preventDefault();
@@ -425,6 +475,11 @@ export default function App() {
     canvas.addEventListener('touchmove', preventTouchMenu, { passive: false });
 
     return () => {
+      autostartCancelled = true;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+      document.removeEventListener('fullscreenchange', onViewportChange);
       canvas.removeEventListener('contextmenu', preventTouchMenu);
       canvas.removeEventListener('touchstart', preventTouchMenu);
       canvas.removeEventListener('touchmove', preventTouchMenu);
@@ -459,6 +514,28 @@ export default function App() {
       window.removeEventListener('keydown', startOpeningTheme);
     };
   }, [hud.phase]);
+
+  const handleSelectVehicle = useCallback((nextVehicleId: PlayableVehicleId) => {
+    savePlayableVehicleId(nextVehicleId);
+    selectedVehicleIdRef.current = nextVehicleId;
+    setSelectedVehicleId(nextVehicleId);
+    setSettings((prev) => {
+      if (prev.vehicleId === nextVehicleId) return prev;
+      const next: GameSettings = { ...prev, vehicleId: nextVehicleId };
+      settingsRef.current = next;
+      return next;
+    });
+    engineRef.current?.audio.playUiToggle();
+    void engineRef.current?.setPlayableVehicle(nextVehicleId);
+  }, []);
+
+  const handleRotateShowroom = useCallback((deltaRad: number) => {
+    engineRef.current?.rotateShowroom(deltaRad);
+  }, []);
+
+  const handleShowroomDraggingChange = useCallback((dragging: boolean) => {
+    engineRef.current?.setShowroomDragging(dragging);
+  }, []);
 
   const handlePressStartFromTitle = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
@@ -549,6 +626,7 @@ export default function App() {
   const handleStart = useCallback(() => {
     const curr = settingsRef.current;
     const curHud = hudRef.current;
+    if (!getPlayableVehicle(selectedVehicleIdRef.current).unlocked) return;
     if (!isCarUnlocked(curr.carId, curHud.unlockedCars ?? [])) return;
     if (
       curr.mode !== 'time_attack' &&
@@ -557,9 +635,11 @@ export default function App() {
     ) {
       return;
     }
+    const engine = engineRef.current;
+    if (!engine) return;
     (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.playUiStart();
-    engineRef.current?.startNewGame();
+    engine.audio.playUiStart();
+    engine.startNewGame();
   }, []);
 
   const handleChangeSettings = useCallback((partial: Partial<GameSettings>) => {
@@ -649,6 +729,50 @@ export default function App() {
       engineRef.current?.audio.setBgmMuted(next);
       return next;
     });
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    engineRef.current?.audio.playUiToggle();
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const active = Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
+
+    try {
+      if (active) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } else {
+        if (root.requestFullscreen) {
+          await root.requestFullscreen();
+        } else if (root.webkitRequestFullscreen) {
+          await root.webkitRequestFullscreen();
+        }
+        try {
+          const orientation = screen.orientation as ScreenOrientation & {
+            lock?: (mode: string) => Promise<void>;
+          };
+          if (orientation && typeof orientation.lock === 'function') {
+            await orientation.lock('landscape');
+          }
+        } catch {
+          // Ignore unsupported orientation lock (desktop browsers / iOS Safari)
+        }
+      }
+    } catch {
+      // Ignore fullscreen rejection if blocked by browser policy
+    } finally {
+      setIsFullscreen(readFullscreenActive());
+      setIsLandscape(detectLandscape());
+      setIsMobilePortrait(detectMobilePortrait());
+    }
   }, []);
 
   const handleToggleSfx = useCallback(() => {
@@ -910,7 +1034,13 @@ export default function App() {
         if (phase === 'title' || phase === 'garage') {
           const step = menuStepRef.current;
           if (step === 'title') {
-            if (gp.confirm && !prev.confirm) handlePressStartFromTitle();
+            if (gp.left && !prev.left) {
+              handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, -1));
+            }
+            if (gp.right && !prev.right) {
+              handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, 1));
+            }
+            if (gp.confirm && !prev.confirm) handleStart();
           } else if (step === 'mode') {
             if (gp.up && !prev.up) {
               engine.audio.playUiToggle();
@@ -986,6 +1116,7 @@ export default function App() {
     handleOpenTrackSelect,
     handlePressStartFromTitle,
     handleResume,
+    handleSelectVehicle,
     handleStart,
   ]);
 
@@ -1016,9 +1147,19 @@ export default function App() {
       if (phase === 'title' || phase === 'garage') {
         const step = menuStepRef.current;
         if (step === 'title') {
+          if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+            e.preventDefault();
+            handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, -1));
+            return;
+          }
+          if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+            e.preventDefault();
+            handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, 1));
+            return;
+          }
           if (e.code === 'Enter' || e.code === 'Space') {
             e.preventDefault();
-            handlePressStartFromTitle();
+            handleStart();
           }
           return;
         }
@@ -1241,6 +1382,7 @@ export default function App() {
     handleOpenGarage,
     handleOpenTrackSelect,
     handlePressStartFromTitle,
+    handleSelectVehicle,
     handleStart,
     handleToggleBgm,
   ]);
@@ -1270,63 +1412,49 @@ export default function App() {
         style={{
           filter: `brightness(${brightnessPct}%) saturate(${vividColors ? 120 : 100}%)`,
         }}
-        className={
-          isLandscape
-            ? 'relative flex h-full w-full items-center justify-center overflow-hidden bg-[#07090f]'
-            : 'relative h-[100dvh] w-full overflow-hidden bg-slate-950'
-        }
+        className="relative h-[100dvh] w-full overflow-hidden bg-slate-950"
       >
-        {/* Left Sidebar HUD in Landscape */}
-        {isLandscape && inActiveRun && (
-          <LandscapeLeftHud
-            hud={hud}
-            autoGas={autoGas}
-            gamepadActive={gamepadActive}
-            onToggleTransmission={handleToggleTransmission}
-            onToggleAutoGas={handleToggleAutoGas}
-            onControlPress={handleControlPress}
-          />
-        )}
-
-        {/* Playfield Canvas Viewport (100% full-screen fixed inset-0 w-full h-[100dvh] in Portrait) */}
+        {/* Full-Screen Landscape Playfield Canvas Viewport */}
         <div
           ref={playfieldRef}
-          className={
-            isLandscape
-              ? 'relative h-full aspect-[2/3] max-w-full shrink-0 flex items-center justify-center overflow-hidden bg-black border-x border-slate-800'
-              : 'fixed inset-0 w-full h-[100dvh] flex items-center justify-center overflow-hidden bg-black'
-          }
+          className="fixed inset-0 w-full h-[100dvh] flex items-center justify-center overflow-hidden bg-black"
         >
           <canvas
             ref={canvasRef}
             data-testid="game-canvas"
             onContextMenu={(e) => e.preventDefault()}
-            className={
-              isLandscape
-                ? 'relative z-[1] h-full w-full touch-none select-none'
-                : 'fixed inset-0 z-[1] w-full h-[100dvh] touch-none select-none'
-            }
+            className="fixed inset-0 z-[1] w-full h-[100dvh] touch-none select-none"
           />
 
           {crtEnabled && <div className="crt-scanlines pointer-events-none absolute inset-0 z-10" />}
 
-          {/* Tela 1 (Title Attract Mode) inside viewport on Desktop & Portrait */}
-          {!isShortLandscape && inPreRaceMenu && menuStep === 'title' && (
+          {/* Tela 1: Exclusive 3D Garage Showroom Menu (Landscape) */}
+          {inPreRaceMenu && menuStep === 'title' && (
             <TitleOverlay
               highScore={hud.highScore}
               credits={economy.credits}
               scrap={economy.scrap}
               unlockedLegendaryCount={hud.unlockedCars?.length ?? 0}
               tutorialEnabled={tutorialEnabled}
+              isLandscape={isLandscape}
+              bgmMuted={bgmMuted}
+              isFullscreen={isFullscreen}
+              selectedVehicleId={selectedVehicleId}
+              onSelectVehicle={handleSelectVehicle}
+              onQuickRace={handleStart}
               onPressStart={handlePressStartFromTitle}
+              onToggleBgm={handleToggleBgm}
+              onToggleFullscreen={handleToggleFullscreen}
               onToggleTutorial={handleToggleTutorial}
               onUiToggleSound={handleUiToggleSound}
               onResetCareerStats={handleResetCareerStats}
+              onRotateShowroom={handleRotateShowroom}
+              onShowroomDraggingChange={handleShowroomDraggingChange}
             />
           )}
 
-          {/* Telas 2, 3, 4 in Portrait */}
-          {!isLandscape && inPreRaceMenu && menuStep === 'mode' && (
+          {/* Telas 2, 3, 4: Mode, Garage, Track Select */}
+          {inPreRaceMenu && menuStep === 'mode' && (
             <ModeSetupOverlay
               settings={settings}
               bgmMuted={bgmMuted}
@@ -1338,6 +1466,7 @@ export default function App() {
               vibrationEnabled={vibrationEnabled}
               steerSensitivity={steerSensitivity}
               tutorialEnabled={tutorialEnabled}
+              isLandscape={isLandscape}
               activeSection={modeSection}
               onChangeSettings={handleChangeSettings}
               onToggleBgm={handleToggleBgm}
@@ -1354,12 +1483,13 @@ export default function App() {
             />
           )}
 
-          {!isLandscape && inPreRaceMenu && menuStep === 'garage' && (
+          {inPreRaceMenu && menuStep === 'garage' && (
             <GarageOverlay
               settings={settings}
               unlockedCars={hud.unlockedCars ?? []}
               economy={economy}
               initialWorkshopOpen={garageStartInWorkshop}
+              isLandscape={isLandscape}
               onChangeSettings={handleChangeSettings}
               onUpdateEconomy={handleUpdateEconomy}
               onUiSound={handleGarageUiSound}
@@ -1368,7 +1498,7 @@ export default function App() {
             />
           )}
 
-          {!isLandscape && inPreRaceMenu && menuStep === 'track' && (
+          {inPreRaceMenu && menuStep === 'track' && (
             <TrackSelectOverlay
               settings={settings}
               unlockedCampaignStage={hud.unlockedCampaignStage}
@@ -1376,6 +1506,7 @@ export default function App() {
               unlockedBonusTracks={hud.unlockedBonusTracks ?? []}
               stageRecords={hud.stageRecords}
               tutorialEnabled={tutorialEnabled}
+              isLandscape={isLandscape}
               onSelectStage={handleSelectStage}
               onSelectBonusTrack={handleSelectBonusTrack}
               onToggleTutorial={handleToggleTutorial}
@@ -1385,6 +1516,7 @@ export default function App() {
             />
           )}
 
+          {/* Compact Landscape Top HUD */}
           {inActiveRun && (
             <GameHud
               hud={hud}
@@ -1393,7 +1525,8 @@ export default function App() {
               engineMuted={engineMuted}
               crtEnabled={crtEnabled}
               gamepadActive={gamepadActive}
-              centerWarningsOnly={isLandscape}
+              isFullscreen={isFullscreen}
+              centerWarningsOnly={false}
               radioState={radioState}
               radioPanelOpen={hudRadioPanelOpen}
               onTopHudHeightChange={handleTopHudHeightChange}
@@ -1401,6 +1534,7 @@ export default function App() {
               onToggleBgm={handleToggleBgm}
               onToggleSfx={handleToggleSfx}
               onToggleEngineMute={handleToggleEngineMute}
+              onToggleFullscreen={handleToggleFullscreen}
               onPrevTrack={handlePrevTrack}
               onNextTrack={handleNextTrack}
               onRequestLoadMp3={handleRequestLoadMp3}
@@ -1417,109 +1551,10 @@ export default function App() {
             bgmMuted={bgmMuted}
             hidden={hudRadioPanelOpen}
           />
-
         </div>
 
-        {/* Right Sidebar HUD in Landscape */}
-        {isLandscape && inActiveRun && (
-          <LandscapeRightHud
-            hud={hud}
-            bgmMuted={bgmMuted}
-            sfxMuted={sfxMuted}
-            crtEnabled={crtEnabled}
-            autoGas={autoGas}
-            gamepadActive={gamepadActive}
-            onToggleBgm={handleToggleBgm}
-            onToggleSfx={handleToggleSfx}
-            onToggleCrt={handleToggleCrt}
-            onPause={handlePause}
-            onControlPress={handleControlPress}
-            onShiftTap={handleShiftTap}
-            onNitroTap={handleNitroTap}
-            onJammerTap={handleJammerTap}
-          />
-        )}
-
-        {/* Full-Width Pre-Race Screens in Landscape */}
-        {isShortLandscape && inPreRaceMenu && menuStep === 'title' && (
-          <TitleOverlay
-            highScore={hud.highScore}
-            credits={economy.credits}
-            scrap={economy.scrap}
-            unlockedLegendaryCount={hud.unlockedCars?.length ?? 0}
-            tutorialEnabled={tutorialEnabled}
-            isLandscape
-            onPressStart={handlePressStartFromTitle}
-            onToggleTutorial={handleToggleTutorial}
-            onUiToggleSound={handleUiToggleSound}
-            onResetCareerStats={handleResetCareerStats}
-          />
-        )}
-
-        {isLandscape && inPreRaceMenu && menuStep === 'mode' && (
-          <ModeSetupOverlay
-            settings={settings}
-            bgmMuted={bgmMuted}
-            sfxMuted={sfxMuted}
-            crtEnabled={crtEnabled}
-            autoGas={autoGas}
-            brightnessPct={brightnessPct}
-            vividColors={vividColors}
-            vibrationEnabled={vibrationEnabled}
-            steerSensitivity={steerSensitivity}
-            tutorialEnabled={tutorialEnabled}
-            isLandscape
-            activeSection={modeSection}
-            onChangeSettings={handleChangeSettings}
-            onToggleBgm={handleToggleBgm}
-            onToggleSfx={handleToggleSfx}
-            onToggleCrt={handleToggleCrt}
-            onToggleAutoGas={handleToggleAutoGas}
-            onChangeBrightness={handleChangeBrightness}
-            onToggleVividColors={handleToggleVividColors}
-            onToggleVibration={handleToggleVibration}
-            onCycleSteerSensitivity={handleCycleSteerSensitivity}
-            onToggleTutorial={handleToggleTutorial}
-            onBack={handleGoToTitle}
-            onNextGarage={handleOpenGarage}
-          />
-        )}
-
-        {isLandscape && inPreRaceMenu && menuStep === 'garage' && (
-          <GarageOverlay
-            settings={settings}
-            unlockedCars={hud.unlockedCars ?? []}
-            economy={economy}
-            initialWorkshopOpen={garageStartInWorkshop}
-            isLandscape
-            onChangeSettings={handleChangeSettings}
-            onUpdateEconomy={handleUpdateEconomy}
-            onUiSound={handleGarageUiSound}
-            onBack={handleBackToMode}
-            onNextTrackSelect={handleOpenTrackSelect}
-          />
-        )}
-
-        {isLandscape && inPreRaceMenu && menuStep === 'track' && (
-          <TrackSelectOverlay
-            settings={settings}
-            unlockedCampaignStage={hud.unlockedCampaignStage}
-            unlockedTakedownStage={hud.unlockedTakedownStage}
-            unlockedBonusTracks={hud.unlockedBonusTracks ?? []}
-            stageRecords={hud.stageRecords}
-            tutorialEnabled={tutorialEnabled}
-            isLandscape
-            onSelectStage={handleSelectStage}
-            onSelectBonusTrack={handleSelectBonusTrack}
-            onToggleTutorial={handleToggleTutorial}
-            onUiToggleSound={handleUiToggleSound}
-            onBack={handleOpenGarage}
-            onStartRace={handleStart}
-          />
-        )}
-
-        {/* Portrait Docked Touch Deck (automatically hidden while a Gamepad is active) */}
-        {!isLandscape && inActiveRun && !gamepadActive && (
+        {/* Compact Landscape Bottom Touch Deck (hidden while a Gamepad is active) */}
+        {inActiveRun && !gamepadActive && (
           <TouchControlsDeck
             hud={hud}
             autoGas={autoGas}
@@ -1531,6 +1566,34 @@ export default function App() {
             onNitroTap={handleNitroTap}
             onJammerTap={handleJammerTap}
           />
+        )}
+
+        {/* Mobile Portrait-Only Rotate Prompt (never blocks desktop or landscape) */}
+        {isMobilePortrait && (
+          <div
+            data-testid="rotate-portrait-overlay"
+            className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[#06090f]/95 px-6 text-center backdrop-blur-md"
+          >
+            <div className="flex max-w-[300px] flex-col items-center rounded-lg border-2 border-slate-950 bg-[#0b1019] px-5 py-6 shadow-[4px_4px_0_#020617]">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-emerald-400/70 bg-emerald-500/15 text-emerald-300">
+                <RotateCw className="h-7 w-7 animate-pulse" aria-hidden="true" />
+              </div>
+              <h2 className="mt-4 font-motorsport-title text-lg font-black uppercase tracking-wider text-[#F5F7FA]">
+                Gire o celular para jogar
+              </h2>
+              <p className="mt-1.5 font-arcade text-[11px] font-semibold leading-relaxed text-slate-300">
+                Coloque o aparelho na horizontal (tela deitada) para a melhor experiência 3D.
+              </p>
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                className="cursor-pointer mt-4 inline-flex items-center gap-2 rounded-md border-2 border-slate-950 bg-[#008B5E] px-4 py-2 font-arcade text-[11px] font-black uppercase tracking-[0.14em] text-white shadow-[3px_3px_0_#020617] active:translate-y-[1px]"
+              >
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>TELA CHEIA / DEITAR</span>
+              </button>
+            </div>
+          </div>
         )}
       </div>
 

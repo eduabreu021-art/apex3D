@@ -91,6 +91,7 @@ export interface GameSettings {
   difficultySystem: DifficultySystem;
   standardDifficulty: StandardDifficulty;
   carId: CarId;
+  vehicleId?: 'torino' | 'vulcan' | 'blackbird' | 'champs' | 'chrono' | 'shadow';
   neonColor: NeonColor;
   takedownStartStage: StageId;
   selectedStage: StageId;
