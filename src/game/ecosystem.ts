@@ -489,6 +489,7 @@ export function getRegionalTrafficPool(trackId: AnyTrackId): RegionalTrafficPool
     case 15: // Centro RJ Noturno (Rio)
     case 20: // Santa Teresa - Mirante (Rio)
     case 'b5': // Copa Tricolor - Serra da Tijuca (Rio)
+    case 'rio_de_janeiro': // Circuito Rio de Janeiro (Zona Sul / Tijuca / Barra)
       return {
         light: [
           'taxi_rio',

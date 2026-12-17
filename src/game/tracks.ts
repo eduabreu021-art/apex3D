@@ -2504,13 +2504,89 @@ export const BONUS_TRACKS: Record<BonusTrackId, BonusTrackConfig> = {
       isNight: false,
     },
   },
+  rio_de_janeiro: {
+    id: 'rio_de_janeiro',
+    slug: 'rio-de-janeiro',
+    trackNumber: 31,
+    code: 'CIRCUITO RIO',
+    name: 'Rio de Janeiro',
+    subtitle: 'Zona Sul, Floresta da Tijuca e Barra da Tijuca · 7.500 m · 5 Voltas',
+    location: 'Rio de Janeiro',
+    regionLabel: 'RIO DE JANEIRO',
+    theme: 'coast',
+    biome: 'circuito carioca 3 setores',
+    type: 'special',
+    maxStars: 2,
+    maxWantedStars: 2,
+    hasTunnel: 'none',
+    hasParallax: true,
+    legacyIds: [],
+    targetScore: TRACK_RAMP_CONFIG.specialTargetScore,
+    trafficMultiplier: 0.72,
+    crMultiplier: TRACK_RAMP_CONFIG.specialCrMultiplier,
+    isRioTrack: true,
+    distanceMeters: 37500, // 7.500 m × 5 voltas
+    extraHalfWidthBase: 2,
+    trafficIntervalMin: 0.95,
+    trafficIntervalMax: 1.65,
+    maxTrafficOnScreen: 5,
+    policeChance: 0.0,
+    fuelDrainPerSec: 0.28,
+    fuelCarSpawnInterval: 28,
+    fuelCanSpawnInterval: 18,
+    oilSpawnChance: 0.04,
+    curveAmplitude: 20,
+    curveFrequency: 3.2,
+    hasRain: false,
+    hasFog: false,
+    isTunnel: false,
+    hasNeonUnderglow: false,
+    hasWaves: true,
+    hasJumpRamps: false,
+    overdriveSpeedBonusKmh: 62,
+    unlockRequirement: 'Liberado desde o início',
+    boss: {
+      name: 'APEX TRICOLOR',
+      carId: 'apex_tricolor',
+      maxHp: 560,
+      strikeDamage: 30,
+      duelDurationSec: 44,
+      sideRamCooldownSec: 2.2,
+      triggerHudStatic: false,
+      constantNitro: false,
+      accentColor: '#fb923c',
+    },
+    palette: {
+      groundBase: '#fde68a',
+      groundAccent: '#14532d',
+      groundHighlight: '#fb923c',
+      shoulderA: '#f1f5f9',
+      shoulderB: '#0f172a',
+      asphaltBase: '#262b36',
+      asphaltStripe: '#f8fafc',
+      asphaltCenter: '#facc15',
+      railBody: '#64748b',
+      railShadow: '#0f172a',
+      waterBase: '#0284c7',
+      waterFoam: '#bae6fd',
+      isNight: false,
+    },
+  },
 };
 
-export const BONUS_TRACK_ORDER: BonusTrackId[] = ['b1', 'b2', 'b3', 'b4', 'b5'];
+export const BONUS_TRACK_ORDER: BonusTrackId[] = [
+  'rio_de_janeiro',
+  'b1',
+  'b2',
+  'b3',
+  'b4',
+  'b5',
+];
 export const SPECIAL_TRACK_ORDER = BONUS_TRACK_ORDER;
 export const SPECIAL_TRACKS = BONUS_TRACKS;
 
 export const SPECIAL_NEMESIS_PRIZES: Readonly<Record<BonusTrackId, LegendaryCarId>> = {
+  rio_de_janeiro: BONUS_TRACKS.rio_de_janeiro.boss.carId,
   b1: BONUS_TRACKS.b1.boss.carId,
   b2: BONUS_TRACKS.b2.boss.carId,
   b3: BONUS_TRACKS.b3.boss.carId,
@@ -2523,8 +2599,8 @@ export function getSpecialPrizeCarId(bonusTrackId: BonusTrackId): LegendaryCarId
 }
 
 export const TOTAL_CAMPAIGN_TRACKS = STAGE_ORDER.length; // 25
-export const TOTAL_SPECIAL_TRACKS = BONUS_TRACK_ORDER.length; // 5
-export const TOTAL_TRACK_COUNT = STAGE_ORDER.length + BONUS_TRACK_ORDER.length; // 30
+export const TOTAL_SPECIAL_TRACKS = BONUS_TRACK_ORDER.length; // 6
+export const TOTAL_TRACK_COUNT = STAGE_ORDER.length + BONUS_TRACK_ORDER.length; // 31
 
 export const DEFINITIVE_TRACKS: readonly DefinitiveTrackMeta[] = [
   ...STAGE_ORDER.map((sid): DefinitiveTrackMeta => {
@@ -2593,7 +2669,14 @@ export const LEGACY_TO_NEW_TRACK_MAP: Readonly<
 );
 
 export function isBonusTrackId(id: AnyTrackId): id is BonusTrackId {
-  return id === 'b1' || id === 'b2' || id === 'b3' || id === 'b4' || id === 'b5';
+  return (
+    id === 'rio_de_janeiro' ||
+    id === 'b1' ||
+    id === 'b2' ||
+    id === 'b3' ||
+    id === 'b4' ||
+    id === 'b5'
+  );
 }
 
 export function getTrackConfig(trackId: AnyTrackId): StageConfig {

@@ -129,21 +129,38 @@ const CarMiniThumbnail: React.FC<{ vehicle: PlayableVehicleSpec; selected: boole
 
       {vehicle.id === 'blackbird' && (
         <>
-          {/* Long-hood matte black V8 muscle car + chrome supercharger blower */}
+          {/* BLUEBIRD V8 (#43 Petty Blue) NASCAR Aero Warrior — pointed nosecone + tall rear tower wing */}
+          {/* Tall rear aerodynamic wing tower + airfoil blade with white/gold tip */}
           <path
-            d="M11 29 L14 20 L38 19 L50 11 L75 11 L89 19 L101 21 L101 30 L96 34 L14 34 Z"
+            d="M17 20 L11 7 L15 7 L21 20 Z"
             fill={bodyColor}
-            stroke="#334155"
+            stroke="#0c4a6e"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+          <rect x="8.5" y="5.5" width="9.5" height="2.6" rx="1" fill="#f8fafc" stroke="#0c4a6e" strokeWidth="1" />
+          <rect x="11" y="7.8" width="5.5" height="1" fill="#facc15" />
+          {/* Long-hood Aero Warrior chassis with sculpted Superbird nosecone */}
+          <path
+            d="M11 29 L13 20 L34 19 L46 11.5 L70 11.5 L83 19 L97 21 L104 26 L102 31 L96 34 L14 34 Z"
+            fill={bodyColor}
+            stroke="#0c4a6e"
             strokeWidth="2"
             strokeLinejoin="round"
           />
-          {/* Chrome V8 blower sticking out of hood */}
-          <rect x="25" y="13.5" width="12" height="6" rx="1.2" fill="#cbd5e1" stroke="#0f172a" strokeWidth="1.2" />
-          <rect x="23" y="14.5" width="3.5" height="3.5" fill={accent} />
-          {/* Red muscle pin stripe */}
-          <rect x="15" y="26.5" width="83" height="2.2" fill={accent} />
-          <path d="M51 13 L73 13 L83 19.5 L44 19.5 Z" fill="#090d16" stroke="#475569" strokeWidth="1" />
-          <rect x="96" y="22.5" width="4.5" height="3.2" fill="#fde68a" />
+          {/* White + Crimson Mopar rear tail-band */}
+          <rect x="17" y="19.5" width="4.4" height="13.5" fill="#f8fafc" />
+          <rect x="16.2" y="19.5" width="1.1" height="13.5" fill="#dc2626" />
+          <rect x="21.1" y="19.5" width="1.1" height="13.5" fill="#dc2626" />
+          {/* Dual horizontal white + gold side stripe */}
+          <rect x="22" y="25.2" width="76" height="1.8" fill="#f8fafc" />
+          <rect x="22" y="27.0" width="76" height="1.4" fill="#facc15" />
+          {/* #43 crisp white door badge hint */}
+          <rect x="51" y="21.5" width="11" height="6.8" rx="1" fill="#f8fafc" stroke="#0c4a6e" strokeWidth="0.9" />
+          {/* Tinted NASCAR cabin glass */}
+          <path d="M47 13.5 L68 13.5 L78 19.5 L40 19.5 Z" fill="#0c192c" stroke="#38bdf8" strokeWidth="0.9" />
+          {/* Amber nosecone aux lamp & Mopar red taillight */}
+          <rect x="98.5" y="27.2" width="4" height="2.4" rx="0.5" fill="#f59e0b" />
           <rect x="11.5" y="22.5" width="4" height="3.6" fill="#ef4444" />
         </>
       )}
@@ -170,60 +187,88 @@ const CarMiniThumbnail: React.FC<{ vehicle: PlayableVehicleSpec; selected: boole
 
       {vehicle.id === 'chrono' && (
         <>
-          {/* Sharp brushed-steel 80s wedge coupe + rear window louvers */}
+          {/* Ferrari F40 Competizione Rosso Corsa (#e61c24) + #0f172a aero trim + #40 roundel */}
           <path
-            d="M11 29 L16 20 L38 17 L55 10 L76 11 L93 19 L102 22 L100 31 L95 34 L14 34 Z"
+            d="M11 22 L12.5 11.5 L20.5 11.5 L21.5 22 Z"
             fill={bodyColor}
-            stroke="#0f172a"
-            strokeWidth="2.2"
+            stroke={accent}
+            strokeWidth="1.6"
             strokeLinejoin="round"
           />
-          {/* Black beltline trim + cyan flux accent */}
-          <rect x="14" y="25.5" width="84" height="2.6" fill="#1e293b" />
-          <rect x="76" y="14" width="12" height="1.8" fill="#38bdf8" />
-          <path d="M55 12.5 L74 13 L84 19 L43 19 Z" fill="#0f172a" stroke="#64748b" strokeWidth="1" />
-          {/* Rear louvers */}
-          <line x1="75" y1="13.5" x2="86" y2="18.5" stroke="#334155" strokeWidth="2.4" />
-          <rect x="96" y="23" width="5" height="2.8" fill="#e0f2fe" />
-          <rect x="12" y="22.5" width="4.5" height="3.2" fill="#ef4444" />
+          <rect x="10.2" y="10.2" width="11.5" height="2.4" rx="0.7" fill={bodyColor} stroke={accent} strokeWidth="1" />
+          <rect x="9.8" y="9.4" width="2.4" height="1.4" fill={accent} />
+          {/* Low wedge F40 Competizione silhouette */}
+          <path
+            d="M11 30 L13 21 C24 19.5, 36 18.5, 46 13 C55 10.5, 67 11, 76 16.5 L92 21.5 L103 26.5 L102 31.5 L96 34 L13 34 Z"
+            fill={bodyColor}
+            stroke={accent}
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          {/* Carbon front splitter, side skirt & rear diffuser */}
+          <rect x="89" y="32" width="15" height="2.2" rx="0.6" fill={accent} />
+          <rect x="38" y="32.2" width="38" height="1.8" fill={accent} />
+          <rect x="11" y="31" width="11" height="2.8" rx="0.6" fill={accent} />
+          {/* Door #40 roundel & rear fender NACA duct */}
+          <circle cx="57" cy="25.2" r="4.4" fill="#ffffff" stroke={accent} strokeWidth="1" />
+          <path d="M31 22 L42 21 L41 24.8 L30 24.8 Z" fill={accent} />
+          {/* Smoked cabin & slotted rear engine glass */}
+          <path d="M47 13.5 C55 11.8, 66 12.2, 73 16.2 L81 20 L42 20 Z" fill={accent} stroke="#475569" strokeWidth="0.9" />
+          <line x1="33" y1="18.2" x2="43" y2="15.2" stroke={accent} strokeWidth="1.6" />
+          <line x1="27" y1="19.5" x2="36" y2="17" stroke={accent} strokeWidth="1.5" />
+          {/* Lower recessed front lamp & classic round red taillight */}
+          <rect x="96.5" y="26.5" width="5.4" height="2.6" rx="0.6" fill="#f8fafc" stroke={accent} strokeWidth="0.6" />
+          <circle cx="14.5" cy="24.5" r="2.2" fill="#ef4444" stroke={accent} strokeWidth="0.7" />
         </>
       )}
 
       {vehicle.id === 'shadow' && (
         <>
-          {/* Ultra-low stealth wedge supercar + crimson scanner nose */}
+          {/* Rounded 1964 Ford GT40 Le Mans — Silver (#cbd5e1) + Crimson (#dc2626) accent + #64 roundel */}
           <path
-            d="M10 30 L15 21 L39 18 L53 11.5 L75 11.5 L92 18.5 L103 23 L102 31 L96 34 L13 34 Z"
+            d="M11 30 L14 21 C24 19, 36 18, 46 13 C55 10.5, 68 11, 77 15 L91 20 C98 22, 102 25, 102 30 L96 34 L14 34 Z"
             fill={bodyColor}
-            stroke="#334155"
+            stroke="#0f172a"
             strokeWidth="2"
             strokeLinejoin="round"
           />
-          {/* Crimson knight scanner & side intake */}
-          <rect x="95" y="24.5" width="7" height="2.6" rx="1" fill={accent} />
-          <path d="M56 24 L74 22 L72 28 L54 28 Z" fill="#1e293b" stroke={accent} strokeWidth="0.9" />
-          <path d="M53 13.5 L73 13.5 L85 19 L44 19 Z" fill="#020617" stroke="#475569" strokeWidth="1" />
-          <rect x="11" y="23" width="5" height="2.6" fill="#f43f5e" />
+          {/* Graphite & crimson lower Le Mans sill stripe */}
+          <rect x="20" y="27.2" width="72" height="2.2" fill="#11151d" />
+          <rect x="20" y="29.4" width="72" height="1.2" fill={accent} />
+          {/* Side intake scoop & white #64 door roundel */}
+          <path d="M31 21.5 L42 20.5 L41 25.5 L30 25.5 Z" fill="#0f172a" />
+          <circle cx="57" cy="24.2" r="4.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
+          {/* Low GT40 arched greenhouse glass */}
+          <path d="M48 13.5 C56 12, 67 12.5, 74 15.5 L81 19.5 L43 19.5 Z" fill="#0f172a" stroke="#475569" strokeWidth="1" />
+          {/* Covered acrylic headlight & crimson Kammback taillight */}
+          <path d="M92 21.2 L99.5 23.6 L98 25.8 L90.8 23.4 Z" fill="#e0f2fe" stroke="#475569" strokeWidth="0.7" />
+          <rect x="11.5" y="23" width="4.2" height="3.2" rx="0.8" fill={accent} />
         </>
       )}
 
       {vehicle.id === 'vulcan' && (
         <>
-          {/* Sleek metallic navy sport sedan + subtle decklid lip spoiler */}
+          {/* Cab-forward longtail XJ220 supercar in British Racing Green (#0d5c3e) + Champagne Gold (#d4af37) */}
           <path
-            d="M12 29 L16 20 L34 18.5 L45 11 L74 11 L86 18.5 L100 21.5 L100 30.5 L96 34 L15 34 Z"
+            d="M8 29 L11 21 C22 19.5, 36 18.5, 47 13 C56 10.5, 69 11, 79 16.5 L94 21 C100 23, 104 26, 103 30.5 L97 34 L12 34 Z"
             fill={bodyColor}
             stroke="#0f172a"
-            strokeWidth="2.2"
+            strokeWidth="2"
             strokeLinejoin="round"
           />
-          {/* Rear trunk lip spoiler */}
-          <path d="M13 20 L20 17.5 L21 20.5 Z" fill="#0f172a" />
-          {/* Metallic blue shoulder highlight */}
-          <rect x="18" y="24.5" width="78" height="2.2" fill={accent} opacity="0.85" />
-          <path d="M46 13 L72 13 L81 19 L39 19 Z" fill="#0f172a" stroke="#60a5fa" strokeWidth="1" />
-          <rect x="94.5" y="23" width="5" height="3.2" rx="0.6" fill="#e0f2fe" />
-          <rect x="13" y="22.5" width="4.5" height="3.2" fill="#ef4444" />
+          {/* Low integrated XJ220 rear wing */}
+          <path d="M10 18.5 L20 18 L19 20.5 L11 21 Z" fill={bodyColor} stroke="#0f172a" strokeWidth="1.2" />
+          {/* Champagne gold sill fillet (#d4af37) */}
+          <rect x="20" y="29" width="72" height="1.8" fill={accent} opacity="0.95" />
+          {/* 3D side intake with twin British Racing Green strakes */}
+          <path d="M29 23.5 L46 22.8 L45 27.6 L28 27.6 Z" fill="#06080e" />
+          <rect x="30" y="24.5" width="14" height="1" fill={bodyColor} />
+          <rect x="30" y="26.1" width="14" height="1" fill={bodyColor} />
+          {/* Continuous panoramic teardrop canopy */}
+          <path d="M48 13.5 C57 11.8, 68 12.2, 76 16 L84 20 L42 20 Z" fill="#0c1420" stroke={accent} strokeWidth="0.85" />
+          {/* Flush covered headlight & slatted crimson taillight */}
+          <path d="M90 21.5 L98.5 24 L97 25.8 L89 23.3 Z" fill="#e0f2fe" opacity="0.92" />
+          <rect x="9.5" y="22.5" width="4.5" height="3.2" fill="#ef4444" />
         </>
       )}
 

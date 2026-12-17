@@ -3681,7 +3681,7 @@ function buildBonusHorizon(bonusId: BonusTrackId): HTMLCanvasElement {
   const W = 640;
   const H = 36;
   const [c, ctx] = makeCanvas(W, H);
-  const sky = BONUS_HORIZON_SKY[bonusId];
+  const sky = BONUS_HORIZON_SKY[bonusId] ?? BONUS_HORIZON_SKY.b5;
 
   px(ctx, 0, 0, W, 12, sky.top);
   px(ctx, 0, 12, W, 12, sky.mid);
@@ -3934,6 +3934,7 @@ export function getSpriteBank(): SpriteBank {
     b3: [rock, mountainRock, barrels, chevronSign, windmill],
     b4: [pineTree, alpineCabin, mountainRock, floodlight, chevronSign],
     b5: [palmCluster, pineTree, beachKiosk, lighthouse, chevronSign],
+    rio_de_janeiro: [palmCluster, pineTree, beachKiosk, lighthouse, chevronSign],
   };
 
   const buildCompactCar = (body: string, dark: string, roof: string): HTMLCanvasElement => {

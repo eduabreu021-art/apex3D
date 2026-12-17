@@ -164,6 +164,9 @@ export function isBonusTrackUnlocked(
   bonusId: BonusTrackId,
   stateOrList: UnlockState | readonly BonusTrackId[]
 ): boolean {
+  if (bonusId === 'rio_de_janeiro') {
+    return true;
+  }
   const list = Array.isArray(stateOrList)
     ? stateOrList
     : (stateOrList as UnlockState).unlockedBonusTracks;

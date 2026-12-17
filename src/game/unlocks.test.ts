@@ -206,6 +206,7 @@ test('Defeating any Special Nemesis boss (b1..b5) immediately unlocks its Legend
     b3: 'diablo_canyon_gt',
     b4: 'siberia_rally_pro',
     b5: 'apex_tricolor',
+    rio_de_janeiro: 'apex_tricolor',
   };
 
   for (const bid of BONUS_TRACK_ORDER) {

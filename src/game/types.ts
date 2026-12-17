@@ -82,7 +82,7 @@ export type CampaignActId = 1 | 2 | 3 | 4 | 5;
 export type TrackType = 'campaign' | 'special';
 export type TunnelStyle = 'none' | 'short' | 'long';
 
-export type BonusTrackId = 'b1' | 'b2' | 'b3' | 'b4' | 'b5';
+export type BonusTrackId = 'b1' | 'b2' | 'b3' | 'b4' | 'b5' | 'rio_de_janeiro';
 export type AnyTrackId = StageId | BonusTrackId;
 
 export interface GameSettings {
@@ -642,6 +642,13 @@ export interface HudSnapshot {
   repairBayAheadMeters?: number | null;
   repairBayUrgent?: boolean;
   repairBayActive?: boolean;
+  currentLap?: number;
+  totalLaps?: number;
+  currentLapTimeSec?: number;
+  bestLapTimeSec?: number | null;
+  lastLapTimeSec?: number | null;
+  rioSectorName?: string;
+  roadWidthMeters?: number;
 }
 
 export type PartSlot = 'engine' | 'chassis' | 'nitro' | 'armor';

@@ -310,6 +310,8 @@ export const BONUS_HORIZON_SKY: Record<BonusTrackId, HorizonSkyPalette> = {
   b4: { top: '#020617', mid: '#064e3b', bottom: '#0d9488', haze: '#5eead4' },
   // 30 (b5). Copa Tricolor - Serra da Tijuca (Rio coastal mountain sunset)
   b5: { top: '#0f172a', mid: '#8A1538', bottom: '#f59e0b', haze: '#34d399' },
+  // 31 (rio_de_janeiro). Circuito Rio de Janeiro (Zona Sul / Tijuca / Barra)
+  rio_de_janeiro: { top: '#38bdf8', mid: '#fb923c', bottom: '#fed7aa', haze: '#bae6fd' },
 };
 
 export function getHorizonSkyPalette(trackId: AnyTrackId): HorizonSkyPalette {

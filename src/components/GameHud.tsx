@@ -581,357 +581,86 @@ export const GameHud: React.FC<GameHudProps> = ({
       onRadioPanelOpenChange?.(false);
     };
   }, [onRadioPanelOpenChange]);
-  const isBriefingVisible =
-    hud.phase === 'playing' && hud.stageTimeSec <= RACE_BRIEFING_DURATION_SEC;
-  const hasRivalBar = hud.mode === 'takedown' && Boolean(hud.rival);
-  const hasNemesisBar = Boolean(hud.nemesisHud?.isBonusBoss);
-
-  const hasEvadeBar = Boolean(hud.evadingActive);
-
   useEffect(() => {
     if (!onTopHudHeightChange) return;
     if (centerWarningsOnly) {
-      onTopHudHeightChange(isBriefingVisible ? 116 : 44);
+      onTopHudHeightChange(44);
       return;
     }
     const el = topBarClusterRef.current;
     if (!el) {
-      onTopHudHeightChange(isBriefingVisible ? 132 : 58);
+      onTopHudHeightChange(58);
       return;
     }
     const measuredH = Math.ceil(el.getBoundingClientRect().height) + 12;
-    onTopHudHeightChange(Math.max(isBriefingVisible ? 132 : 58, measuredH));
-  }, [
-    centerWarningsOnly,
-    onTopHudHeightChange,
-    isBriefingVisible,
-    hasRivalBar,
-    hasNemesisBar,
-    hasEvadeBar,
-    Boolean(bannerQueue.active),
-    Boolean(hud.slipstreamActive),
-  ]);
+    onTopHudHeightChange(Math.max(58, measuredH));
+  }, [centerWarningsOnly, onTopHudHeightChange]);
 
-  const progressPct = Math.round(hud.progress * 100);
-  const activeStars =
-    hud.mode === 'time_attack'
-      ? 0
-      : Math.max(hud.wantedLevel, hud.policePursuitActive ? 1 : 0);
+  void bannerQueue;
 
   if (centerWarningsOnly) {
     return (
-      <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-start pt-1.5 px-3">
-        {hud.hudStaticActive && (
-          <div
-            data-testid="hud-static-glitch"
-            aria-label="Interferência eletromagnética no HUD"
-            className="sr-only"
-          />
-        )}
-        {hud.policePursuitActive && (
-          <div
-            data-testid="giroflex-indicator"
-            aria-label="Perseguição policial ativa"
-            className="sr-only"
-          />
-        )}
-        <RaceStartBriefingCard hud={hud} />
-        {!isBriefingVisible && (
-          <HudBannerQueueBar
-            active={bannerQueue.active}
-            opacity={bannerQueue.opacity}
-            slipstreamActive={Boolean(hud.slipstreamActive)}
-          />
-        )}
-      </div>
+      <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-start pt-1.5 px-3" />
     );
   }
 
-  const pHp = hud.playerHp ?? 200;
-  const pMax = hud.playerMaxHp ?? 200;
-  const hpStyle = getHpIndicatorStyle(pHp, pMax);
-  const damageRatio = Math.max(0, Math.min(1, (pMax - Math.max(0, pHp)) / Math.max(1, pMax)));
-  const damagePct = Math.max(0, Math.min(100, Math.round(damageRatio * 100)));
-  const damageBarClass =
-    damagePct >= 75
-      ? 'bg-gradient-to-r from-amber-400 via-orange-500 to-red-600'
-      : damagePct >= 35
-      ? 'bg-gradient-to-r from-amber-400 to-orange-500'
-      : 'bg-amber-400';
-  const damageTextClass =
-    damagePct >= 75
-      ? 'text-red-400'
-      : damagePct >= 35
-      ? 'text-orange-300'
-      : 'text-amber-300/95';
-
-  const hasCheckpointCountdown =
-    hud.checkpointTimeSec !== null && hud.checkpointTimeSec !== undefined;
-  const cpSecs = hasCheckpointCountdown ? Math.max(0, hud.checkpointTimeSec ?? 0) : 0;
-  const cpLow = cpSecs <= 8;
+  const currentLapDisplay = hud.currentLap ?? 1;
+  const totalLapsDisplay = hud.totalLaps ?? 5;
+  const currentLapClock = formatTimeAttackClock(hud.currentLapTimeSec ?? hud.stageTimeSec);
+  const bestLapClock =
+    hud.bestLapTimeSec !== null && hud.bestLapTimeSec !== undefined
+      ? formatTimeAttackClock(hud.bestLapTimeSec)
+      : '--:--.--';
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between">
-      {hud.hudStaticActive && (
-        <div
-          data-testid="hud-static-glitch"
-          aria-label="Interferência eletromagnética no HUD"
-          className="sr-only"
-        />
-      )}
-      {hud.policePursuitActive && (
-        <div
-          data-testid="giroflex-indicator"
-          aria-label="Perseguição policial ativa"
-          className="sr-only"
-        />
-      )}
-
-      {/* 1. FAIXA SUPERIOR COMPACTA HORIZONTAL (Rank/KM à esquerda | Cronômetro + Dano/HP no centro | Música, Tela Cheia e Pause à direita) */}
+      {/* 1. FAIXA SUPERIOR SOLO LIMPA (Volta + Velocidade à esquerda | Tempo da Volta + Melhor Volta no centro | Controles à direita) */}
       <div
         ref={topBarClusterRef}
         className="pointer-events-none absolute top-2 inset-x-2.5 sm:inset-x-4 z-20 flex flex-col"
       >
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-          {/* TOPO ESQUERDA: Rank + KM em faixa horizontal compacta */}
+          {/* TOPO ESQUERDA: Volta atual (1/5 a 5/5) + Velocidade (km/h) */}
           <div className="flex items-center justify-start min-w-0">
             <div className="inline-flex items-center gap-2 rounded-lg bg-[#0B0F14]/88 border border-white/15 px-2.5 py-1.5 shadow-sm max-w-full">
-              {hud.mode === 'arcade' && !hud.bonusTrackId && hud.liveRank !== undefined ? (
-                <span
-                  data-testid="hud-the-run-rank"
-                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 font-arcade text-[10.5px] font-bold leading-none tabular-nums transition-colors ${
-                    hud.rankPassEvent
-                      ? 'bg-emerald-500/35 text-emerald-200 animate-pulse'
-                      : hud.rankTarget !== undefined && hud.liveRank <= hud.rankTarget
-                      ? 'text-emerald-300'
-                      : 'text-amber-300'
-                  }`}
-                >
-                  <span>RANK #{hud.liveRank}</span>
-                  {hud.rankPassEvent && (
-                    <span
-                      data-testid="hud-rank-pass-delta"
-                      className="text-[8.5px] text-emerald-300"
-                    >
-                      #{hud.rankPassEvent.fromRank}→#{hud.rankPassEvent.toRank}
-                    </span>
-                  )}
-                </span>
-              ) : hud.mode === 'arcade' && !hud.bonusTrackId && hud.campaignObjective ? (
-                <span
-                  data-testid="campaign-objective-hud"
-                  className={`whitespace-nowrap font-arcade text-[10.5px] font-bold leading-none tabular-nums ${
-                    hud.campaignObjective.met
-                      ? 'text-emerald-300'
-                      : hud.campaignObjective.kind === 'target_time'
-                      ? 'text-rose-200'
-                      : 'text-amber-300'
-                  }`}
-                >
-                  {hud.campaignObjective.kind === 'finish_1st'
-                    ? `POS ${hud.raceTelemetry?.position ?? 1}º/6`
-                    : `ALVO ${formatCareerTime(hud.campaignObjective.targetTimeSec ?? 150)}`}
-                </span>
-              ) : (
-                <span className="font-arcade text-[11px] font-bold leading-none tracking-wider text-amber-300 tabular-nums">
-                  {hud.score.toString().padStart(6, '0')}
-                </span>
-              )}
-
+              <span
+                data-testid="hud-lap-counter"
+                className="whitespace-nowrap font-arcade text-[10.5px] font-bold leading-none tracking-wider text-amber-300 tabular-nums"
+              >
+                VOLTA {currentLapDisplay}/{totalLapsDisplay}
+              </span>
               <span aria-hidden="true" className="h-3 w-px bg-white/15 shrink-0" />
-
-              <span className="whitespace-nowrap font-arcade text-[10.5px] font-bold leading-none text-slate-100 tabular-nums">
-                {hud.mode === 'endless'
-                  ? `${hud.totalDistanceKm.toFixed(1)} KM`
-                  : `${hud.totalDistanceKm.toFixed(1)} KM · ${progressPct}%`}
+              <span
+                data-testid="hud-speed-readout"
+                className="whitespace-nowrap font-arcade text-[11px] font-bold leading-none text-white tabular-nums"
+              >
+                {hud.speedKmh.toString().padStart(3, '0')}{' '}
+                <span className="text-[8.5px] text-cyan-300">KM/H</span>
               </span>
             </div>
           </div>
 
-          {/* TOPO CENTRO: Cronômetro + Barra de Dano / HP juntos numa única faixa limpa */}
+          {/* TOPO CENTRO: Tempo da volta atual + Melhor volta */}
           <div className="flex flex-col items-center justify-center">
             <div className="inline-flex items-center gap-2.5 rounded-lg bg-[#0B0F14]/88 border border-white/15 px-3 py-1.5 shadow-sm">
-              {/* Cronômetro */}
-              <div className="flex items-center gap-1.5">
-                {hud.mode === 'time_attack' ? (
-                  <div data-testid="time-attack-hud-inline" className="flex items-baseline gap-1.5">
-                    <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-white tabular-nums">
-                      {formatTimeAttackClock(hud.stageTimeSec)}
-                    </span>
-                    {hud.timeAttackHasGhost &&
-                      hud.timeAttackDeltaSec !== null &&
-                      hud.timeAttackDeltaSec !== undefined && (
-                        <span
-                          data-testid="time-attack-delta"
-                          className={`font-arcade text-[9.5px] font-semibold leading-none tabular-nums ${
-                            hud.timeAttackDeltaSec <= 0 ? 'text-emerald-300' : 'text-red-300'
-                          }`}
-                        >
-                          {formatGhostDelta(hud.timeAttackDeltaSec)}
-                        </span>
-                      )}
-                  </div>
-                ) : hasCheckpointCountdown ? (
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-arcade text-[12.5px] font-bold leading-none tracking-wider text-white tabular-nums">
-                      {formatCompactRaceTimer(hud.stageTimeSec)}
-                    </span>
-                    <span
-                      data-testid="checkpoint-remaining-hud"
-                      className={`font-arcade text-[11px] font-bold leading-none tabular-nums ${
-                        cpLow
-                          ? 'text-red-400 [animation:pulse_0.5s_ease-in-out_infinite]'
-                          : 'text-cyan-200'
-                      }`}
-                    >
-                      {cpSecs.toString().padStart(2, '0')}s
-                    </span>
-                  </div>
-                ) : (
-                  <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-white tabular-nums">
-                    {formatCompactRaceTimer(hud.stageTimeSec)}
-                  </span>
-                )}
-
-                {/* Estrelas de perseguição compactas quando ativas */}
-                {activeStars > 0 && (
-                  <div
-                    data-testid="wanted-hud-bar"
-                    aria-label={`Nível de procurado ${activeStars} de 5`}
-                    className="hidden sm:flex items-center gap-0.5"
-                  >
-                    {[1, 2, 3, 4, 5].map((star) => {
-                      const active = star <= activeStars;
-                      return (
-                        <span
-                          key={star}
-                          className={`text-[8.5px] leading-none ${
-                            active
-                              ? activeStars >= 4
-                                ? 'text-red-400 animate-pulse'
-                                : 'text-amber-300'
-                              : 'text-white/15'
-                          }`}
-                        >
-                          ★
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <span aria-hidden="true" className="h-3.5 w-px bg-white/15 shrink-0" />
-
-              {/* Barra de Dano / HP */}
-              <div
-                data-testid="player-hp-bar"
-                className={`flex items-center gap-1.5 ${
-                  hpStyle.isCritical || damagePct >= 75
-                    ? '[animation:pulse_0.5s_ease-in-out_infinite]'
-                    : ''
-                }`}
-              >
-                <span
-                  data-testid="player-hp-value"
-                  className={`whitespace-nowrap font-arcade text-[9.5px] font-bold uppercase tracking-wide leading-none tabular-nums ${damageTextClass}`}
-                >
-                  DANO {damagePct}%
+              <div data-testid="rio-lap-timer-hud" className="flex items-baseline gap-1.5">
+                <span className="font-arcade text-[8px] font-bold uppercase tracking-wider text-slate-400">
+                  VOLTA
                 </span>
-                <div className="h-[5px] w-14 sm:w-20 overflow-hidden rounded-full bg-white/15">
-                  <div
-                    data-testid="player-hp-fill"
-                    className={`h-full transition-all duration-100 ${damageBarClass}`}
-                    style={{ width: `${damagePct}%` }}
-                  />
-                </div>
+                <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-white tabular-nums">
+                  {currentLapClock}
+                </span>
+              </div>
+              <span aria-hidden="true" className="h-3.5 w-px bg-white/15 shrink-0" />
+              <div data-testid="rio-best-lap-hud" className="flex items-baseline gap-1.5">
+                <span className="font-arcade text-[8px] font-bold uppercase tracking-wider text-emerald-400/90">
+                  MELHOR
+                </span>
+                <span className="font-arcade text-[11.5px] font-bold leading-none tracking-wider text-emerald-300 tabular-nums">
+                  {bestLapClock}
+                </span>
               </div>
             </div>
-
-            {/* Indicadores finos opcionais (DESPISTANDO / RIVAL / NEMESIS) */}
-            {!isBriefingVisible && hud.evadingActive && (
-              <div
-                data-testid="evading-hud-bar"
-                aria-label="Despistando a polícia"
-                className="mt-1 flex items-center gap-1 rounded-full bg-[#0B0F14]/88 border border-white/15 px-2 py-0.5"
-              >
-                <span className="font-arcade text-[7.5px] font-bold uppercase tracking-wider text-sky-300">
-                  DESPISTANDO
-                </span>
-                <div className="h-[2.5px] w-12 overflow-hidden rounded-full bg-white/15">
-                  <div
-                    data-testid="evading-hud-fill"
-                    className="h-full bg-sky-400 transition-all duration-75"
-                    style={{
-                      width: `${Math.max(
-                        4,
-                        Math.min(100, Math.round((hud.evadeProgress ?? 0) * 100))
-                      )}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {!isBriefingVisible && hud.mode === 'takedown' && hud.rival && (
-              <div
-                data-testid="rival-hud-bar"
-                className="mt-1 flex items-center gap-1.5 rounded-full bg-[#0B0F14]/88 border border-white/15 px-2 py-0.5"
-              >
-                <span className="font-arcade text-[8.5px] font-semibold uppercase tracking-wide text-slate-200/90 truncate max-w-[74px]">
-                  {hud.rival.name.split(' (')[0]}
-                </span>
-                <div className="h-[2.5px] w-12 overflow-hidden rounded-full bg-white/15">
-                  <div
-                    className="h-full bg-red-400 transition-all duration-100"
-                    style={{
-                      width: `${Math.max(
-                        0,
-                        Math.min(100, Math.round((hud.rival.hp / Math.max(1, hud.rival.maxHp)) * 100))
-                      )}%`,
-                    }}
-                  />
-                </div>
-                <span
-                  data-testid="duel-gap-indicator"
-                  className={`font-arcade text-[8.5px] font-semibold tabular-nums ${
-                    hud.rival.gapMeters <= 0 ? 'text-emerald-300' : 'text-red-300'
-                  }`}
-                >
-                  {hud.rival.gapMeters <= 0
-                    ? `+${Math.abs(hud.rival.gapMeters)}m`
-                    : `-${hud.rival.gapMeters}m`}
-                </span>
-              </div>
-            )}
-
-            {!isBriefingVisible && hud.nemesisHud?.isBonusBoss && (
-              <div
-                data-testid="bonus-boss-hud-bar"
-                className="mt-1 flex items-center gap-1.5 rounded-full bg-[#0B0F14]/88 border border-white/15 px-2 py-0.5"
-              >
-                <span className="font-arcade text-[8.5px] font-semibold uppercase tracking-wide text-fuchsia-200/90 truncate max-w-[74px]">
-                  {hud.nemesisHud.name}
-                </span>
-                <div className="h-[2.5px] w-12 overflow-hidden rounded-full bg-white/15">
-                  <div
-                    className="h-full bg-fuchsia-400 transition-all duration-100"
-                    style={{
-                      width: `${Math.max(
-                        0,
-                        Math.min(
-                          100,
-                          Math.round((hud.nemesisHud.hp / Math.max(1, hud.nemesisHud.maxHp)) * 100)
-                        )
-                      )}%`,
-                    }}
-                  />
-                </div>
-                <span className="font-arcade text-[8.5px] font-semibold text-amber-200/90 tabular-nums">
-                  {hud.nemesisHud.hp}
-                </span>
-              </div>
-            )}
           </div>
 
           {/* TOPO DIREITA: Botões de Música, Tela Cheia e Pause */}
@@ -1005,35 +734,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             </button>
           </div>
-        </div>
-
-        {/* Briefing da pista no início da corrida + slot único compacto de eventos dinâmicos logo abaixo do cronômetro */}
-        <div className="flex flex-col items-center pt-0.5">
-          <RaceStartBriefingCard hud={hud} />
-          {!isBriefingVisible && (
-            <HudBannerQueueBar
-              active={bannerQueue.active}
-              opacity={bannerQueue.opacity}
-              slipstreamActive={Boolean(hud.slipstreamActive)}
-            />
-          )}
-          {hud.phase === 'playing' &&
-            !isBriefingVisible &&
-            hud.repairBayAheadMeters != null &&
-            hud.repairBayAheadMeters > 0 && (
-              <div
-                data-testid="repair-bay-approach-banner"
-                className={`mt-1 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 shadow-sm backdrop-blur-xs ${
-                  hud.repairBayUrgent
-                    ? 'bg-red-950/85 border-orange-400/80 text-orange-200 [animation:pulse_0.65s_ease-in-out_infinite]'
-                    : 'bg-slate-950/75 border-emerald-400/35 text-emerald-200/95'
-                }`}
-              >
-                <span className="font-arcade text-[8.5px] font-bold uppercase tracking-wider tabular-nums">
-                  REPARO À FRENTE → DIREITA · {hud.repairBayAheadMeters}m
-                </span>
-              </div>
-            )}
         </div>
       </div>
 
@@ -1185,7 +885,6 @@ interface LandscapeSidePanelProps {
   onControlPress: (key: 'left' | 'right' | 'accelerate' | 'brake', down: boolean) => void;
   onShiftTap: () => void;
   onNitroTap: () => void;
-  onJammerTap?: () => void;
 }
 
 export const LandscapeLeftHud: React.FC<
@@ -1196,11 +895,13 @@ export const LandscapeLeftHud: React.FC<
 > = ({ hud, gamepadActive, onControlPress }) => {
   const asideRef = useRef<HTMLElement | null>(null);
   useBlockTouchMenus(asideRef);
-  const progressPct = Math.round(hud.progress * 100);
-  const activeStars =
-    hud.mode === 'time_attack'
-      ? 0
-      : Math.max(hud.wantedLevel, hud.policePursuitActive ? 1 : 0);
+  const currentLapDisplay = hud.currentLap ?? 1;
+  const totalLapsDisplay = hud.totalLaps ?? 5;
+  const currentLapClock = formatTimeAttackClock(hud.currentLapTimeSec ?? hud.stageTimeSec);
+  const bestLapClock =
+    hud.bestLapTimeSec !== null && hud.bestLapTimeSec !== undefined
+      ? formatTimeAttackClock(hud.bestLapTimeSec)
+      : '--:--.--';
 
   return (
     <aside
@@ -1209,193 +910,35 @@ export const LandscapeLeftHud: React.FC<
       onContextMenu={(e) => e.preventDefault()}
       className="flex h-full flex-1 min-w-[140px] max-w-[260px] flex-col justify-between border-r border-white/[0.06] bg-[#0a0d14] px-3.5 py-2.5 touch-none select-none"
     >
-      {/* Top Left Minimalist Telemetry */}
+      {/* Top Left Minimalist Solo Lap Telemetry */}
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-col">
-          <span className="font-arcade text-base font-bold leading-none tracking-wider text-amber-300/95 tabular-nums">
-            {hud.score.toString().padStart(6, '0')}
+          <span
+            data-testid="hud-lap-counter"
+            className="font-arcade text-base font-bold leading-none tracking-wider text-amber-300/95 tabular-nums"
+          >
+            VOLTA {currentLapDisplay}/{totalLapsDisplay}
           </span>
-          <span className="mt-1 font-arcade text-[10px] font-medium text-slate-400 tabular-nums">
-            {hud.mode === 'endless'
-              ? `${hud.totalDistanceKm.toFixed(1)} KM`
-              : `${hud.totalDistanceKm.toFixed(1)} KM · ${progressPct}%`}
-          </span>
-          {hud.mode === 'arcade' && !hud.bonusTrackId && hud.liveRank !== undefined ? (
-            <div
-              data-testid="hud-the-run-rank"
-              className={`mt-1.5 inline-flex w-fit items-center gap-1.5 rounded border px-1.5 py-0.5 font-arcade text-[10px] font-bold tabular-nums transition-colors ${
-                hud.rankPassEvent
-                  ? 'border-[#008B5E] bg-[#008B5E]/30 text-emerald-200 shadow-[0_0_10px_rgba(0,139,94,0.65)] animate-pulse'
-                  : hud.rankTarget !== undefined && hud.liveRank <= hud.rankTarget
-                  ? 'border-[#008B5E]/75 bg-[#0e1d18] text-emerald-300'
-                  : 'border-slate-700/80 bg-[#11171F] text-[#F5F7FA]'
-              }`}
-            >
-              <span>RANK #{hud.liveRank}/100</span>
-              {hud.rankPassEvent && (
-                <span data-testid="hud-rank-pass-delta" className="text-[9px] text-emerald-300">
-                  #{hud.rankPassEvent.fromRank}→#{hud.rankPassEvent.toRank}
-                </span>
-              )}
-            </div>
-          ) : hud.mode === 'arcade' && !hud.bonusTrackId && hud.campaignObjective ? (
-            <span
-              data-testid="campaign-objective-hud"
-              className={`mt-1 font-arcade text-[10px] font-bold tabular-nums ${
-                hud.campaignObjective.met
-                  ? 'text-emerald-300/95'
-                  : hud.campaignObjective.kind === 'target_time'
-                  ? 'text-rose-300/95'
-                  : 'text-slate-200'
-              }`}
-            >
-              {hud.campaignObjective.kind === 'finish_1st'
-                ? `POS ${hud.raceTelemetry?.position ?? 1}º/6`
-                : `ALVO ${formatCareerTime(hud.campaignObjective.targetTimeSec ?? 150)}`}
-            </span>
-          ) : null}
         </div>
 
-        <div className="flex flex-col gap-1">
-          {hud.mode === 'time_attack' ? (
-            <div data-testid="time-attack-hud-inline" className="flex items-baseline gap-2">
-              <span className="font-arcade text-sm font-bold leading-none text-white tabular-nums">
-                {formatTimeAttackClock(hud.stageTimeSec)}
-              </span>
-              {hud.timeAttackHasGhost &&
-                hud.timeAttackDeltaSec !== null &&
-                hud.timeAttackDeltaSec !== undefined && (
-                  <span
-                    data-testid="time-attack-delta"
-                    className={`font-arcade text-[10px] font-semibold leading-none tabular-nums ${
-                      hud.timeAttackDeltaSec <= 0 ? 'text-emerald-300' : 'text-red-300'
-                    }`}
-                  >
-                    {formatGhostDelta(hud.timeAttackDeltaSec)}
-                  </span>
-                )}
-            </div>
-          ) : hud.checkpointTimeSec !== null && hud.checkpointTimeSec !== undefined ? (
-            <div className="flex items-center gap-3">
-              <div className="flex flex-col">
-                <span className="font-arcade text-[8px] font-semibold uppercase tracking-wider text-slate-400">
-                  TEMPO
-                </span>
-                <span className="font-arcade text-sm font-bold leading-none text-white tabular-nums">
-                  {formatCompactRaceTimer(hud.stageTimeSec)}
-                </span>
-              </div>
-              <div data-testid="checkpoint-remaining-hud" className="flex flex-col">
-                <span className="font-arcade text-[8px] font-semibold uppercase tracking-wider text-cyan-300/85">
-                  RESTANTE
-                </span>
-                <span
-                  className={`font-arcade text-sm font-bold leading-none tabular-nums ${
-                    Math.max(0, hud.checkpointTimeSec) <= 8
-                      ? 'text-red-400 [animation:pulse_0.5s_ease-in-out_infinite]'
-                      : 'text-cyan-200'
-                  }`}
-                >
-                  {Math.max(0, hud.checkpointTimeSec).toString().padStart(2, '0')}s
-                </span>
-              </div>
-            </div>
-          ) : (
+        <div className="flex flex-col gap-1.5">
+          <div data-testid="rio-lap-timer-hud" className="flex flex-col">
+            <span className="font-arcade text-[8px] font-semibold uppercase tracking-wider text-slate-400">
+              TEMPO VOLTA
+            </span>
             <span className="font-arcade text-sm font-bold leading-none text-white tabular-nums">
-              {formatCompactRaceTimer(hud.stageTimeSec)}
+              {currentLapClock}
             </span>
-          )}
-
-          <div data-testid="wanted-hud-bar" className="flex items-center gap-1">
-            {[1, 2, 3, 4, 5].map((star) => (
-              <span
-                key={star}
-                className={`text-[10px] leading-none ${
-                  star <= activeStars
-                    ? activeStars >= 4
-                      ? 'text-red-400 animate-pulse'
-                      : 'text-amber-300'
-                    : 'text-white/15'
-                }`}
-              >
-                ★
-              </span>
-            ))}
           </div>
-          {hud.evadingActive && (
-            <div
-              data-testid="evading-hud-bar"
-              aria-label="Despistando a polícia"
-              className="mt-1 flex flex-col gap-1"
-            >
-              <span className="font-arcade text-[9px] font-bold uppercase tracking-wider text-sky-300">
-                DESPISTANDO
-              </span>
-              <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/15">
-                <div
-                  data-testid="evading-hud-fill"
-                  className="h-full bg-sky-400 transition-all duration-75"
-                  style={{
-                    width: `${Math.max(
-                      4,
-                      Math.min(100, Math.round((hud.evadeProgress ?? 0) * 100))
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-          )}
+          <div data-testid="rio-best-lap-hud" className="flex flex-col">
+            <span className="font-arcade text-[8px] font-semibold uppercase tracking-wider text-emerald-400/85">
+              MELHOR VOLTA
+            </span>
+            <span className="font-arcade text-sm font-bold leading-none text-emerald-300 tabular-nums">
+              {bestLapClock}
+            </span>
+          </div>
         </div>
-
-        {hud.mode === 'takedown' && hud.rival && (
-          <div data-testid="rival-hud-bar" className="flex flex-col gap-1">
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-arcade text-[10px] font-semibold uppercase text-slate-300 truncate">
-                {hud.rival.name.split(' (')[0]}
-              </span>
-              <span
-                data-testid="duel-gap-indicator"
-                className={`font-arcade text-[10px] font-semibold tabular-nums ${
-                  hud.rival.gapMeters <= 0 ? 'text-emerald-300' : 'text-red-300'
-                }`}
-              >
-                {hud.rival.gapMeters <= 0
-                  ? `+${Math.abs(hud.rival.gapMeters)}m`
-                  : `-${hud.rival.gapMeters}m`}
-              </span>
-            </div>
-            <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/10">
-              <div
-                className="h-full bg-red-400"
-                style={{ width: `${Math.round((hud.rival.hp / hud.rival.maxHp) * 100)}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {hud.nemesisHud?.isBonusBoss && (
-          <div data-testid="bonus-boss-hud-bar" className="flex flex-col gap-1">
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-arcade text-[10px] font-semibold uppercase text-fuchsia-300 truncate">
-                {hud.nemesisHud.name}
-              </span>
-              <span className="font-arcade text-[10px] text-amber-300 tabular-nums">
-                {hud.nemesisHud.hp}
-              </span>
-            </div>
-            <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/10">
-              <div
-                className="h-full bg-fuchsia-400 transition-all duration-100"
-                style={{
-                  width: `${Math.max(
-                    0,
-                    Math.min(100, Math.round((hud.nemesisHud.hp / Math.max(1, hud.nemesisHud.maxHp)) * 100))
-                  )}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Bottom Left Matte Touch Steering */}
@@ -1464,7 +1007,6 @@ export const LandscapeRightHud: React.FC<
     | 'onControlPress'
     | 'onShiftTap'
     | 'onNitroTap'
-    | 'onJammerTap'
   >
 > = ({
   hud,
@@ -1474,30 +1016,11 @@ export const LandscapeRightHud: React.FC<
   onControlPress,
   onShiftTap,
   onNitroTap,
-  onJammerTap,
 }) => {
   const asideRef = useRef<HTMLElement | null>(null);
   useBlockTouchMenus(asideRef);
   const nitroReady = hud.nos >= 25 || hud.nosActive;
   const fillPct = Math.max(0, Math.min(100, Math.round(hud.nos)));
-
-  const pHp = hud.playerHp ?? 200;
-  const pMax = hud.playerMaxHp ?? 200;
-  const hpStyle = getHpIndicatorStyle(pHp, pMax);
-  const damageRatio = Math.max(0, Math.min(1, (pMax - Math.max(0, pHp)) / Math.max(1, pMax)));
-  const damagePct = Math.max(0, Math.min(100, Math.round(damageRatio * 100)));
-  const damageBarClass =
-    damagePct >= 75
-      ? 'bg-gradient-to-r from-amber-400 via-orange-500 to-red-600'
-      : damagePct >= 35
-      ? 'bg-gradient-to-r from-amber-400 to-orange-500'
-      : 'bg-amber-400';
-  const damageTextClass =
-    damagePct >= 75
-      ? 'text-red-400'
-      : damagePct >= 35
-      ? 'text-orange-300'
-      : 'text-amber-300/95';
   const isSportMode = hud.gear === 'HI';
 
   return (
@@ -1507,46 +1030,17 @@ export const LandscapeRightHud: React.FC<
       onContextMenu={(e) => e.preventDefault()}
       className="flex h-full flex-1 min-w-[140px] max-w-[260px] flex-col justify-between border-l border-white/[0.06] bg-[#0B0F17] px-3.5 py-2.5 touch-none select-none"
     >
-      {/* Top Right: DAMAGE (0% to 100%) bar + Minimalist || Pause + Compact Digital Speed */}
+      {/* Top Right: Minimalist || Pause + Compact Digital Speed */}
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-1 flex-col gap-1.5">
-            <div
-              data-testid="player-hp-bar"
-              className={`flex items-center gap-2 ${
-                hpStyle.isCritical || damagePct >= 75
-                  ? '[animation:pulse_0.5s_ease-in-out_infinite]'
-                  : ''
-              }`}
-            >
-              <span
-                data-testid="player-hp-value"
-                className={`shrink-0 font-arcade text-[9.5px] font-bold uppercase tabular-nums ${damageTextClass}`}
-              >
-                DAMAGE {damagePct}%
+          <div className="flex flex-col items-start">
+            <div className="flex items-baseline gap-1">
+              <span className="font-arcade text-lg font-bold text-white tabular-nums leading-none">
+                {hud.speedKmh}
               </span>
-              <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/15 ring-1 ring-black/45">
-                <div
-                  data-testid="player-hp-fill"
-                  className={`h-full transition-all duration-100 ${damageBarClass}`}
-                  style={{ width: `${damagePct}%` }}
-                />
-              </div>
+              <span className="font-arcade text-[10px] font-medium text-slate-400">KM/H</span>
             </div>
-
-            {hud.phase === 'playing' &&
-              hud.repairBayAheadMeters != null &&
-              hud.repairBayAheadMeters > 0 && (
-                <div
-                  className={`inline-flex items-center rounded border px-1.5 py-0.5 font-arcade text-[8px] font-bold uppercase tracking-wide tabular-nums ${
-                    hud.repairBayUrgent
-                      ? 'bg-red-950/85 border-orange-400/75 text-orange-200 [animation:pulse_0.65s_ease-in-out_infinite]'
-                      : 'bg-slate-900/80 border-emerald-400/35 text-emerald-200/90'
-                  }`}
-                >
-                  REPARO → DIR · {hud.repairBayAheadMeters}m
-                </div>
-              )}
+            <ThinRpmMicroBar rpm={hud.rpm} />
           </div>
 
           <button
@@ -1563,57 +1057,11 @@ export const LandscapeRightHud: React.FC<
             <span className="font-arcade text-xs font-bold tracking-tighter">||</span>
           </button>
         </div>
-
-        {/* Compact Digital Speed Readout + Single Thin Straight RPM Micro-Bar */}
-        <div className="flex flex-col items-start">
-          <div className="flex items-baseline gap-1">
-            <span className="font-arcade text-lg font-bold text-white tabular-nums leading-none">
-              {hud.speedKmh}
-            </span>
-            <span className="font-arcade text-[10px] font-medium text-slate-400">KM/H</span>
-          </div>
-          <ThinRpmMicroBar rpm={hud.rpm} />
-        </div>
       </div>
 
-      {/* Bottom Right Compact Matte 2x2 Action Grid + Tactical PULSO button */}
+      {/* Bottom Right Compact Matte 2x2 Action Grid */}
       {!gamepadActive ? (
         <div data-testid="landscape-touch-right" className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            tabIndex={-1}
-            data-touch-control="true"
-            data-testid="jammer-pulse-button"
-            data-jammer-ready={(hud.jammerReady ?? true) ? 'true' : 'false'}
-            onContextMenu={(e) => e.preventDefault()}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              onJammerTap?.();
-            }}
-            disabled={!(hud.jammerReady ?? true)}
-            aria-label="Ativar Pulso Tático Anti-Cerco e Anti-EMP"
-            className={`col-span-2 relative overflow-hidden flex h-8 items-center justify-between rounded px-2 font-arcade text-[9px] font-semibold transition-colors touch-none select-none ${
-              hud.jammerReady ?? true
-                ? 'bg-[#0d1f1d] border border-emerald-400/35 text-emerald-200 shadow-[0_0_8px_rgba(16,185,129,0.22)] animate-pulse active:bg-[#132d2a]'
-                : 'bg-[#10151f] border border-white/[0.07] text-slate-400'
-            }`}
-          >
-            <span className="flex items-center gap-1">
-              <span className="text-emerald-300">⚡</span>
-              <span>PULSO</span>
-            </span>
-            <span className="text-[8px] tabular-nums text-emerald-300/90">
-              {hud.jammerReady ?? true
-                ? '100%'
-                : `${hud.jammerCooldownSec ?? 0}s`}
-            </span>
-            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-white/5">
-              <div
-                className="h-full bg-gradient-to-r from-emerald-400 to-cyan-300 transition-all duration-100"
-                style={{ width: `${Math.max(0, Math.min(100, hud.jammerCharge ?? 100))}%` }}
-              />
-            </div>
-          </button>
 
           <button
             type="button"

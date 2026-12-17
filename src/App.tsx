@@ -94,15 +94,22 @@ const INITIAL_SETTINGS: GameSettings = {
   neonColor: 'green',
   takedownStartStage: 1,
   selectedStage: 1,
-  bonusTrackId: null,
+  bonusTrackId: 'rio_de_janeiro',
   transmission: 'MANUAL',
 };
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
   stageId: 1,
-  bonusTrackId: null,
-  stageName: STAGES[1].name,
+  bonusTrackId: 'rio_de_janeiro',
+  stageName: 'Rio de Janeiro',
+  currentLap: 1,
+  totalLaps: 5,
+  currentLapTimeSec: 0,
+  bestLapTimeSec: null,
+  lastLapTimeSec: null,
+  rioSectorName: 'ZONA SUL',
+  roadWidthMeters: 14,
   mode: 'arcade',
   mirrorMode: false,
   difficultySystem: 'standard',
@@ -111,7 +118,7 @@ const INITIAL_HUD: HudSnapshot = {
   neonColor: 'green',
   sectorCount: 1,
   totalDistanceKm: 0,
-  wantedLevel: 1,
+  wantedLevel: 0,
   unlockedTakedownStage: loadUnlockedTakedownStage(),
   unlockedCampaignStage: loadUnlockedCampaignStage(),
   stageRecords: loadStageRecords(),
@@ -142,8 +149,8 @@ const INITIAL_HUD: HudSnapshot = {
   crashesInStage: 0,
   policeNeutralizedCount: 0,
   endReason: null,
-  jammerReady: true,
-  jammerCharge: 100,
+  jammerReady: false,
+  jammerCharge: 0,
   jammerCooldownSec: 0,
   jammerActive: false,
   bannerText: null,
@@ -359,8 +366,6 @@ export default function App() {
         prevExt.driveMode !== nextExt.driveMode ||
         prevExt.tcsEnabled !== nextExt.tcsEnabled ||
         prev.nosActive !== snapshot.nosActive ||
-        prev.jammerActive !== snapshot.jammerActive ||
-        prev.jammerReady !== snapshot.jammerReady ||
         prev.splitFlashActive !== snapshot.splitFlashActive ||
         prev.rankPassEvent !== snapshot.rankPassEvent ||
         prev.endReason !== snapshot.endReason;
@@ -381,6 +386,7 @@ export default function App() {
     engine.setSteerSensitivity(initialPrefs.steerSensitivity);
     engine.setWeatherOverride(initialPrefs.weatherOverride);
     engine.setTutorialEnabled(initialPrefs.tutorialEnabled);
+    engine.updateSettings(settingsRef.current);
     engineRef.current = engine;
     engine.startLoop();
 
@@ -904,11 +910,6 @@ export default function App() {
     engineRef.current?.audio.unlock();
   }, []);
 
-  const handleJammerTap = useCallback(() => {
-    engineRef.current?.triggerJammer();
-    engineRef.current?.audio.unlock();
-  }, []);
-
   const handleTopHudHeightChange = useCallback((topPx: number) => {
     const h = playfieldRef.current?.clientHeight ?? 0;
     engineRef.current?.setTopHudInset(Math.max(0, Math.round(topPx)), h);
@@ -1307,9 +1308,6 @@ export default function App() {
       } else if ((e.code === 'KeyN' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
         e.preventDefault();
         engine.triggerNitro();
-      } else if ((e.code === 'KeyE' || e.code === 'KeyJ') && !e.repeat) {
-        e.preventDefault();
-        engine.triggerJammer();
       }
     };
 
@@ -1564,7 +1562,6 @@ export default function App() {
             onSteerAxis={handleSteerAxis}
             onShiftTap={handleShiftTap}
             onNitroTap={handleNitroTap}
-            onJammerTap={handleJammerTap}
           />
         )}
 

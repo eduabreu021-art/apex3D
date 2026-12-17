@@ -21,7 +21,6 @@ export interface TouchControlsDeckProps {
   onSteerAxis?: (axis: number) => void;
   onShiftTap: () => void;
   onNitroTap: () => void;
-  onJammerTap?: () => void;
 }
 
 const CONTROL_TOUCH_STYLE: React.CSSProperties & { WebkitTouchCallout?: string } = {
@@ -54,11 +53,9 @@ interface TouchRuntimeState {
   acceleratePointerId: number;
   nitroPointerId: number;
   shiftPointerId: number;
-  jammerPointerId: number;
   tcsPointerId: number;
   lastSteerDir: -1 | 0 | 1;
   nitroBufferedAtMs: number;
-  jammerBufferedAtMs: number;
   bufferRafId: number;
 }
 
@@ -102,21 +99,8 @@ function canExecuteNitroNow(
   return true;
 }
 
-function canExecuteJammerNow(
-  engine: ReturnType<typeof getActiveRoadFighterEngine>,
-  currentHud: HudSnapshot
-): boolean {
-  if (isPlayerWallRecoveryActive()) return false;
-  const jammerReady = currentHud.jammerReady ?? true;
-  if (!jammerReady || currentHud.jammerActive) return false;
-  if (engine) {
-    return engine.canAcceptGameplayTap();
-  }
-  return true;
-}
-
 export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
-  const { hud, autoGas, vibrationEnabled = true, onJammerTap } = props;
+  const { hud, autoGas, vibrationEnabled = true } = props;
   const extHud = hud as ExtendedHudSnapshot;
 
   // Always-fresh refs so handlers and rAF buffer flusher never capture stale closures
@@ -136,11 +120,9 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
     acceleratePointerId: NO_POINTER_ID,
     nitroPointerId: NO_POINTER_ID,
     shiftPointerId: NO_POINTER_ID,
-    jammerPointerId: NO_POINTER_ID,
     tcsPointerId: NO_POINTER_ID,
     lastSteerDir: 0,
     nitroBufferedAtMs: 0,
-    jammerBufferedAtMs: 0,
     bufferRafId: 0,
   });
 
@@ -150,7 +132,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
   const [gasActive, setGasActive] = useState(false);
   const [nitroPressed, setNitroPressed] = useState(false);
   const [shiftPressed, setShiftPressed] = useState(false);
-  const [jammerPressed, setJammerPressed] = useState(false);
   const [tcsPressed, setTcsPressed] = useState(false);
   const [localTcsEnabled, setLocalTcsEnabled] = useState<boolean>(extHud.tcsEnabled ?? true);
 
@@ -214,17 +195,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
     triggerMicroHaptic(propsRef.current.vibrationEnabled ?? true, 8);
   }, []);
 
-  const executeJammerImmediate = useCallback(() => {
-    const engine = getActiveRoadFighterEngine();
-    if (engine) {
-      engine.audio.unlock();
-      engine.triggerJammer();
-    } else {
-      propsRef.current.onJammerTap?.();
-    }
-    triggerMicroHaptic(propsRef.current.vibrationEnabled ?? true, 8);
-  }, []);
-
   const cancelBufferLoop = useCallback(() => {
     const rt = runtimeRef.current;
     if (rt.bufferRafId !== 0) {
@@ -247,24 +217,14 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
         executeNitroImmediate();
       }
     }
-
-    if (rt.jammerBufferedAtMs > 0) {
-      const elapsed = nowMs - rt.jammerBufferedAtMs;
-      if (elapsed > INPUT_BUFFER_WINDOW_MS || elapsed < 0) {
-        rt.jammerBufferedAtMs = 0;
-      } else if (canExecuteJammerNow(engine, currentHud)) {
-        rt.jammerBufferedAtMs = 0;
-        executeJammerImmediate();
-      }
-    }
-  }, [executeJammerImmediate, executeNitroImmediate]);
+  }, [executeNitroImmediate]);
 
   const bufferRafTick: FrameRequestCallback = useCallback(
     (nowMs: number) => {
       const rt = runtimeRef.current;
       rt.bufferRafId = 0;
       flushBufferedActions(nowMs);
-      if (rt.nitroBufferedAtMs > 0 || rt.jammerBufferedAtMs > 0) {
+      if (rt.nitroBufferedAtMs > 0) {
         rt.bufferRafId = requestAnimationFrame(bufferRafTick);
       }
     },
@@ -273,18 +233,18 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
 
   const ensureBufferLoopRunning = useCallback(() => {
     const rt = runtimeRef.current;
-    if (rt.bufferRafId === 0 && (rt.nitroBufferedAtMs > 0 || rt.jammerBufferedAtMs > 0)) {
+    if (rt.bufferRafId === 0 && rt.nitroBufferedAtMs > 0) {
       rt.bufferRafId = requestAnimationFrame(bufferRafTick);
     }
   }, [bufferRafTick]);
 
-  // Re-check pending buffered taps immediately when HUD charge/cooldown updates
+  // Re-check pending buffered taps immediately when HUD charge updates
   useEffect(() => {
     const rt = runtimeRef.current;
-    if (rt.nitroBufferedAtMs > 0 || rt.jammerBufferedAtMs > 0) {
+    if (rt.nitroBufferedAtMs > 0) {
       flushBufferedActions(performance.now());
     }
-  }, [hud.nos, hud.nosActive, hud.jammerReady, hud.jammerActive, flushBufferedActions]);
+  }, [hud.nos, hud.nosActive, flushBufferedActions]);
 
   const resolveSteerDirFromSlots = useCallback((preferredDir?: -1 | 1): -1 | 0 | 1 => {
     const rt = runtimeRef.current;
@@ -307,10 +267,8 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
     rt.acceleratePointerId = NO_POINTER_ID;
     rt.nitroPointerId = NO_POINTER_ID;
     rt.shiftPointerId = NO_POINTER_ID;
-    rt.jammerPointerId = NO_POINTER_ID;
     rt.tcsPointerId = NO_POINTER_ID;
     rt.nitroBufferedAtMs = 0;
-    rt.jammerBufferedAtMs = 0;
     rt.lastSteerDir = 0;
 
     setSteerDir(0);
@@ -318,7 +276,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
     setGasActive(false);
     setNitroPressed(false);
     setShiftPressed(false);
-    setJammerPressed(false);
     setTcsPressed(false);
   }, [cancelBufferLoop]);
 
@@ -384,10 +341,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
       if (rt.shiftPointerId === pointerId) {
         rt.shiftPointerId = NO_POINTER_ID;
         setShiftPressed(false);
-      }
-      if (rt.jammerPointerId === pointerId) {
-        rt.jammerPointerId = NO_POINTER_ID;
-        setJammerPressed(false);
       }
       if (rt.tcsPointerId === pointerId) {
         rt.tcsPointerId = NO_POINTER_ID;
@@ -584,7 +537,7 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
 
   const handleTapButtonDown = (
     e: React.PointerEvent<HTMLButtonElement>,
-    action: 'nitro' | 'shift' | 'jammer' | 'tcs'
+    action: 'nitro' | 'shift' | 'tcs'
   ) => {
     e.preventDefault();
     const rt = runtimeRef.current;
@@ -595,9 +548,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
     } else if (action === 'shift') {
       wasIdle = rt.shiftPointerId === NO_POINTER_ID;
       rt.shiftPointerId = e.pointerId;
-    } else if (action === 'jammer') {
-      wasIdle = rt.jammerPointerId === NO_POINTER_ID;
-      rt.jammerPointerId = e.pointerId;
     } else {
       wasIdle = rt.tcsPointerId === NO_POINTER_ID;
       rt.tcsPointerId = e.pointerId;
@@ -613,15 +563,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
           executeNitroImmediate();
         } else {
           rt.nitroBufferedAtMs = performance.now();
-          ensureBufferLoopRunning();
-          engine?.audio.unlock();
-        }
-      } else if (action === 'jammer') {
-        if (canExecuteJammerNow(engine, currentHud)) {
-          rt.jammerBufferedAtMs = 0;
-          executeJammerImmediate();
-        } else {
-          rt.jammerBufferedAtMs = performance.now();
           ensureBufferLoopRunning();
           engine?.audio.unlock();
         }
@@ -647,13 +588,12 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
 
     if (action === 'nitro') setNitroPressed(true);
     else if (action === 'shift') setShiftPressed(true);
-    else if (action === 'jammer') setJammerPressed(true);
     else if (action === 'tcs') setTcsPressed(true);
   };
 
   const handleTapButtonEnd = (
     e: React.PointerEvent<HTMLButtonElement>,
-    action: 'nitro' | 'shift' | 'jammer' | 'tcs'
+    action: 'nitro' | 'shift' | 'tcs'
   ) => {
     e.preventDefault();
     const rt = runtimeRef.current;
@@ -664,9 +604,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
     } else if (action === 'shift') {
       isOwner = rt.shiftPointerId === e.pointerId;
       if (isOwner) rt.shiftPointerId = NO_POINTER_ID;
-    } else if (action === 'jammer') {
-      isOwner = rt.jammerPointerId === e.pointerId;
-      if (isOwner) rt.jammerPointerId = NO_POINTER_ID;
     } else {
       isOwner = rt.tcsPointerId === e.pointerId;
       if (isOwner) rt.tcsPointerId = NO_POINTER_ID;
@@ -675,13 +612,12 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
     if (!isOwner) return;
     if (action === 'nitro') setNitroPressed(false);
     else if (action === 'shift') setShiftPressed(false);
-    else if (action === 'jammer') setJammerPressed(false);
     else if (action === 'tcs') setTcsPressed(false);
   };
 
   const handleTapButtonLeave = (
     e: React.PointerEvent<HTMLButtonElement>,
-    action: 'nitro' | 'shift' | 'jammer' | 'tcs'
+    action: 'nitro' | 'shift' | 'tcs'
   ) => {
     if (isPointerCaptured(e.currentTarget, e.pointerId)) {
       return;
@@ -697,8 +633,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
 
   const nitroReady = hud.nos >= 25 || hud.nosActive;
   const fillPct = Math.max(0, Math.min(100, Math.round(hud.nos)));
-  const jammerReady = hud.jammerReady ?? true;
-  const jammerChargePct = Math.max(0, Math.min(100, Math.round(hud.jammerCharge ?? 100)));
 
   const isSportMode = (extHud.driveMode ?? (hud.gear === 'HI' ? 'SPORT' : 'DRIVE')) === 'SPORT';
   const liveEngineForTcs = getActiveRoadFighterEngine();
@@ -708,17 +642,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
       : typeof extHud.tcsEnabled === 'boolean'
         ? extHud.tcsEnabled
         : localTcsEnabled;
-
-  const pHp = hud.playerHp ?? 200;
-  const pMax = hud.playerMaxHp ?? 200;
-  const damagePct = Math.max(
-    0,
-    Math.min(100, Math.round(((pMax - Math.max(0, pHp)) / Math.max(1, pMax)) * 100))
-  );
-  const isHighDamage = damagePct >= 65;
-
-  const fuelPct = Math.max(0, Math.min(100, Math.round(hud.fuel)));
-  const isLowFuel = Boolean(hud.lowFuelWarning || fuelPct < 25);
 
   const arrowsLeftLit = steerDir < 0;
   const arrowsRightLit = steerDir > 0;
@@ -894,29 +817,7 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
             </div>
           </div>
 
-          {/* Luzes-espia discretas apenas quando alerta ativo */}
-          {(isLowFuel || isHighDamage) && (
-            <div className="hidden sm:flex items-center gap-1 shrink-0">
-              {isLowFuel && (
-                <span
-                  data-testid="cluster-fuel-warning-light"
-                  title="Reserva de Gasolina"
-                  className="inline-flex items-center justify-center rounded px-1 py-0.5 font-arcade text-[7px] font-bold leading-none border bg-orange-500/30 border-orange-400/80 text-orange-200 [animation:pulse_0.45s_ease-in-out_infinite]"
-                >
-                  ⛽
-                </span>
-              )}
-              {isHighDamage && (
-                <span
-                  data-testid="cluster-damage-warning-light"
-                  title="Alerta de Dano"
-                  className="inline-flex items-center justify-center rounded px-1 py-0.5 font-arcade text-[7px] font-bold uppercase leading-none border bg-red-500/30 border-red-400/85 text-red-200 [animation:pulse_0.5s_ease-in-out_infinite]"
-                >
-                  DMG
-                </span>
-              )}
-            </div>
-          )}
+
         </div>
 
         {/* ========================================================================
@@ -996,7 +897,7 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
             </button>
           </div>
 
-          {/* Logo acima dos pedais: NITRO e PULSO lado a lado */}
+          {/* Logo acima dos pedais: NITRO */}
           <div className="pointer-events-none grid grid-cols-2 gap-1.5 w-full">
             <button
               type="button"
@@ -1013,9 +914,7 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
               onPointerCancel={(e) => handleTapButtonEnd(e, 'nitro')}
               onLostPointerCapture={(e) => handleTapButtonEnd(e, 'nitro')}
               aria-label="Ativar Nitro NOS"
-              className={`pointer-events-auto relative h-[30px] overflow-hidden flex items-center justify-between rounded-lg bg-[#0B0F14]/88 border px-2 font-arcade leading-none transition-transform duration-75 touch-none select-none active:scale-95 [-webkit-touch-callout:none] ${
-                !onJammerTap ? 'col-span-2' : ''
-              } ${
+              className={`pointer-events-auto relative h-[30px] overflow-hidden flex items-center justify-between rounded-lg bg-[#0B0F14]/88 border px-2 font-arcade leading-none transition-transform duration-75 touch-none select-none active:scale-95 [-webkit-touch-callout:none] col-span-2 ${
                 (nitroPressed && nitroReady) || hud.nosActive
                   ? 'scale-95 border-cyan-300 bg-cyan-950/75 text-white'
                   : nitroReady
@@ -1032,44 +931,6 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
                 {fillPct}%
               </span>
             </button>
-
-            {onJammerTap && (
-              <button
-                type="button"
-                tabIndex={-1}
-                data-touch-control="true"
-                data-testid="jammer-pulse-button"
-                data-jammer-ready={jammerReady ? 'true' : 'false'}
-                aria-disabled={!jammerReady}
-                style={GLASS_CARBON_SURFACE_STYLE}
-                onContextMenu={(e) => e.preventDefault()}
-                onPointerDown={(e) => handleTapButtonDown(e, 'jammer')}
-                onPointerUp={(e) => handleTapButtonEnd(e, 'jammer')}
-                onPointerLeave={(e) => handleTapButtonLeave(e, 'jammer')}
-                onPointerCancel={(e) => handleTapButtonEnd(e, 'jammer')}
-                onLostPointerCapture={(e) => handleTapButtonEnd(e, 'jammer')}
-                aria-label="Ativar Pulso Tático Anti-Cerco e Anti-EMP"
-                className={`pointer-events-auto relative h-[30px] overflow-hidden flex items-center justify-between rounded-lg bg-[#0B0F14]/88 border px-2 font-arcade leading-none transition-transform duration-75 touch-none select-none active:scale-95 [-webkit-touch-callout:none] ${
-                  jammerPressed && jammerReady
-                    ? 'scale-95 border-emerald-300 bg-emerald-950/75 text-white'
-                    : jammerReady
-                      ? 'border-emerald-400/55 text-emerald-200'
-                      : 'border-white/15 text-slate-400'
-                }`}
-              >
-                <div
-                  className="pointer-events-none absolute inset-y-0 left-0 bg-emerald-500/22"
-                  style={{ width: `${jammerChargePct}%` }}
-                />
-                <span className="relative z-10 flex items-center gap-0.5 text-[8.5px] font-bold tracking-wider">
-                  <span className="text-emerald-300">⚡</span>
-                  <span>PULSO</span>
-                </span>
-                <span className="relative z-10 text-[7px] font-bold tabular-nums text-emerald-300">
-                  {jammerReady ? 'OK' : `${hud.jammerCooldownSec ?? 0}s`}
-                </span>
-              </button>
-            )}
           </div>
 
           {/* Na base: Pedal FREIO / DRIFT e Pedal GÁS lado a lado */}

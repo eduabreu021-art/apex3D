@@ -19,17 +19,6 @@ import {
   stepCaduState,
 } from './cadu';
 import {
-  JAMMER_PULSE_RADIUS_PX,
-  JammerState,
-  createInitialJammerState,
-  getStunnedPoliceGiroflexState,
-  isPoliceStunnedByJammer,
-  renderJammerState,
-  resetJammerState,
-  stepJammerState,
-  triggerJammerPulse,
-} from './jammer';
-import {
   PITSTOP_CONFIG,
   PITSTOP_ENTRY_RAMP_METERS,
   PITSTOP_EXIT_RAMP_METERS,
@@ -47,6 +36,24 @@ import {
 } from './pitstop';
 import { SteerSensitivity, resolveSteerAxis } from './touchControls';
 import { purgeTutorialWarnings, shouldEnqueueCallout } from './tacticalGuide';
+import {
+  RIO_LAP_LENGTH_METERS,
+  RIO_METERS_PER_PX,
+  RIO_TOTAL_LAPS,
+  RIO_TOTAL_RACE_METERS,
+  RioSectorSample,
+  getRioElevationMeters,
+  getRioRoadHeight,
+  getRioRoadWidthMeters,
+  getRioSlopeGrade,
+  isRioCircuitTrack,
+  sampleRioSectorInto,
+} from './rioCircuit';
+import {
+  RushN64Physics,
+  RushN64StepOutput,
+  applyRushWallSlideAssist,
+} from './rushN64Physics';
 import {
   BRIDGE_JET_BONUS_POINTS,
   CHECKPOINT_INITIAL_TIME_SEC,
@@ -458,6 +465,7 @@ let activeCurveFrameValid = false;
 let activeCurveTrackId: AnyTrackId = 1;
 let activeCurveMirrorMode = false;
 let activeCurveTrackDistance = 0;
+let activeCurveDistanceMeters = 0;
 let activeCurvePlayerY = 440;
 let activeCurveMaxDev = 68;
 let activeCurveRoadWidthMult = 1;
@@ -547,6 +555,7 @@ function updateActiveRoadCurveFrameCache(
   activeCurveTrackId = trackId;
   activeCurveMirrorMode = mirrorMode;
   activeCurveTrackDistance = trackDistance;
+  activeCurveDistanceMeters = distanceMeters;
   activeCurvePlayerY = playerY;
   activeCurveMaxDev = maxDev;
   activeCurveRoadWidthMult = roadWidthMult;
@@ -556,6 +565,7 @@ function updateActiveRoadCurveFrameCache(
   activeCurveNarrowStart = stage.narrowRange ? stage.narrowRange[0] : 0;
   activeCurveNarrowEnd = stage.narrowRange ? stage.narrowRange[1] : 0;
 
+  const isRio = isRioCircuitTrack(trackId);
   const hasBridge = Boolean(stage.bridgeRange);
   const bridgeStart = stage.bridgeRange ? stage.bridgeRange[0] : -1;
   const bridgeEnd = stage.bridgeRange ? stage.bridgeRange[1] : -1;
@@ -568,7 +578,9 @@ function updateActiveRoadCurveFrameCache(
 
   // Sample curvature at the player anchor row (center offset = 0 at player Y)
   sampleTrackCurveInto(curveSampleScratch, trackId, distanceMeters, mirrorMode);
-  const anchorEnv = computeCurveEnvelopeForProgress(progress, hasBridge, bridgeStart, bridgeEnd);
+  const anchorEnv = isRio
+    ? 1
+    : computeCurveEnvelopeForProgress(progress, hasBridge, bridgeStart, bridgeEnd);
   const kAnchor = curveSampleScratch.curvature * anchorEnv;
   curveCenterOffsetLut[anchorIdx] = 0;
   curveCurvatureLut[anchorIdx] = kAnchor;
@@ -588,7 +600,9 @@ function updateActiveRoadCurveFrameCache(
     const sMeters = distanceMeters + aheadPx * METERS_PER_WORLD_PX;
     const sProg = clamp(progress + (aheadPx * METERS_PER_WORLD_PX) / safeStageDist, 0, 1);
     sampleTrackCurveInto(curveSampleScratch, trackId, sMeters, mirrorMode);
-    const env = computeCurveEnvelopeForProgress(sProg, hasBridge, bridgeStart, bridgeEnd);
+    const env = isRio
+      ? 1
+      : computeCurveEnvelopeForProgress(sProg, hasBridge, bridgeStart, bridgeEnd);
     const k = curveSampleScratch.curvature * env;
     slopeUp += k * stepNorm;
     dxUp += slopeUp * stepNorm * CURVE_VISUAL_BEND_GAIN;
@@ -612,7 +626,9 @@ function updateActiveRoadCurveFrameCache(
     const sMeters = Math.max(0, distanceMeters - behindPx * METERS_PER_WORLD_PX);
     const sProg = clamp(progress - (behindPx * METERS_PER_WORLD_PX) / safeStageDist, 0, 1);
     sampleTrackCurveInto(curveSampleScratch, trackId, sMeters, mirrorMode);
-    const env = computeCurveEnvelopeForProgress(sProg, hasBridge, bridgeStart, bridgeEnd);
+    const env = isRio
+      ? 1
+      : computeCurveEnvelopeForProgress(sProg, hasBridge, bridgeStart, bridgeEnd);
     const k = curveSampleScratch.curvature * env;
     slopeDown += k * stepNorm;
     dxDown += slopeDown * stepNorm * CURVE_VISUAL_BEND_GAIN;
@@ -639,20 +655,35 @@ function getEffectiveRoadBoundsAtWorldY(
   if (activeCurveFrameValid && stageId === activeCurveTrackId && mirrorMode === activeCurveMirrorMode) {
     const screenY = activeCurvePlayerY - (worldY - activeCurveTrackDistance);
     const rawOffset = sampleCurveCenterOffsetLut(screenY);
+    const isRioBounds = isRioCircuitTrack(stageId);
     const narrowed =
+      !isRioBounds &&
       activeCurveHasNarrowRange &&
       progress >= activeCurveNarrowStart &&
       progress <= activeCurveNarrowEnd;
     let extraHalfWidth = activeCurveExtraHalfWidthBase;
-    if (activeCurveIsCoast && activeCurveMaxDev > 0) {
+    if (!isRioBounds && activeCurveIsCoast && activeCurveMaxDev > 0) {
       extraHalfWidth += clamp(Math.abs(rawOffset) / activeCurveMaxDev, 0, 1) * 8;
     }
     const narrowInset = narrowed ? 18 : 0;
-    const halfWidth = clamp(
-      Math.round((ROAD_WIDTH + extraHalfWidth * 2 - narrowInset * 2) * activeCurveRoadWidthMult) * 0.5,
-      MIN_SAFE_HALF_ROAD_WIDTH_PX,
-      Math.min(MAX_SAFE_HALF_ROAD_WIDTH_PX, (CANVAS_W - SAFE_CANVAS_ROAD_MARGIN_PX * 2) * 0.5)
-    );
+    let halfWidth: number;
+    if (isRioBounds) {
+      const sMeters = Math.max(
+        0,
+        activeCurveDistanceMeters + (activeCurvePlayerY - screenY) * METERS_PER_WORLD_PX
+      );
+      halfWidth = clamp(
+        (getRioRoadWidthMeters(sMeters) * 0.5) / RIO_METERS_PER_PX,
+        MIN_SAFE_HALF_ROAD_WIDTH_PX,
+        Math.min(MAX_SAFE_HALF_ROAD_WIDTH_PX, (CANVAS_W - SAFE_CANVAS_ROAD_MARGIN_PX * 2) * 0.5)
+      );
+    } else {
+      halfWidth = clamp(
+        Math.round((ROAD_WIDTH + extraHalfWidth * 2 - narrowInset * 2) * activeCurveRoadWidthMult) * 0.5,
+        MIN_SAFE_HALF_ROAD_WIDTH_PX,
+        Math.min(MAX_SAFE_HALF_ROAD_WIDTH_PX, (CANVAS_W - SAFE_CANVAS_ROAD_MARGIN_PX * 2) * 0.5)
+      );
+    }
     const maxCenterDeviation = Math.max(0, CANVAS_W * 0.5 - SAFE_CANVAS_ROAD_MARGIN_PX - halfWidth);
     const clampedOffset = clamp(rawOffset, -maxCenterDeviation, maxCenterDeviation);
     const center = clamp(
@@ -1916,7 +1947,7 @@ export class RoadFighterEngine {
     neonColor: 'green',
     takedownStartStage: 1,
     selectedStage: 1,
-    bonusTrackId: null,
+    bonusTrackId: 'rio_de_janeiro',
     transmission: 'MANUAL',
   };
 
@@ -1930,11 +1961,25 @@ export class RoadFighterEngine {
   }
   private distanceMeters = 0;
   private totalDistanceMeters = 0;
-  private wantedLevel: WantedLevel = 1;
-  private chaosHeatState: PoliceChaosHeatState = createInitialPoliceChaosHeatState(1);
+  private rioCurrentLap = 1;
+  private rioLapStartTimeSec = 0;
+  private rioBestLapTimeSec: number | null = null;
+  private rioLastLapTimeSec: number | null = null;
+  private readonly rioSectorScratch: RioSectorSample = {
+    sectorId: 1,
+    sectorName: 'ZONA SUL',
+    lapMeters: 0,
+    lapProgress: 0,
+    w1: 1,
+    w2: 0,
+    w3: 0,
+    roadWidthMeters: 14,
+    miranteFactor: 0,
+  };
+  private wantedLevel: WantedLevel = 0;
+  private chaosHeatState: PoliceChaosHeatState = createInitialPoliceChaosHeatState(0);
   private evadeState: PoliceEvadeState = createInitialPoliceEvadeState();
   private caduState: CaduState = createInitialCaduState();
-  private jammerState: JammerState = createInitialJammerState();
   private drivingFlowState: DrivingFlowState = createInitialDrivingFlowState();
   private apexExitState: ApexExitState = createApexExitState();
   private theRunState: TheRunRaceState | null = null;
@@ -2215,6 +2260,8 @@ export class RoadFighterEngine {
 
   private player: PlayerState;
   private activeTrackProfile: TrackProfile = DEFAULT_TRACK_PROFILE;
+  private readonly rushPhysics = new RushN64Physics();
+  private rushLastOutput: RushN64StepOutput | null = null;
   private lastFrameDt = 1 / 60;
   private pitStopState: PitStopState = createInitialPitStopState();
   private steerSensitivity: SteerSensitivity = 'standard';
@@ -2445,7 +2492,15 @@ export class RoadFighterEngine {
     this.selectedPlayableVehicleId = safeId;
     this.settings.vehicleId = safeId;
     this.cachedEffectiveCarResult = null;
-    return this.renderer3d ? this.renderer3d.setPlayerVehicle(safeId) : Promise.resolve();
+    if (!this.renderer3d) return Promise.resolve();
+    try {
+      return this.renderer3d.setPlayerVehicle(safeId).catch((err) => {
+        console.error(`[engine] Failed switching vehicle "${safeId}":`, err);
+      });
+    } catch (err) {
+      console.error(`[engine] Failed switching vehicle "${safeId}":`, err);
+      return Promise.resolve();
+    }
   }
 
   public rotateShowroom(deltaRad: number): void {
@@ -2674,144 +2729,6 @@ export class RoadFighterEngine {
     }
   }
 
-  public triggerJammer(): void {
-    if (
-      this.phase !== 'playing' ||
-      this.player.crashTimer > 0 ||
-      this.launchSequence.controlsLocked
-    ) {
-      return;
-    }
-    const trackId = this.activeTrackId;
-    const isBonus = isBonusTrackId(trackId);
-    const progress =
-      this.settings.mode === 'endless' && !isBonus
-        ? (this.distanceMeters % this.getEffectiveStageDistance()) / this.getEffectiveStageDistance()
-        : clamp(this.distanceMeters / this.getEffectiveStageDistance(), 0, 1);
-    const bounds = getEffectiveRoadBoundsAtWorldY(
-      trackId,
-      this.trackDistance,
-      progress,
-      this.settings.mirrorMode,
-      this.effectiveSectorLevel
-    );
-    const effMods = this.getEffectiveCarResult().modifiers;
-    this.jammerState.maxCooldownSec = Math.max(
-      10,
-      Math.round(JAMMER_BASE_COOLDOWN_SEC * effMods.jammerCooldownMult * 10) / 10
-    );
-    const res = triggerJammerPulse({
-      state: this.jammerState,
-      player: this.player,
-      traffic: this.traffic,
-      empHeli: this.empHeli,
-      roadCenter: bounds.center,
-      roadHalfWidth: (bounds.right - bounds.left) * 0.5,
-      radiusMult: effMods.jammerRadiusMult,
-    });
-    if (res.triggered) {
-      this.vfxPulseSeq += 1;
-      this.audio.playJammerPulse();
-      this.shakeTrauma = Math.max(this.shakeTrauma, res.shakeTraumaDelta);
-      triggerHaptic([35, 20, 45]);
-      const pulseRadius = JAMMER_PULSE_RADIUS_PX * effMods.jammerRadiusMult;
-      const alreadyNeutralizedSet = new Set(res.neutralizedPoliceIds);
-      let extraJammerNeutralized = 0;
-      let jammerDamagedAny = false;
-      for (let i = 0; i < this.traffic.length; i++) {
-        const c = this.traffic[i];
-        if (c.kind !== 'police' || c.wrecked || alreadyNeutralizedSet.has(c.id)) continue;
-        const dist = Math.hypot(c.x - this.player.x, c.y - this.player.y);
-        if (dist > pulseRadius + 24) continue;
-        const copMaxHp = c.maxHp ?? getPoliceMaxHp(c.policeTier);
-        const empDmg = Math.max(75, Math.round(copMaxHp * 0.58));
-        const nextHp = Math.max(0, (c.hp ?? copMaxHp) - empDmg);
-        c.hp = nextHp;
-        c.hitFlashTimer = 0.35;
-        jammerDamagedAny = true;
-        if (nextHp <= 0) {
-          c.wrecked = true;
-          c.crashTimer = 0.85;
-          c.pursuitActive = false;
-          extraJammerNeutralized += 1;
-          this.registerChaosEvent('police_takedown');
-          this.triggerArcadeVehicleExplosion(c.x, c.y, 1.0);
-          this.addFloatingText(c.x, c.y - 24, 'JAMMER TAKEDOWN! +1000', '#34d399');
-        } else {
-          const pushSign: -1 | 1 = c.x >= this.player.x ? 1 : -1;
-          c.lateralVx = pushSign * 195;
-          c.shovedByPlayerTimer = 1.65;
-          c.spinTimer = Math.max(c.spinTimer ?? 0, 0.75);
-          c.spinDir = pushSign;
-          c.speedKmh = Math.max(95, c.speedKmh * 0.76);
-          const ai = this.policeAiMap.get(c.id);
-          if (ai) {
-            ai.lungeState = 'idle';
-            ai.lungeTimer = 0;
-            ai.lungeDir = 0;
-            ai.lungeCooldown = Math.max(ai.lungeCooldown, 2.6);
-            ai.turboTimer = 0;
-            ai.commitTimer = 1.1;
-            ai.committedMode = 'dodge';
-            ai.committedTargetOff = clamp(
-              c.roadOffsetX + pushSign * 26,
-              -((bounds.right - bounds.left) * 0.5 - c.width * 0.5 - 4),
-              (bounds.right - bounds.left) * 0.5 - c.width * 0.5 - 4
-            );
-          }
-        }
-      }
-      for (let ri = 0; ri < res.repelledPoliceIds.length; ri++) {
-        const repId = res.repelledPoliceIds[ri];
-        const repCar = this.traffic.find((t) => t.id === repId && t.kind === 'police' && !t.wrecked);
-        if (!repCar) continue;
-        const pushSign: -1 | 1 = repCar.x >= this.player.x ? 1 : -1;
-        repCar.shovedByPlayerTimer = Math.max(repCar.shovedByPlayerTimer ?? 0, 1.45);
-        repCar.speedKmh = Math.max(95, repCar.speedKmh * 0.8);
-        const ai = this.policeAiMap.get(repCar.id);
-        if (ai) {
-          ai.lungeState = 'idle';
-          ai.lungeTimer = 0;
-          ai.lungeDir = 0;
-          ai.lungeCooldown = Math.max(ai.lungeCooldown, 2.4);
-          ai.turboTimer = 0;
-          ai.commitTimer = 1.0;
-          ai.committedMode = 'dodge';
-          ai.committedTargetOff = clamp(
-            repCar.roadOffsetX + pushSign * 24,
-            -((bounds.right - bounds.left) * 0.5 - repCar.width * 0.5 - 4),
-            (bounds.right - bounds.left) * 0.5 - repCar.width * 0.5 - 4
-          );
-        }
-      }
-      for (let ni = 0; ni < res.neutralizedPoliceIds.length; ni++) {
-        const nid = res.neutralizedPoliceIds[ni];
-        const cop = this.traffic.find((t) => t.id === nid);
-        if (cop) {
-          this.triggerArcadeVehicleExplosion(cop.x, cop.y, 1.0, ni === 0);
-        }
-      }
-      const totalJammerNeutralized = res.neutralizedPoliceIds.length + extraJammerNeutralized;
-      if (totalJammerNeutralized > 0) {
-        this.policeNeutralizedCount += totalJammerNeutralized;
-        this.pendingStatsTakedowns += totalJammerNeutralized;
-        this.score += 1000 * totalJammerNeutralized;
-        this.highScore = Math.max(this.highScore, Math.floor(this.score));
-        this.audio.playHeavyImpact(1.15);
-        this.audio.playExplosion();
-      }
-      const msg = res.empCancelled
-        ? 'PULSO JAMMER! EMP ANULADO!'
-        : totalJammerNeutralized > 0
-          ? 'PULSO JAMMER! VIATURA NEUTRALIZADA!'
-          : jammerDamagedAny || res.repelledPoliceIds.length > 0
-            ? 'PULSO ANTI-CERCO!'
-            : 'PULSO JAMMER!';
-      this.addFloatingText(this.player.x, this.player.y - 46, msg, '#34d399');
-      this.emitSnapshot(true);
-    }
-  }
-
   public toggleTransmission(): 'MANUAL' | 'AUTO' {
     this.player.transmission = this.player.transmission === 'MANUAL' ? 'AUTO' : 'MANUAL';
     this.settings.transmission = this.player.transmission;
@@ -2864,13 +2781,8 @@ export class RoadFighterEngine {
       this.unlockedCampaignStage,
       this.unlockedTakedownStage
     );
-    const initialCap = getPoliceCap(
-      this.settings.mode,
-      this.settings.bonusTrackId ?? initialStage
-    );
-    const initialStar: WantedLevel = initialCap.maxStars === 0 ? 0 : 1;
-    this.wantedLevel = initialStar;
-    this.chaosHeatState = createInitialPoliceChaosHeatState(initialStar);
+    this.wantedLevel = 0;
+    this.chaosHeatState = createInitialPoliceChaosHeatState(0);
     this.evadeState = createInitialPoliceEvadeState();
     this.chaosEventThisFrame = false;
     this.campaignSpecialAttackCooldown = 0;
@@ -2931,6 +2843,9 @@ export class RoadFighterEngine {
   }
 
   private getEffectiveStageDistance(trackId: AnyTrackId = this.activeTrackId): number {
+    if (isRioCircuitTrack(trackId)) {
+      return RIO_TOTAL_RACE_METERS;
+    }
     if (this.settings.mode === 'arcade' && !isBonusTrackId(trackId)) {
       return getCampaignEffectiveDistanceMeters(trackId);
     }
@@ -2950,7 +2865,11 @@ export class RoadFighterEngine {
       return false;
     }
     const isBonus = isBonusTrackId(this.activeTrackId);
-    if (isCheckpointTimerMode(this.settings.mode, isBonus) && this.checkpointTimeSec <= 0) {
+    if (
+      !isRioCircuitTrack(this.activeTrackId) &&
+      isCheckpointTimerMode(this.settings.mode, isBonus) &&
+      this.checkpointTimeSec <= 0
+    ) {
       this.invalidateRun();
       return false;
     }
@@ -3214,16 +3133,10 @@ export class RoadFighterEngine {
     this.roadsideSpawnTimer = 0.65;
     this.roadblockSpawnTimer = 5.8;
     this.pendingRoadblockWarningTimer = 0;
-    const preserveActiveNemesis =
-      preserveMomentum &&
-      this.settings.mode === 'endless' &&
-      this.nemesis !== undefined &&
-      !this.nemesis.isNeutralized &&
-      (this.nemesis.hp ?? 950) > 0 &&
-      (this.nemesis.phase === 'duel' ||
-        this.nemesis.phase === 'warning' ||
-        this.nemesis.phase === 'exiting');
-    this.resetPoliceWaveState(preserveMomentum);
+    this.traffic = [];
+    this.hazards = [];
+    const preserveActiveNemesis = false;
+    this.resetPoliceWaveState(false);
     this.rivalEnvSlamCooldown = 0;
     this.playerRacerContactSlowTimer = 0;
     this.playerRacerSlowCapKmh = 9999;
@@ -3285,6 +3198,16 @@ export class RoadFighterEngine {
     if (this.settings.mode !== 'endless' || isBonus) {
       this.totalDistanceMeters = 0;
     }
+    this.rioCurrentLap = 1;
+    this.rioLapStartTimeSec = 0;
+    this.rioBestLapTimeSec = null;
+    this.rioLastLapTimeSec = null;
+    if (isRioCircuitTrack(trackId)) {
+      this.rushPhysics.reset(getRioElevationMeters(0), getRioSlopeGrade(0));
+    } else {
+      this.rushPhysics.reset(0, 0);
+    }
+    this.rushLastOutput = null;
     this.stageTimeSec = 0;
     this.crashesInStage = 0;
     this.lastLossByCrash = false;
@@ -3336,49 +3259,21 @@ export class RoadFighterEngine {
     }
     this.endReason = null;
     this.jet = { active: false, x: 0, y: 0, triggeredThisStage: false };
-    if (!preserveActiveNemesis) {
-      this.kaitoSpawnedThisRun = false;
-      this.nemesisTimerCalibrated = true;
-      this.countedBeatenRivalKeys.clear();
-      this.nemesis = {
-        ...createInitialNemesisState(),
-        ...assignKaitoArchetype(),
-        nitroTimer: 0,
-        nitroCooldown: 2.2,
-        isUsingNitro: false,
-        isNeutralized: false,
-      };
-    } else {
-      this.kaitoSpawnedThisRun = true;
-      // Mantém o Nêmesis ativo na nova fase/bioma, com barra de HP e limites alinhados à nova pista
-      const preservedMaxHp = Math.max(950, this.nemesis.maxHp ?? 950);
-      this.nemesis.maxHp = preservedMaxHp;
-      this.nemesis.hp = clamp(this.nemesis.hp ?? preservedMaxHp, 0, preservedMaxHp);
-      Object.assign(this.nemesis, assignKaitoArchetype());
-      if (this.nemesis.hp <= 0) {
-        this.nemesis.hp = 0;
-        this.nemesis.isNeutralized = true;
-        this.nemesis.phase = 'done';
-      } else {
-        this.nemesis.isNeutralized = false;
-      }
-      const nemBounds = getEffectiveRoadBoundsAtWorldY(
-        trackId,
-        this.getWorldYAtScreenY(this.nemesis.y),
-        0,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      const nemMaxHalf = Math.max(14, (nemBounds.right - nemBounds.left) * 0.5 - 16);
-      this.nemesis.roadOffsetX = clamp(this.nemesis.roadOffsetX, -nemMaxHalf, nemMaxHalf);
-      this.nemesis.x = nemBounds.center + this.nemesis.roadOffsetX;
-    }
+    this.kaitoSpawnedThisRun = false;
+    this.nemesisTimerCalibrated = true;
+    this.countedBeatenRivalKeys.clear();
+    this.nemesis = {
+      ...createInitialNemesisState(),
+      hp: 0,
+      phase: 'done',
+      nitroTimer: 0,
+      nitroCooldown: 9999,
+      isUsingNitro: false,
+      isNeutralized: true,
+    };
     this.caduState = resetCaduState();
     this.pitStopState = resetPitStopState(id, this.getEffectiveStageDistance());
-    this.theRunState = isTheRunCampaignMode(this.settings.mode, isBonus)
-      ? createTheRunRaceState(id, effDist)
-      : null;
-    this.alignTheRunRankingToStageGrid();
+    this.theRunState = null;
     this.slipstreamState = 'INACTIVE';
     this.slipstreamCharge = 0;
     this.slipstreamCoyoteTimer = 0;
@@ -3393,53 +3288,14 @@ export class RoadFighterEngine {
     setEcosystemRepairBayZones(1, false, 0, 0);
     if (!preserveMomentum) {
       this.lastRewardBreakdown = null;
-      this.jammerState = resetJammerState(
-        undefined,
-        false,
-        Math.round(JAMMER_BASE_COOLDOWN_SEC * effCar.modifiers.jammerCooldownMult * 10) / 10
-      );
     }
-    this.trafficSpawnTimer = 0.7;
+    this.trafficSpawnTimer = 9999;
     this.fuelCarSpawnTimer = 9999;
     this.fuelCanSpawnTimer = 9999;
 
     this.vsBanner = null;
-    if (this.settings.mode === 'takedown' && !isBonus) {
-      const bossRank = Math.max(1, 100 - (id - 1) * 14);
-      this.rival = {
-        ...createRivalForStage(id, RIVAL_HEADSTART_METERS, this.getPlayerY()),
-        ...assignRivalArchetype(bossRank),
-        nitroTimer: 0,
-        nitroCooldown: 2.2,
-        isUsingNitro: false,
-        isNeutralized: false,
-      };
-      // Lock rival boss sprite once at spawn — never reassign mid-duel
-      this.lockedRivalBossStageKey = id;
-      const bossCandidateSprite = this.getRivalBossFleetSprite(id);
-      this.lockedRivalBossFleetSprite = isValidSpriteCanvas(bossCandidateSprite)
-        ? bossCandidateSprite
-        : null;
-      if (!preserveMomentum) {
-        // Standing launch off the LARGADA grid alongside the player, never below 85% of player speed
-        this.rival.speedKmh = getRivalSpawnSpeed(this.player.speedKmh, 40);
-      } else {
-        this.rival.speedKmh = getRivalSpawnSpeed(this.player.speedKmh, this.rival.speedKmh);
-      }
-      const bossVisual = RIVAL_BOSS_VISUAL_PROFILES[id] ?? RIVAL_BOSS_VISUAL_PROFILES[1];
-      this.vsBanner = {
-        kind: 'rival',
-        headline: 'DUELO RIVAL',
-        opponentName: this.formatBossShortName(this.rival.name),
-        title: bossVisual.title,
-        drivingStyle: bossVisual.drivingStyle,
-        timer: 1.8,
-        maxTimer: 1.8,
-      };
-    } else {
-      this.rival = null;
-      this.lockedRivalBossFleetSprite = null;
-    }
+    this.rival = null;
+    this.lockedRivalBossFleetSprite = null;
 
     if (!preserveMomentum) {
       this.paletteTransition = null;
@@ -3503,16 +3359,10 @@ export class RoadFighterEngine {
     this.bannerText = null;
     this.bannerTimer = 0;
 
-    const stageCap = this.getCurrentPoliceCap();
     if (resetFull) {
       this.score = 0;
       this.totalDistanceMeters = 0;
       this.sectorCount = 1;
-      const startStar: WantedLevel = stageCap.maxStars === 0 ? 0 : 1;
-      this.wantedLevel = startStar;
-      this.chaosHeatState = createInitialPoliceChaosHeatState(startStar);
-      this.evadeState = createInitialPoliceEvadeState();
-      this.chaosEventThisFrame = false;
       this.policeNeutralizedCount = 0;
       this.trackDistance = 0;
       this.npcSkidAudioCooldown = 0;
@@ -3522,22 +3372,11 @@ export class RoadFighterEngine {
       this.police5StarElapsedSec = 0;
       this.escapedPolice3StarsThisRun = false;
       this.survivedPolice5Stars60sThisRun = false;
-    } else {
-      const clampedStar =
-        stageCap.maxStars === 0
-          ? 0
-          : (Math.min(this.chaosHeatState.starLevel, stageCap.maxStars) as WantedLevel);
-      this.chaosHeatState = {
-        ...this.chaosHeatState,
-        starLevel: clampedStar,
-        heat: Math.min(
-          this.chaosHeatState.heat,
-          POLICE_CAP_CONFIG.maxHeatByMaxStars[stageCap.maxStars]
-        ),
-      };
-      this.wantedLevel = clampedStar;
-      this.chaosEventThisFrame = false;
     }
+    this.wantedLevel = 0;
+    this.chaosHeatState = createInitialPoliceChaosHeatState(0);
+    this.evadeState = createInitialPoliceEvadeState();
+    this.chaosEventThisFrame = false;
     resetDrivingFlowForStage(
       this.drivingFlowState,
       this.player.x,
@@ -3567,82 +3406,34 @@ export class RoadFighterEngine {
   }
 
   private getCurrentPoliceCap(): PoliceCap {
-    return getPoliceCap(this.settings.mode, this.getPoliceTrackIndex());
+    return {
+      ...getPoliceCap(this.settings.mode, this.getPoliceTrackIndex()),
+      maxStars: 0,
+      allowRoadblocks: false,
+      allowHeavyBlocks: false,
+      allowSpikes: false,
+      allowHeli: false,
+      allowEMP: false,
+    };
   }
 
   private getEffectiveStarLevel(_progress = 0): WantedLevel {
-    const cap = this.getCurrentPoliceCap();
-    if (cap.maxStars === 0) {
-      return 0;
-    }
-    return Math.min(this.chaosHeatState.starLevel, cap.maxStars) as WantedLevel;
+    return 0;
   }
 
   private triggerPoliceEvadeRetreat(): void {
     this.pendingRoadblockWarningTimer = 0;
     this.player.bustedTimer = 0;
-    if (this.empHeli.active) {
-      this.empHeli.retreating = true;
-      this.empHeli.warningTimer = 0;
-    }
-    for (let i = this.traffic.length - 1; i >= 0; i--) {
-      const c = this.traffic[i];
-      if (c.kind !== 'police' || c.wrecked) continue;
-      if (c.y < -50 || c.y > this.canvasH + 50) {
-        this.policeAiMap.delete(c.id);
-        this.traffic.splice(i, 1);
-      } else {
-        c.retreating = true;
-        c.pursuitActive = false;
-      }
-    }
-    for (let i = this.hazards.length - 1; i >= 0; i--) {
-      const h = this.hazards[i];
-      if (h.kind !== 'spike_strip' && h.kind !== 'roadblock') continue;
-      if (h.y < -24 || h.y > this.canvasH + 24) {
-        this.hazards.splice(i, 1);
-      } else {
-        // Keep drawn on asphalt and neutralize collision so it scrolls cleanly off-screen
-        h.triggered = true;
-      }
-    }
+    this.empHeli.active = false;
+    this.empHeli.retreating = false;
+    this.empHeli.warningTimer = 0;
   }
 
   private registerChaosEvent(
-    event: PoliceChaosEvent,
-    options?: { sourceKey?: string }
+    _event: PoliceChaosEvent,
+    _options?: { sourceKey?: string }
   ): void {
-    const cap = this.getCurrentPoliceCap();
-    if (cap.maxStars === 0 || this.phase !== 'playing') {
-      return;
-    }
-    if (this.evadeState.phase === 'respite') {
-      return;
-    }
-    const prevWanted = this.wantedLevel;
-    const res = applyPoliceChaosEvent(this.chaosHeatState, event, {
-      stageId: this.getPoliceTrackIndex(),
-      mode: this.settings.mode,
-      speedKmh: this.player.speedKmh,
-      maxCarSpeedKmh: getCarMaxSpeedKmh(
-        this.settings.carId,
-        this.getEffectiveCarResult().physics
-      ),
-      sourceKey: options?.sourceKey,
-      maxStars: cap.maxStars,
-      heatLocked: false,
-    });
-    if (res.eventTriggered) {
-      this.chaosEventThisFrame = true;
-      this.evadeState = cancelPoliceEvade(this.evadeState);
-    }
-    this.chaosHeatState = res.state;
-    const nextWanted = Math.min(res.newStarLevel, cap.maxStars) as WantedLevel;
-    this.wantedLevel = nextWanted;
-    if (nextWanted > prevWanted) {
-      this.audio.playWantedUp();
-      this.addFloatingText(this.player.x, this.player.y - 45, `★ PROCURADO NÍVEL ${nextWanted}!`, '#ef4444');
-    }
+    return;
   }
 
   private spawnParticle(
@@ -5039,11 +4830,8 @@ export class RoadFighterEngine {
     isTutorial = false
   ): void {
     if (!shouldEnqueueCallout(isTutorial, this.tutorialEnabled)) return;
-    if (text === 'POLÍCIA NA COLA!') {
-      const alreadyQueued =
-        this.warningQueue.active.some((w) => w.text === 'POLÍCIA NA COLA!') ||
-        this.warningQueue.pending.some((w) => w.text === 'POLÍCIA NA COLA!');
-      if (alreadyQueued) return;
+    if (text.includes('POLÍCIA') || text.includes('PROCURADO') || text.includes('JAMMER') || text.includes('NÊMESIS')) {
+      return;
     }
     enqueueWarningToQueue(this.warningQueue, text, isTutorial);
   }
@@ -5289,14 +5077,7 @@ export class RoadFighterEngine {
       this.settings.standardDifficulty,
       this.totalDistanceMeters
     );
-    const policeCap = this.getCurrentPoliceCap();
-    const preStepStarLevel = this.getEffectiveStarLevel(progressBefore);
-    const wantedMods: WantedModifiers | undefined =
-      policeCap.maxStars > 0 &&
-      preStepStarLevel > 0 &&
-      (this.settings.mode === 'endless' || preStepStarLevel >= 2)
-        ? computeWantedModifiers(preStepStarLevel)
-        : undefined;
+    void mods;
 
     if (this.launchSequence.phase === 'countdown' || this.launchSequence.controlsLocked) {
       this.player.speedKmh = 0;
@@ -5515,97 +5296,7 @@ export class RoadFighterEngine {
       this.rivalEnvSlamCooldown = Math.max(0, this.rivalEnvSlamCooldown - dt);
     }
 
-    // Nemesis Takedown KO spin-out animation (loss of control + smoke + skid marks)
-    if (this.nemesisKoSpinTimer > 0) {
-      this.nemesisKoSpinTimer = Math.max(0, this.nemesisKoSpinTimer - dt);
-      this.nemesisKoSpinAngle += this.nemesisKoSpinDir * 12.2 * dt;
-      this.nemesisKoVx *= Math.exp(-3.0 * dt);
-      this.nemesisKoSpeedKmh = Math.max(45, this.nemesisKoSpeedKmh * Math.exp(-2.4 * dt));
-      const koStageDist = this.getEffectiveStageDistance();
-      const koProg = this.getProgressAtScreenY(this.nemesisKoY, progressBefore, koStageDist);
-      const koBounds = getEffectiveRoadBoundsAtWorldY(
-        trackId,
-        this.getWorldYAtScreenY(this.nemesisKoY),
-        koProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      const koMaxOff = Math.max(18, (koBounds.right - koBounds.left) * 0.5 - 16);
-      this.nemesisKoRoadOffsetX = clamp(
-        this.nemesisKoRoadOffsetX + this.nemesisKoVx * dt,
-        -koMaxOff,
-        koMaxOff
-      );
-      this.nemesisKoX = koBounds.center + this.nemesisKoRoadOffsetX;
-      this.nemesisKoY += Math.max(40, (this.player.speedKmh - this.nemesisKoSpeedKmh) * WORLD_SCROLL_PX_PER_KMH) * dt;
-      if (this.nemesisKoY > -36 && this.nemesisKoY < this.canvasH + 36) {
-        this.emitDualSkidMarks(this.nemesisKoRoadOffsetX, this.nemesisKoY, 0.65);
-        if (Math.random() < 0.85) {
-          this.spawnParticle(
-            this.nemesisKoX + (Math.random() - 0.5) * 14,
-            this.nemesisKoY + (Math.random() - 0.5) * 14,
-            (Math.random() - 0.5) * 42,
-            55 + Math.random() * 55,
-            0.48,
-            4,
-            Math.random() < 0.6 ? '#334155' : '#64748b',
-            'smoke'
-          );
-        }
-      }
-      if (this.nemesisKoY > this.canvasH + 56) {
-        this.nemesisKoSpinTimer = 0;
-      }
-    }
-
-    // Celebrate rival Takedown spin-out + explosion briefly before advancing stage clear
-    if (this.rival && (this.rival.destroyed || this.rival.isNeutralized)) {
-      this.rivalDefeatedTimer -= dt;
-      const rSpinDir = this.rival.spinDir || 1;
-      this.rival.spinAngle = (this.rival.spinAngle ?? 0) + rSpinDir * 12.2 * dt;
-      this.rival.lateralVx = (this.rival.lateralVx ?? 0) * Math.exp(-3.0 * dt);
-      this.rival.speedKmh = Math.max(45, this.rival.speedKmh * Math.exp(-2.4 * dt));
-      const rKoDist = this.getEffectiveStageDistance();
-      const rKoProg = this.getProgressAtScreenY(this.rival.y, progressBefore, rKoDist);
-      const rKoBounds = getEffectiveRoadBoundsAtWorldY(
-        this.rival.stageId,
-        this.getWorldYAtScreenY(this.rival.y),
-        rKoProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      const rKoMaxOff = Math.max(
-        18,
-        (rKoBounds.right - rKoBounds.left) * 0.5 - (this.rival.width || 30) * 0.5 - 2
-      );
-      this.rival.roadOffsetX = clamp(
-        this.rival.roadOffsetX + (this.rival.lateralVx ?? 0) * dt,
-        -rKoMaxOff,
-        rKoMaxOff
-      );
-      this.rival.x = rKoBounds.center + this.rival.roadOffsetX;
-      this.rival.y += Math.max(38, (this.player.speedKmh - this.rival.speedKmh) * WORLD_SCROLL_PX_PER_KMH) * dt;
-      if (this.rival.y > -36 && this.rival.y < this.canvasH + 36) {
-        this.emitDualSkidMarks(this.rival.roadOffsetX, this.rival.y, 0.65);
-        if (Math.random() < 0.85) {
-          this.spawnParticle(
-            this.rival.x + (Math.random() - 0.5) * 14,
-            this.rival.y + (Math.random() - 0.5) * 14,
-            (Math.random() - 0.5) * 42,
-            55 + Math.random() * 55,
-            0.48,
-            4,
-            Math.random() < 0.6 ? '#334155' : '#64748b',
-            'smoke'
-          );
-        }
-      }
-      this.updateParticles(dt);
-      if (this.rivalDefeatedTimer <= 0) {
-        this.handleStageClear();
-        return;
-      }
-    }
+    this.nemesisKoSpinTimer = 0;
 
     if (this.player.crashTimer > 0) {
       this.player.crashTimer -= dt;
@@ -5843,19 +5534,14 @@ export class RoadFighterEngine {
       this.player.maxHp ?? PLAYER_MAX_HP
     );
 
-    // 2. Tactical Rival-Only Slipstream & 2-Gear Transmission
-    const slipRes = this.stepTacticalSlipstream(
-      dt,
-      trackId,
-      progressBefore,
-      stage,
-      carProfile,
-      carMods,
-      empDisabled
-    );
+    // 2. Solo Time Trial Speed & 2-Gear Transmission (slipstream disabled in solo mode)
+    const slipRes = { speedBonusKmh: 0, boostAccelDeltaKmh: 0 };
+    const isRioTrack = isRioCircuitTrack(trackId);
     const rawBaseNormalMaxSpeed = GEAR_HI_MAX_KMH + (carProfile.topSpeedDeltaKmh ?? 0);
-    const profileSpeedCapMult = clamp(this.activeTrackProfile.speedCap, 0.96, 1.02);
-    const baseNormalMaxSpeed = Math.round(rawBaseNormalMaxSpeed * profileSpeedCapMult);
+    const profileSpeedCapMult = isRioTrack ? 1 : clamp(this.activeTrackProfile.speedCap, 0.96, 1.02);
+    const rioTopSpeedDeltaKmh = isRioTrack ? Math.max(0, 350 - rawBaseNormalMaxSpeed) : 0;
+    const baseNormalMaxSpeed =
+      Math.round(rawBaseNormalMaxSpeed * profileSpeedCapMult) + rioTopSpeedDeltaKmh;
     const profileSpeedCapDeltaKmh = baseNormalMaxSpeed - rawBaseNormalMaxSpeed;
     const rawSlopeHere = getRoadSlopeAtDistance(this.distanceMeters, trackId);
     const slopeEase = 1 - Math.exp(-Math.max(0, dt) / 0.22);
@@ -6006,12 +5692,14 @@ export class RoadFighterEngine {
     const hasBridgeNow = Boolean(stage.bridgeRange);
     const bridgeStartNow = stage.bridgeRange ? stage.bridgeRange[0] : -1;
     const bridgeEndNow = stage.bridgeRange ? stage.bridgeRange[1] : -1;
-    const curveEnvNow = computeCurveEnvelopeForProgress(
-      progressBefore,
-      hasBridgeNow,
-      bridgeStartNow,
-      bridgeEndNow
-    );
+    const curveEnvNow = isRioTrack
+      ? 1
+      : computeCurveEnvelopeForProgress(
+          progressBefore,
+          hasBridgeNow,
+          bridgeStartNow,
+          bridgeEndNow
+        );
     const hereCurvature =
       getTrackCurvatureAtDistance(trackId, this.distanceMeters, this.settings.mirrorMode) *
       curveEnvNow;
@@ -6032,12 +5720,13 @@ export class RoadFighterEngine {
 
     const curveRatio = clamp(this.currentCurve, -1, 1);
 
+    const curbAllowancePx = isRioTrack ? 0 : ZEBRA_CURB_WIDTH_PX;
     const preLeftEdge = getRoadLeftEdge(boundsAtPlayer, PLAYER_WIDTH);
     const preRightEdge =
       getRoadRightEdge(boundsAtPlayer, PLAYER_WIDTH) +
       getPitStopRightBayAllowancePx(this.pitStopState, this.distanceMeters);
-    const preWallLeftEdge = preLeftEdge - ZEBRA_CURB_WIDTH_PX;
-    const preWallRightEdge = preRightEdge + ZEBRA_CURB_WIDTH_PX;
+    const preWallLeftEdge = preLeftEdge - curbAllowancePx;
+    const preWallRightEdge = preRightEdge + curbAllowancePx;
 
     const skidRes = stepSkidAndSteer(
       this.player,
@@ -6054,12 +5743,15 @@ export class RoadFighterEngine {
     const currentDriveMode: 'DRIVE' | 'SPORT' = this.player.gear === 'HI' ? 'SPORT' : 'DRIVE';
 
     // Simcade quadratic centrifugal force: (speedKmh / maxSpeed)^2 * currentCurvature
-    const curveDifficultyScale =
+    const baseCurveDifficultyScale =
       this.settings.standardDifficulty === 'easy'
         ? 0.88
         : this.settings.standardDifficulty === 'hard'
           ? 1.18
           : 1.04;
+    const curveDifficultyScale = isRioTrack
+      ? baseCurveDifficultyScale * (getRioRoadWidthMeters(this.distanceMeters) < 12.5 ? 1.24 : 1.08)
+      : baseCurveDifficultyScale;
     const rawCentrifugalTarget =
       this.player.skidDir === 0 && !carProfile.zeroCurveSpeedLoss
         ? computeActiveCurveCentrifugalForce(
@@ -6263,9 +5955,8 @@ export class RoadFighterEngine {
       curveSlip = -curveRatio * carProfile.curveDriftFactor * tcsSlipMult;
     }
 
-    const oilRes = stepOilSlip(this.player, dt);
-    this.player.vx = oilRes.vx;
-    this.player.oilSlipTimer = oilRes.oilSlipTimer;
+    this.player.oilSlipTimer = 0;
+    const oilRes = { vx: this.player.vx, oilSlipTimer: 0, lateralStepPx: 0 };
 
     const recoilRes = stepPlayerRecoil(this.player, dt);
     this.player.recoilVx = recoilRes.recoilVx;
@@ -6298,14 +5989,114 @@ export class RoadFighterEngine {
       this.caduSmoothSteerBlend *= Math.exp(-8.5 * dt);
     }
 
+    let rushLateralMult = 1.0;
+    let rushIsGrounded = true;
+    if (isRioTrack && this.player.crashTimer <= 0) {
+      const rushSteerAxis = resolveSteerAxis(this.input);
+      const rushThrottle =
+        this.player.nosActive || this.input.accelerate || this.input.autoGas ? 1 : 0;
+      const rushBrake = this.input.brake ? 1 : 0;
+      const rushYawRad =
+        (this.player.driftAngle ?? 0) * 0.65 + (this.player.steerAngle ?? 0) * 0.22;
+      const rushOut = this.rushPhysics.step({
+        dt,
+        distanceMeters: this.distanceMeters,
+        roadOffsetX: playerRoadOffset,
+        speedKmh: this.player.speedKmh,
+        maxSpeedKmh: normalMaxSpeed,
+        steerAxis: rushSteerAxis,
+        throttle: rushThrottle,
+        brake: rushBrake,
+        nosActive: this.player.nosActive,
+        curvature: this.currentCurve,
+        yawAngleRad: rushYawRad,
+        getRoadHeight: getRioRoadHeight,
+        getRoadSlope: getRioSlopeGrade,
+      });
+      this.rushLastOutput = rushOut;
+      this.currentRoadSlope = getRioSlopeGrade(this.distanceMeters);
+      rushLateralMult = rushOut.lateralControlMult;
+      rushIsGrounded = rushOut.isGrounded;
+
+      // Progressive power-slide feel: blend driftSlip without killing cornering momentum
+      if (rushOut.isGrounded) {
+        this.player.driftAngle = clamp(
+          (this.player.driftAngle ?? 0) * 0.54 + rushOut.driftSlip * 0.48,
+          -0.86,
+          0.86
+        );
+        if (rushOut.driftSpeedRetention < 0.999 && !this.player.nosActive) {
+          this.player.speedKmh = Math.max(
+            85,
+            this.player.speedKmh * (1 - (1 - rushOut.driftSpeedRetention) * dt * 2.2)
+          );
+        }
+      }
+
+      // Landing micro-shake proportional to |vy| + misaligned rear kick requiring counter-steer
+      if (rushOut.justLanded) {
+        this.shakeTrauma = Math.max(
+          this.shakeTrauma,
+          clamp(rushOut.landingShake * 0.58, 0.1, 0.54)
+        );
+        this.shakeDirX = 0;
+        this.shakeDirY = 1;
+        if (rushOut.landingImpactSpeed > 4.8) {
+          this.audio.playCarImpact(false);
+          triggerHaptic(rushOut.landingImpactSpeed > 10 ? [22, 12, 18] : 12);
+        }
+        if (Math.abs(rushOut.landingRearKickVx) > 2) {
+          this.player.recoilVx = clamp(
+            (this.player.recoilVx ?? 0) + rushOut.landingRearKickVx,
+            -185,
+            185
+          );
+          this.player.recoilTimer = Math.max(this.player.recoilTimer ?? 0, 0.24);
+          this.player.steerMomentumVx = clamp(
+            (this.player.steerMomentumVx ?? 0) + rushOut.landingRearKickVx * 0.55,
+            -160,
+            160
+          );
+          this.player.driftAngle = clamp(
+            (this.player.driftAngle ?? 0) + rushOut.landingRearKickSlip * 0.45,
+            -0.88,
+            0.88
+          );
+        }
+        if (rushOut.landingImpactSpeed > 4.2) {
+          const burstCount = rushOut.landingImpactSpeed > 9.5 ? 10 : 6;
+          for (let li = 0; li < burstCount; li++) {
+            this.spawnParticle(
+              this.player.x + (Math.random() - 0.5) * 20,
+              this.player.y + 14,
+              (Math.random() - 0.5) * 78,
+              55 + Math.random() * 65,
+              0.24,
+              li % 3 === 0 ? 3 : 2,
+              li % 3 === 0 ? '#fde047' : '#cbd5e1',
+              li % 3 === 0 ? 'spark' : 'smoke'
+            );
+          }
+        }
+      }
+    } else {
+      this.rushLastOutput = null;
+    }
+
+    const appliedLateralVel = effectiveLateralVel * rushLateralMult;
+    const appliedCentrifugalPush = rushIsGrounded
+      ? centrifugalPush
+      : centrifugalPush * rushLateralMult;
+    const appliedCurveSlip = rushIsGrounded ? curveSlip : 0;
+
     const framePlayerLateralVx =
-      effectiveLateralVel +
+      appliedLateralVel +
       rainBrakeWobble +
-      curveSlip +
-      centrifugalPush +
+      appliedCurveSlip +
+      appliedCentrifugalPush +
       (oilRes.lateralStepPx + recoilRes.lateralStepPx + caduCurveStepPx) / Math.max(1e-4, dt);
     playerRoadOffset +=
-      (effectiveLateralVel + rainBrakeWobble + curveSlip + centrifugalPush) * dt +
+      (appliedLateralVel + rainBrakeWobble + appliedCurveSlip + appliedCentrifugalPush) * dt +
       oilRes.lateralStepPx +
       recoilRes.lateralStepPx +
       caduCurveStepPx;
@@ -6379,22 +6170,39 @@ export class RoadFighterEngine {
     }
 
     // 4. Road Progress & Scrolling
-    const metersPerSec = (this.player.speedKmh / 3.6) * DISTANCE_METERS_PER_KMH_FACTOR;
+    const metersPerSec = isRioTrack
+      ? this.player.speedKmh / 3.6
+      : (this.player.speedKmh / 3.6) * DISTANCE_METERS_PER_KMH_FACTOR;
     const stepMeters = metersPerSec * dt;
     this.distanceMeters += stepMeters;
     this.totalDistanceMeters += stepMeters;
-    const progress = clamp(this.distanceMeters / this.getEffectiveStageDistance(), 0, 1);
-    if (this.theRunState) {
-      this.prepareRankingRivalsBeforeStep();
-      stepTheRunRaceState(this.theRunState, {
-        progress,
-        distanceMeters: this.distanceMeters,
-        raceTimeMs: Math.round(this.stageTimeSec * 1000),
-        dtSec: dt,
-      });
-      this.syncRankingRivalsAfterStep(trackId, progress);
-      this.syncTheRunRealGridRank();
+    if (isRioTrack) {
+      const completedLaps = Math.floor(this.distanceMeters / RIO_LAP_LENGTH_METERS);
+      if (completedLaps >= this.rioCurrentLap && this.rioCurrentLap <= RIO_TOTAL_LAPS) {
+        const lapTime = Math.max(1, this.stageTimeSec - this.rioLapStartTimeSec);
+        this.rioLastLapTimeSec = lapTime;
+        const isNewBest = this.rioBestLapTimeSec === null || lapTime < this.rioBestLapTimeSec;
+        if (isNewBest) {
+          this.rioBestLapTimeSec = lapTime;
+        }
+        this.rioLapStartTimeSec = this.stageTimeSec;
+        if (completedLaps < RIO_TOTAL_LAPS) {
+          this.rioCurrentLap = completedLaps + 1;
+          this.audio.playCheckpointChime();
+          triggerHaptic(18);
+          const lapLabel =
+            this.rioCurrentLap === RIO_TOTAL_LAPS
+              ? `ÚLTIMA VOLTA! (${this.rioCurrentLap}/${RIO_TOTAL_LAPS})`
+              : isNewBest
+                ? `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS} · MELHOR VOLTA!`
+                : `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS}`;
+          emitHudBannerEvent(lapLabel, 'gain');
+          this.addFloatingText(this.player.x, this.player.y - 46, lapLabel, '#fde047');
+        }
+      }
     }
+    const progress = clamp(this.distanceMeters / this.getEffectiveStageDistance(), 0, 1);
+    this.theRunState = null;
 
     const campaignCfg = getCampaignBalanceConfig(this.settings.mode);
     this.pendingStatsDistanceKm += stepMeters / 1000;
@@ -6404,143 +6212,9 @@ export class RoadFighterEngine {
     );
     this.statsFlushTimer += dt;
 
-    // Discrete Chaos/Heat System + Despiste & Janela de Respiro
-    if (policeCap.maxStars > 0) {
-      // Discrete Nitro-near-police provocation (+5, 1.5s cooldown per cruiser)
-      if (
-        this.evadeState.phase !== 'respite' &&
-        this.player.nosActive &&
-        this.player.crashTimer <= 0
-      ) {
-        for (let i = 0; i < this.traffic.length; i++) {
-          const cop = this.traffic[i];
-          if (cop.kind !== 'police' || cop.wrecked || cop.retreating) continue;
-          if (Math.abs(cop.x - this.player.x) <= 78 && Math.abs(cop.y - this.player.y) <= 105) {
-            this.registerChaosEvent('nitro_near_police', {
-              sourceKey: `nitro_police:${cop.id}`,
-            });
-          }
-        }
-      }
-
-      const hasLivePoliceWaveOrChasers =
-        this.policeWavePhase === 'active' ||
-        this.traffic.some(
-          (c) => c.kind === 'police' && !c.wrecked && !c.isRoadblockCruiser && !c.retreating
-        );
-
-      const heatStep = stepPoliceChaosHeatDecay(this.chaosHeatState, dt, {
-        maxStars: policeCap.maxStars,
-        heatLocked: this.evadeState.phase === 'respite' || !hasLivePoliceWaveOrChasers,
-        suppressCallOff:
-          this.evadeState.phase === 'evading' ||
-          this.evadeState.cleanTimerSec > 0 ||
-          !hasLivePoliceWaveOrChasers,
-      });
-      this.chaosHeatState = heatStep.state;
-      const nextWanted = Math.min(heatStep.newStarLevel, policeCap.maxStars) as WantedLevel;
-      if (nextWanted !== this.wantedLevel) {
-        this.wantedLevel = nextWanted;
-        if (heatStep.starDecreased) {
-          this.addFloatingText(this.player.x, this.player.y - 45, `★ PROCURADO ${nextWanted}`, '#38bdf8');
-        }
-      }
-      if (heatStep.pursuitJustCalledOff) {
-        this.player.bustedTimer = 0;
-        for (let i = 0; i < this.traffic.length; i++) {
-          const cop = this.traffic[i];
-          if (cop.kind === 'police' && !cop.wrecked && !cop.isRoadblockCruiser) {
-            cop.pursuitActive = false;
-            cop.speedKmh = Math.min(cop.speedKmh, Math.max(90, this.player.speedKmh * 0.72));
-          }
-        }
-        this.enterPoliceWaveCooldown(
-          this.computePoliceWaveCooldownSec(progress, this.wantedLevel, true)
-        );
-        this.addFloatingText(this.player.x, this.player.y - 45, 'PERSEGUIÇÃO ENCERRADA!', '#4ade80');
-      }
-
-      // Despiste (evading) & Janela de Respiro step (só conta fuga quando há onda/viaturas ativas ou em respiro)
-      if (hasLivePoliceWaveOrChasers || this.evadeState.phase === 'respite') {
-        const evadeContactRadius = Math.max(EVADE_CONFIG.EVADE_CONTACT_RADIUS, this.canvasH);
-        const evadeRes = stepPoliceEvadeState({
-          state: this.evadeState,
-          dt,
-          mode: this.settings.mode,
-          starLevel: this.wantedLevel,
-          playerY: this.player.y,
-          traffic: this.traffic,
-          chaosEventOccurred: this.chaosEventThisFrame,
-          contactRadius: evadeContactRadius,
-        });
-        this.chaosEventThisFrame = false;
-        this.evadeState = evadeRes.state;
-
-        if (evadeRes.evadeCompleted) {
-          const nextStar = evadeRes.nextStarLevel;
-          this.wantedLevel = nextStar;
-          this.chaosHeatState = {
-            ...this.chaosHeatState,
-            heat: POLICE_CHAOS_STAR_THRESHOLDS[nextStar] ?? 0,
-            starLevel: nextStar,
-            cleanTimeSec: 0,
-            zeroHeatCalmSec: 0,
-            pursuitCalledOff: nextStar === 0,
-          };
-          this.score += evadeRes.bonusScore;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.player.nos = Math.min(100, this.player.nos + evadeRes.bonusNos);
-          this.audio.playCheckpointChime();
-          triggerHaptic(22);
-          this.addFloatingText(
-            CANVAS_W / 2,
-            0,
-            `POLÍCIA DESPISTADA! +${evadeRes.bonusScore}`,
-            '#10b981'
-          );
-          this.enterPoliceWaveCooldown(
-            this.computePoliceWaveCooldownSec(progress, nextStar, true)
-          );
-          this.triggerPoliceEvadeRetreat();
-        } else if (evadeRes.respiteEnded) {
-          if (this.wantedLevel > 0) {
-            this.chaosHeatState = {
-              ...this.chaosHeatState,
-              cleanTimeSec: 0,
-              zeroHeatCalmSec: 0,
-              pursuitCalledOff: false,
-            };
-          }
-        }
-      } else {
-        this.chaosEventThisFrame = false;
-      }
-
-      if (this.wantedLevel >= 3) {
-        this.police3StarReachedThisRun = true;
-      }
-      if (this.settings.mode === 'endless' && this.wantedLevel >= 5) {
-        this.police5StarElapsedSec += dt;
-        if (this.police5StarElapsedSec >= 60 && !this.survivedPolice5Stars60sThisRun) {
-          this.survivedPolice5Stars60sThisRun = true;
-          this.pendingStatsPolice5StarEscapes += 1;
-          this.evaluateAndPersistUnlocks();
-        }
-      }
-    } else {
-      this.wantedLevel = 0;
-      this.chaosEventThisFrame = false;
-      this.evadeState = createInitialPoliceEvadeState();
-    }
-    if (
-      this.police3StarReachedThisRun &&
-      !this.escapedPolice3StarsThisRun &&
-      this.totalDistanceMeters >= 5500 &&
-      !this.traffic.some((c) => c.kind === 'police' && !c.wrecked && c.pursuitActive)
-    ) {
-      this.escapedPolice3StarsThisRun = true;
-      this.evaluateAndPersistUnlocks();
-    }
+    this.wantedLevel = 0;
+    this.chaosEventThisFrame = false;
+    this.evadeState = createInitialPoliceEvadeState();
 
     const scrollPxPerSec = this.player.speedKmh * WORLD_SCROLL_PX_PER_KMH;
     this.trackDistance += scrollPxPerSec * dt;
@@ -6552,198 +6226,9 @@ export class RoadFighterEngine {
       this.getEffectiveStageDistance()
     );
 
-    const preCaduX = this.player.x;
-    const preCaduRecoilVx = this.player.recoilVx ?? 0;
-    const preCaduRecoilTimer = this.player.recoilTimer ?? 0;
-    const preCaduVx = this.player.vx;
-    const preCaduMomentumVx = this.player.steerMomentumVx ?? 0;
-    const preCaduSkidDir = this.player.skidDir;
-    const preCaduSteerAngle = this.player.steerAngle;
-
-    const caduRes = stepCaduState({
-      state: this.caduState,
-      dt,
-      trackId,
-      trackIndex: this.getPoliceTrackIndex(),
-      isTunnel: stage.isTunnel,
-      mode: this.settings.mode,
-      mirrorMode: this.settings.mirrorMode,
-      sectorLevel: this.effectiveSectorLevel,
-      distanceMeters: this.distanceMeters,
-      stageDistanceMeters: this.getEffectiveStageDistance(),
-      trackDistance: this.trackDistance,
-      canvasH: this.canvasH,
-      player: this.player,
-      playerMaxSpeedKmh: getCarMaxSpeedKmh(this.settings.carId, carProfile),
-      traffic: this.traffic,
-      rival: this.rival,
-      nemesis: this.nemesis,
-      hazards: this.hazards,
-      wantedLevel: this.wantedLevel,
-      chaosHeatState: this.chaosHeatState,
-      evadeState: this.evadeState,
-    });
-
-    // Converte qualquer salto lateral brusco do Cadu em curva suave interpolada (mantendo intacto o contraesterço)
-    const caduDirectDx = this.player.x - preCaduX;
-    if (Math.abs(caduDirectDx) > 1.5) {
-      this.player.x = preCaduX;
-      this.caduSmoothShiftRemainingPx = clamp(
-        caduDirectDx,
-        -LANE_WIDTH * 1.4,
-        LANE_WIDTH * 1.4
-      );
-    }
-    const caduRecoilDelta = (this.player.recoilVx ?? 0) - preCaduRecoilVx;
-    if (Math.abs(caduRecoilDelta) > 25) {
-      const recoilDur = Math.max(0.16, this.player.recoilTimer ?? 0.24);
-      const estShiftPx = clamp(
-        caduRecoilDelta * recoilDur * 0.55,
-        -LANE_WIDTH * 1.15,
-        LANE_WIDTH * 1.15
-      );
-      this.player.recoilVx = preCaduRecoilVx;
-      this.player.recoilTimer = preCaduRecoilTimer;
-      this.caduSmoothShiftRemainingPx = clamp(
-        this.caduSmoothShiftRemainingPx + estShiftPx,
-        -LANE_WIDTH * 1.4,
-        LANE_WIDTH * 1.4
-      );
-    }
-    const caduVxDelta = this.player.vx - preCaduVx;
-    if (Math.abs(caduVxDelta) > 25) {
-      const estVxShift = clamp(caduVxDelta * 0.25, -LANE_WIDTH * 1.1, LANE_WIDTH * 1.1);
-      this.player.vx = preCaduVx;
-      this.caduSmoothShiftRemainingPx = clamp(
-        this.caduSmoothShiftRemainingPx + estVxShift,
-        -LANE_WIDTH * 1.4,
-        LANE_WIDTH * 1.4
-      );
-    }
-    const caduMomDelta = (this.player.steerMomentumVx ?? 0) - preCaduMomentumVx;
-    if (Math.abs(caduMomDelta) > 30) {
-      this.player.steerMomentumVx = preCaduMomentumVx + caduMomDelta * 0.25;
-    }
-    if (preCaduSkidDir === 0 && this.player.skidDir !== 0) {
-      // Mantém a mecânica de contraesterço do Cadu, com entrada orgânica e curva fluida
-      this.caduSkidRampTimer = 0.52;
-      this.player.steerAngle = preCaduSteerAngle;
-    }
-    if (caduRes.enterMeowTriggeredNow) {
-      this.audio.playCatMeow('enter');
-    }
-    if (caduRes.karmaTriggeredNow) {
-      const prevWanted = this.wantedLevel;
-      this.wantedLevel = caduRes.wantedLevel;
-      this.chaosHeatState = caduRes.chaosHeatState;
-      this.evadeState = caduRes.evadeState;
-      if (this.policeWavePhase === 'cooldown') {
-        this.policeWaveCooldownTimer = Math.min(this.policeWaveCooldownTimer, 0.6);
-      }
-      this.shakeTrauma = Math.max(this.shakeTrauma, 0.65);
-      this.audio.playCatMeow('taunt');
-      this.audio.playCarImpact(false);
-      if (this.wantedLevel > prevWanted) {
-        this.audio.playWantedUp();
-      }
-    } else if (caduRes.rewardTriggeredNow) {
-      this.audio.playCatMeow('happy');
-    }
-
-    const pitAllowedLanes = boundsAtPlayer.narrowed ? [1, 2] : [0, 1, 2];
-    const prePitPlayerX = this.player.x;
-    const pitRes = stepPitStopState({
-      state: this.pitStopState,
-      dt,
-      mode: this.settings.mode,
-      trackId,
-      mirrorMode: this.settings.mirrorMode,
-      sectorLevel: this.effectiveSectorLevel,
-      distanceMeters: this.distanceMeters,
-      stageDistanceMeters: this.getEffectiveStageDistance(),
-      trackDistance: this.trackDistance,
-      scrollPxPerSec,
-      canvasH: this.canvasH,
-      allowedLanes: pitAllowedLanes,
-      player: this.player,
-      traffic: this.traffic,
-      hazards: this.hazards,
-    });
-    if (this.player.x !== prePitPlayerX) {
-      playerRoadOffset += this.player.x - prePitPlayerX;
-    }
-    this.repairBayRepairingActive = Boolean(pitRes.repairingActive);
-
-    // Sync active Express Repair Bay screen-Y bounds into ecosystem.ts so civilian cars keep lane 3 clear
-    const bayZoneHalfPx =
-      (PITSTOP_CONFIG.bayHalfLengthMeters +
-        Math.max(PITSTOP_ENTRY_RAMP_METERS, PITSTOP_EXIT_RAMP_METERS) +
-        20) *
-      PITSTOP_PIXELS_PER_METER;
-    for (let bi = 0; bi < 2; bi++) {
-      const st = this.pitStopState.stations[bi];
-      if (st && this.settings.mode !== 'time_attack') {
-        const stScreenY = getStationScreenY(st.distanceMeters, this.distanceMeters, this.player.y);
-        setEcosystemRepairBayZones(bi, true, stScreenY - bayZoneHalfPx, stScreenY + bayZoneHalfPx);
-      } else {
-        setEcosystemRepairBayZones(bi, false, 0, 0);
-      }
-    }
-
-    const playerMaxHpNow = this.player.maxHp ?? PLAYER_MAX_HP;
-    for (let pi = 0; pi < pitRes.collectedPickups.length; pi++) {
-      const ev = pitRes.collectedPickups[pi];
-      if (ev.kind === 'gas') continue;
-      this.score += ev.scoreBonus;
-      this.audio.playPitPickup(ev.kind);
-      triggerHaptic(12);
-      const minRoadHeal = Math.max(24, Math.round(playerMaxHpNow * 0.22));
-      let totalRoadHeal = ev.hpHealed;
-      if (ev.hpHealed < minRoadHeal) {
-        const extra = this.applyPlayerRecovery(minRoadHeal - ev.hpHealed, {
-          triggerAura: true,
-          auraDuration: 0.78,
-        });
-        totalRoadHeal += extra;
-      } else {
-        this.player.repairAuraTimer = Math.max(this.player.repairAuraTimer ?? 0, 0.78);
-      }
-      this.addFloatingText(ev.x, ev.y - 16, `+${Math.max(minRoadHeal, totalRoadHeal)} HP`, '#34d399');
-      for (let sp = 0; sp < 8; sp++) {
-        this.spawnParticle(
-          ev.x + (Math.random() - 0.5) * 14,
-          ev.y + (Math.random() - 0.5) * 12,
-          (Math.random() - 0.5) * 90,
-          -40 - Math.random() * 65,
-          0.32,
-          3,
-          sp % 2 === 0 ? '#34d399' : '#ffffff',
-          'spark'
-        );
-      }
-    }
-    if (pitRes.pitStopServiced) {
-      const sv = pitRes.pitStopServiced;
-      this.score += sv.scoreBonus;
-      this.player.hp = playerMaxHpNow;
-      this.player.repairAuraTimer = Math.max(this.player.repairAuraTimer ?? 0, 1.0);
-      this.audio.playRepairBayWrenchSfx();
-      emitHudBannerEvent('CARRO REPARADO!', 'gain');
-      triggerHaptic([18, 16, 28]);
-      this.addFloatingText(sv.x, sv.y - 26, 'CARRO REPARADO!', '#34d399');
-      for (let sp = 0; sp < 18; sp++) {
-        this.spawnParticle(
-          sv.x + (Math.random() - 0.5) * 24,
-          sv.y + (Math.random() - 0.5) * 24,
-          (Math.random() - 0.5) * 135,
-          -60 - Math.random() * 90,
-          0.48,
-          3,
-          sp % 2 === 0 ? '#34d399' : '#22d3ee',
-          'spark'
-        );
-      }
-    }
+    this.repairBayRepairingActive = false;
+    setEcosystemRepairBayZones(0, false, 0, 0);
+    setEcosystemRepairBayZones(1, false, 0, 0);
 
     if (this.biomePortalTransition) {
       const biomeStep = stepBiomePortalTransition(
@@ -6784,12 +6269,10 @@ export class RoadFighterEngine {
     );
     this.player.x = bounds.center + playerRoadOffset;
     const leftEdge = getRoadLeftEdge(bounds, PLAYER_WIDTH);
-    const rightEdge =
-      getRoadRightEdge(bounds, PLAYER_WIDTH) +
-      getPitStopRightBayAllowancePx(this.pitStopState, this.distanceMeters);
+    const rightEdge = getRoadRightEdge(bounds, PLAYER_WIDTH);
     // Outer zebra curb sits outside the driving lanes: drivable with light grip scrub & rumble, zero wall damage
-    const wallLeftEdge = leftEdge - ZEBRA_CURB_WIDTH_PX;
-    const wallRightEdge = rightEdge + ZEBRA_CURB_WIDTH_PX;
+    const wallLeftEdge = leftEdge - curbAllowancePx;
+    const wallRightEdge = rightEdge + curbAllowancePx;
 
     if (this.player.x <= wallLeftEdge || this.player.x >= wallRightEdge) {
       const hitLeft = this.player.x <= wallLeftEdge;
@@ -6798,6 +6281,51 @@ export class RoadFighterEngine {
         this.curvePushVx = 0;
       }
       const movingIntoWall = framePlayerLateralVx * wallDir > 1.0;
+
+      if (isRioTrack) {
+        // Rush N64 Wall-Slide Assist: smooth high-speed barrier slide at 300+ km/h with controlled speed bleed (never locks or clips)
+        const slideRes = applyRushWallSlideAssist({
+          dt,
+          x: this.player.x,
+          wallLeftEdge,
+          wallRightEdge,
+          speedKmh: this.player.speedKmh,
+          vx: framePlayerLateralVx,
+          steerAxis: resolveSteerAxis(this.input),
+          driftSlip: this.rushLastOutput?.driftSlip ?? 0,
+        });
+        this.player.x = slideRes.clampedX;
+        this.player.speedKmh = slideRes.nextSpeedKmh;
+        this.player.vx = slideRes.nextVx;
+        this.player.steerMomentumVx =
+          (this.player.steerMomentumVx ?? 0) * 0.55 + slideRes.inwardPushVx * 0.35;
+        this.player.wallGrindTimer = Math.max(this.player.wallGrindTimer ?? 0, 0.14);
+        if (movingIntoWall) {
+          this.player.x = clamp(
+            this.player.x + (hitLeft ? 2.5 : -2.5),
+            wallLeftEdge,
+            wallRightEdge
+          );
+        }
+        if (this.player.scrapeCooldown <= 0 && this.player.speedKmh > 55) {
+          this.player.scrapeCooldown = 0.12;
+          this.audio.playSpark();
+          this.triggerDirectionalShake(hitLeft ? 1 : -1, 0, 0.12 + slideRes.sparkIntensity * 0.14);
+          triggerHaptic(10);
+          for (let i = 0; i < 6; i++) {
+            this.spawnParticle(
+              hitLeft ? bounds.left - 2 : bounds.right + 2,
+              this.player.y + (Math.random() - 0.5) * 20,
+              (hitLeft ? 1 : -1) * (42 + Math.random() * 64),
+              48 + Math.random() * 72,
+              0.2,
+              i % 2 === 0 ? 3 : 2,
+              i % 3 === 0 ? '#ffffff' : i % 2 === 0 ? '#fde047' : '#fb923c',
+              'spark'
+            );
+          }
+        }
+      } else {
       this.player.x = clamp(this.player.x, wallLeftEdge, wallRightEdge);
 
       if (this.player.invulnTimer <= 0) {
@@ -6908,6 +6436,7 @@ export class RoadFighterEngine {
           }
         }
       }
+      }
     } else {
       if (this.player.x < leftEdge || this.player.x > rightEdge) {
         // Zebra / outer curb: zero wall collision and zero HP damage — only mild grip scrub & visual rumble
@@ -6994,7 +6523,8 @@ export class RoadFighterEngine {
     }
 
     // 7b. Arcade Checkpoint Portals Countdown (+15s per portal in Campanha & Perseguição)
-    const checkpointEnabled = isCheckpointTimerMode(this.settings.mode, isBonusTrackId(trackId));
+    const checkpointEnabled =
+      !isRioTrack && isCheckpointTimerMode(this.settings.mode, isBonusTrackId(trackId));
     if (checkpointEnabled) {
       const cpStep = stepCheckpointTimer({
         enabled: true,
@@ -7020,3042 +6550,23 @@ export class RoadFighterEngine {
       }
     }
 
-    // 7c. Fair 5★ Attack Helicopter EMP Cycle & Campaign Special Attack Limiter (max 1 active + 8s cooldown)
-    const effectiveStarLevel = this.getEffectiveStarLevel(progress);
-    if (this.campaignSpecialAttackCooldown > 0) {
-      this.campaignSpecialAttackCooldown = Math.max(0, this.campaignSpecialAttackCooldown - dt);
-    }
-    const hasActiveSpikes = this.hazards.some(
-      (h) => h.kind === 'spike_strip' && !h.triggered && h.y >= -40 && h.y <= this.canvasH + 30
-    );
-    const hasActiveHeliSpecial = this.empHeli.active && !this.empHeli.retreating;
-    const hasAnyActiveCampaignSpecial = hasActiveSpikes || hasActiveHeliSpecial;
-    if (this.settings.mode === 'arcade') {
-      if (this.hadActiveCampaignSpecial && !hasAnyActiveCampaignSpecial) {
-        this.campaignSpecialAttackCooldown = Math.max(
-          this.campaignSpecialAttackCooldown,
-          POLICE_CAP_CONFIG.campaignSpecialAttackIntervalSec
-        );
-      }
-      this.hadActiveCampaignSpecial = hasAnyActiveCampaignSpecial;
-    }
-
-    const empHeliAllowed =
-      policeCap.allowHeli &&
-      policeCap.allowEMP &&
-      effectiveStarLevel >= 5 &&
-      this.evadeState.phase !== 'respite' &&
-      this.evadeState.phase !== 'evading' &&
-      !this.chaosHeatState.pursuitCalledOff;
-    const EMP_FAIR_COOLDOWN_SEC = 15.0;
-    const EMP_FAIR_WARNING_SEC = 2.2;
-    const EMP_FAIR_FAILURE_SEC = 2.5;
-
-    if (this.empHeli.retreating) {
-      this.empHeli.warningTimer = 0;
-      this.empHeli.rotorAngle = (this.empHeli.rotorAngle + dt * 22) % (Math.PI * 2);
-      this.empHeli.dischargeFlashTimer = Math.max(0, this.empHeli.dischargeFlashTimer - dt);
-      this.empHeli.y -= 175 * dt;
-      if (this.empHeli.y < -65) {
-        this.empHeli.active = false;
-        this.empHeli.retreating = false;
-      }
-    } else if (!empHeliAllowed) {
-      if (this.empHeli.active) {
-        // Never pop off in view: retreat smoothly upward off-screen
-        this.empHeli.retreating = true;
-        this.empHeli.warningTimer = 0;
-      } else {
-        this.empHeli.warningTimer = 0;
-      }
-      this.empHeli.dischargeFlashTimer = Math.max(0, this.empHeli.dischargeFlashTimer - dt);
-    } else {
-      const canDeployCampaignHeli = canTriggerCampaignSpecialAttack({
-        mode: this.settings.mode,
-        hasActiveSpecial: hasActiveSpikes,
-        cooldownSec: this.campaignSpecialAttackCooldown,
-      });
-      if (!this.empHeli.active) {
-        if (!canDeployCampaignHeli) {
-          this.empHeli.dischargeFlashTimer = Math.max(0, this.empHeli.dischargeFlashTimer - dt);
-        } else {
-          this.empHeli.active = true;
-          this.empHeli.retreating = false;
-          this.empHeli.y = -48;
-          this.empHeli.x = bounds.center;
-          this.empHeli.empCooldown =
-            this.settings.mode === 'arcade'
-              ? 1.5
-              : Math.max(this.empHeli.empCooldown, 5.5);
-        }
-      }
-      if (this.empHeli.active) {
-        this.empHeli.rotorAngle = (this.empHeli.rotorAngle + dt * 22) % (Math.PI * 2);
-        this.empHeli.dischargeFlashTimer = Math.max(0, this.empHeli.dischargeFlashTimer - dt);
-
-        const desiredX =
-          this.empHeli.warningTimer > 0
-            ? this.empHeli.targetX
-            : bounds.center + Math.sin(this.animTime * 1.15) * 52;
-        const desiredY =
-          this.empHeli.warningTimer > 0
-            ? Math.max(118, this.player.y - 120)
-            : Math.max(105, this.player.y - 150);
-        this.empHeli.x += (desiredX - this.empHeli.x) * Math.min(1, dt * 3.4);
-        this.empHeli.y += (desiredY - this.empHeli.y) * Math.min(1, dt * 3.4);
-
-        if (this.empHeli.warningTimer > 0) {
-          if (this.empTutorialCooldown <= 0) {
-            this.empTutorialCooldown = 12;
-            this.addFloatingText(
-              this.player.x,
-              this.player.y - 46,
-              'EMP DETECTADO — USE PULSO',
-              '#fbbf24',
-              true
-            );
-          }
-          this.empHeli.targetX = bounds.center + this.empHeli.targetRoadOffsetX;
-          this.empHeli.targetY = this.player.y;
-          const prevTick = Math.floor((EMP_FAIR_WARNING_SEC - this.empHeli.warningTimer) * 4);
-          this.empHeli.warningTimer = Math.max(0, this.empHeli.warningTimer - dt);
-          const nextTick = Math.floor((EMP_FAIR_WARNING_SEC - this.empHeli.warningTimer) * 4);
-          if (nextTick > prevTick && this.empHeli.warningTimer > 0.05) {
-            this.audio.playEmpWarningBeep();
-          }
-          if (this.empHeli.warningTimer <= 0) {
-            this.empHeli.dischargeFlashTimer = 0.45;
-            this.empHeli.empCooldown = EMP_FAIR_COOLDOWN_SEC;
-            this.audio.playEmpDischarge();
-            this.shockwaves.push({
-              x: this.empHeli.targetX,
-              y: this.empHeli.targetY,
-              radius: 10,
-              maxRadius: EMP_HELI_RADIUS_PX + 14,
-              life: 0.42,
-              maxLife: 0.42,
-              color: '#38bdf8',
-              innerColor: '#e0f2fe',
-            });
-            const dist = Math.hypot(
-              this.player.x - this.empHeli.targetX,
-              this.player.y - this.empHeli.targetY
-            );
-            if (this.player.crashTimer <= 0 && dist <= EMP_HELI_RADIUS_PX) {
-              this.player.empTimer = EMP_FAIR_FAILURE_SEC;
-              this.player.nosActive = false;
-              this.player.nitroChainCount = 0;
-              this.hudStaticTimer = Math.max(this.hudStaticTimer, EMP_FAIR_FAILURE_SEC);
-              this.shakeTrauma = Math.max(this.shakeTrauma, 0.7);
-              triggerHaptic([55, 25, 55]);
-              this.addFloatingText(this.player.x, this.player.y - 46, 'PANE EMP! 2.5s', '#38bdf8');
-            }
-            if (this.settings.mode === 'arcade') {
-              // After EMP discharge in Campanha, heli retreats smoothly and respects 8s minimum interval
-              this.empHeli.retreating = true;
-              this.campaignSpecialAttackCooldown = Math.max(
-                this.campaignSpecialAttackCooldown,
-                POLICE_CAP_CONFIG.campaignSpecialAttackIntervalSec
-              );
-            }
-          }
-        } else if ((this.player.empTimer ?? 0) > 0) {
-          // Hold full 15s cooldown until previous EMP electrical failure finishes
-          this.empHeli.empCooldown = Math.max(this.empHeli.empCooldown, EMP_FAIR_COOLDOWN_SEC);
-        } else {
-          this.empHeli.empCooldown = Math.max(0, this.empHeli.empCooldown - dt);
-          if (
-            this.empHeli.empCooldown <= 0 &&
-            this.player.crashTimer <= 0 &&
-            canTriggerCampaignSpecialAttack({
-              mode: this.settings.mode,
-              hasActiveSpecial: hasActiveSpikes,
-              cooldownSec: this.campaignSpecialAttackCooldown,
-            })
-          ) {
-            this.empHeli.warningTimer = EMP_FAIR_WARNING_SEC;
-            this.empHeli.targetRoadOffsetX = clamp(this.player.x - bounds.center, -68, 68);
-            this.empHeli.targetX = bounds.center + this.empHeli.targetRoadOffsetX;
-            this.empHeli.targetY = this.player.y;
-            this.audio.playEmpWarningBeep();
-          }
-        }
-      }
-    }
-
-    // Final Highway spotlight helicopter retreat animation (only visible when heli allowed and not in respite)
-    const finalHeliWanted =
-      stage.theme === 'final_highway' &&
-      policeCap.allowHeli &&
-      this.wantedLevel > 0 &&
-      this.evadeState.phase !== 'respite';
-    if (finalHeliWanted) {
-      this.finalHeliRetreatY = Math.min(0, this.finalHeliRetreatY + 140 * dt);
-    } else {
-      this.finalHeliRetreatY = Math.max(-220, this.finalHeliRetreatY - 165 * dt);
-    }
-
-    // 8. Traffic, Police & Fuel/Hazard Spawning
-    this.updateSpawners(dt, progress, bounds.narrowed, mods, wantedMods);
-
-    // 8a. Random Event: Nêmesis Blindado Caçador (disabled in Time Attack; Diretor de Ritmo evita disparar durante Onda Pesada ou Pit Stop)
-    const activeSteerAxis = resolveSteerAxis(this.input);
-    const steerDir: -1 | 0 | 1 =
-      activeSteerAxis < -0.1 ? -1 : activeSteerAxis > 0.1 ? 1 : 0;
-    // Guarda de segurança: se o HP do Nêmesis zerou por qualquer motivo, neutraliza imediatamente antes de qualquer cooldown ou IA
-    if (
-      !this.nemesis.isNeutralized &&
-      (this.nemesis.phase === 'duel' || this.nemesis.phase === 'exiting') &&
-      (this.nemesis.hp ?? 950) <= 0
-    ) {
-      this.triggerNemesisTakedownKo(this.nemesis.x, this.nemesis.y);
-    }
-
-    // Contagem de rivais ultrapassados OU derrubados (K.O.) na run atual para o gatilho simplificado do Kaito
-    let kaitoRivalsOvertaken = 0;
-    let kaitoRivalsKnockedOut = 0;
-    if (this.theRunState) {
-      for (let ri = 0; ri < this.theRunState.rivals.length; ri++) {
-        const rr = this.theRunState.rivals[ri];
-        const rp = this.rankingRivalPhysics.get(rr.slotIndex);
-        if (rp && rp.rankPosition === rr.rankPosition && (rp.takedownDefeated || rp.isNeutralized)) {
-          kaitoRivalsKnockedOut += 1;
-        } else if (
-          rr.overtaken ||
-          (rp && rp.rankPosition === rr.rankPosition && rp.duelCompleted)
-        ) {
-          kaitoRivalsOvertaken += 1;
-        }
-      }
-      if (this.theRunState.rivalsOvertaken > kaitoRivalsOvertaken + kaitoRivalsKnockedOut) {
-        kaitoRivalsOvertaken = Math.max(0, this.theRunState.rivalsOvertaken - kaitoRivalsKnockedOut);
-      }
-    } else {
-      for (let ti = 0; ti < this.traffic.length; ti++) {
-        const tc = this.traffic[ti];
-        if (!tc.isStreetRacer || tc.kind === 'police') continue;
-        const isKo = Boolean(tc.wrecked && (tc.hp ?? 1) <= 0);
-        const isOvertaken = !tc.wrecked && tc.y > this.player.y + 32 && this.player.speedKmh > tc.speedKmh;
-        if (isKo || isOvertaken) {
-          this.countedBeatenRivalKeys.add(`racer:${tc.id}`);
-        }
-      }
-      if (
-        this.rival &&
-        (this.rival.destroyed ||
-          this.rival.isNeutralized ||
-          this.distanceMeters > this.rival.distanceMeters + 25)
-      ) {
-        this.countedBeatenRivalKeys.add(`boss:${this.rival.stageId}`);
-      }
-      kaitoRivalsOvertaken = this.countedBeatenRivalKeys.size;
-    }
-
-    if (this.nemesisBossHitCooldown > 0) {
-      this.nemesisBossHitCooldown = Math.max(0, this.nemesisBossHitCooldown - dt);
-    }
-
-    const NEMESIS_BOSS_MAX_HP = 950;
-    const NEMESIS_BOSS_HIT_COOLDOWN_SEC = 0.6;
-
-    // Gatilho simplificado do Nêmesis Kaito (sem exigência de HP intacto, sem raspões, velocidade constante ou cones)
-    if (
-      this.settings.mode !== 'time_attack' &&
-      !this.nemesis.isNeutralized &&
-      this.nemesis.phase === 'idle' &&
-      !this.kaitoSpawnedThisRun
-    ) {
-      const stageDistMeters = this.getEffectiveStageDistance();
-      const topSpawnY = Math.min(
-        KAITO_SPAWN_TOP_Y,
-        this.getHorizonTopY() + HORIZON_HEIGHT_PX - 26
-      );
-      const topProg = this.getProgressAtScreenY(topSpawnY, progress, stageDistMeters);
-      const topBounds = getEffectiveRoadBoundsAtWorldY(
-        trackId,
-        this.getWorldYAtScreenY(topSpawnY),
-        topProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      const nemVisBox = this.getNemesisVisualHitbox();
-      const activeRivalsForKaitoSpawn: KaitoSpawnObstacle[] = [];
-      if (this.theRunState) {
-        for (let ri = 0; ri < this.theRunState.rivals.length; ri++) {
-          const rr = this.theRunState.rivals[ri];
-          const rp = this.rankingRivalPhysics.get(rr.slotIndex);
-          if (rp && (rp.isNeutralized || rp.takedownDefeated || rp.duelCompleted)) continue;
-          const ry = this.getRankingRivalScreenY(
-            rp && rp.duelActive ? rp.duelDistanceMeters : rr.distanceMeters
-          );
-          if (ry < topSpawnY - 260 || ry > this.canvasH + 100) continue;
-          const rrBox = this.getRankingRivalVisualHitbox(rr.slotIndex);
-          activeRivalsForKaitoSpawn.push({
-            roadOffsetX: this.getRankingRivalRoadOffset(rr.slotIndex, topBounds.narrowed),
-            y: ry,
-            width: rrBox.w,
-            height: rrBox.h,
-          });
-        }
-      }
-      if (this.rival && !this.rival.isNeutralized && !this.rival.destroyed) {
-        activeRivalsForKaitoSpawn.push({
-          roadOffsetX: this.rival.roadOffsetX,
-          y: this.rival.y,
-          width: this.rival.width || 28,
-          height: this.rival.height || 46,
-        });
-      }
-      const kaitoSpawn = evaluateAndSpawnKaitoNemesis(this.nemesis, {
-        rivalsOvertaken: kaitoRivalsOvertaken,
-        rivalsKnockedOut: kaitoRivalsKnockedOut,
-        distanceMeters: this.distanceMeters,
-        totalStageDistanceMeters: stageDistMeters,
-        stageProgress: progress,
-        kaitoSpawnedThisRun: this.kaitoSpawnedThisRun,
-        roadCenterX: topBounds.center,
-        roadHalfWidth: (topBounds.right - topBounds.left) * 0.5,
-        traffic: this.traffic,
-        activeRivals: activeRivalsForKaitoSpawn,
-        minSafeClearanceY: KAITO_MIN_SPAWN_CLEARANCE_Y,
-        kaitoWidth: nemVisBox.w,
-        kaitoHeight: nemVisBox.h,
-        playerSpeedKmh: this.player.speedKmh,
-        topY: topSpawnY,
-        maxHp: NEMESIS_BOSS_MAX_HP,
-        duelDurationSec: campaignCfg.nemesisDuelSeconds,
-        bossName: stage.boss ? stage.boss.name : 'KAITO',
-      });
-      if (kaitoSpawn.spawned) {
-        this.kaitoSpawnedThisRun = true;
-        this.nemesisTimerCalibrated = false;
-        this.nemesisBossHitCooldown = 0;
-        this.nemesisDuelSpeedKmh = kaitoSpawn.initialSpeedKmh;
-        this.nemesisOrganicAi = createBossOrganicDuelAiState();
-        this.nemesisOrganicAi.committedTargetOff = kaitoSpawn.spawnOffsetX;
-        this.nemesisOrganicAi.sensedPlayerOff = clamp(
-          this.player.x - bounds.center,
-          -((bounds.right - bounds.left) * 0.5 - 14),
-          (bounds.right - bounds.left) * 0.5 - 14
-        );
-        this.nemesisOrganicAi.sensedPlayerY = this.player.y;
-        this.audio.playNemesisHorn();
-        const kaitoDisplayName = this.formatBossShortName(this.nemesis.bossName ?? 'KAITO');
-        this.addFloatingText(
-          CANVAS_W / 2,
-          0,
-          stage.boss ? `CHEFE: ${stage.boss.name}!` : 'NÊMESIS KAITO NA PISTA!',
-          '#facc15'
-        );
-        this.vsBanner = {
-          kind: 'nemesis',
-          headline: 'ALERTA DE NÊMESIS!',
-          opponentName: kaitoDisplayName,
-          title: stage.boss ? 'CHEFE LENDÁRIO INVASOR' : NEMESIS_VISUAL_PROFILE.title,
-          drivingStyle: NEMESIS_VISUAL_PROFILE.drivingStyle,
-          timer: 1.8,
-          maxTimer: 1.8,
-        };
-      }
-    }
-
-    const canStepNemesis =
-      this.settings.mode !== 'time_attack' &&
-      !this.nemesis.isNeutralized &&
-      this.nemesis.phase !== 'idle';
-    if (canStepNemesis) {
-      if (this.nemesis.phase === 'duel' && (this.nemesis.maxHp ?? 0) < NEMESIS_BOSS_MAX_HP) {
-        const oldMax = Math.max(1, this.nemesis.maxHp ?? NEMESIS_MAX_HP);
-        const currentHp = this.nemesis.hp ?? oldMax;
-        const hpRatio = clamp(currentHp / oldMax, 0, 1);
-        this.nemesis.maxHp = NEMESIS_BOSS_MAX_HP;
-        this.nemesis.hp = currentHp <= 0 ? 0 : Math.max(1, Math.round(NEMESIS_BOSS_MAX_HP * hpRatio));
-      }
-      if (
-        (this.nemesis.phase === 'duel' || this.nemesis.phase === 'exiting') &&
-        (this.nemesis.hp ?? NEMESIS_BOSS_MAX_HP) <= 0 &&
-        !this.nemesis.isNeutralized
-      ) {
-        this.triggerNemesisTakedownKo(this.nemesis.x, this.nemesis.y);
-      }
-      if (!this.nemesis.isNeutralized) {
-        const wasNemesisDuel = this.nemesis.phase === 'duel';
-        const preNemHp = this.nemesis.hp ?? NEMESIS_BOSS_MAX_HP;
-        const preNemMaxHp = Math.max(NEMESIS_BOSS_MAX_HP, this.nemesis.maxHp ?? NEMESIS_BOSS_MAX_HP);
-        const prevNemOff = this.nemesis.roadOffsetX;
-        const prevNemY = this.nemesis.y;
-        const preNemTimer = this.nemesis.timer;
-        const nemRes = stepNemesisState(
-          this.nemesis,
-          this.player,
-          steerDir,
-          bounds,
-          this.traffic,
-          this.hazards,
-          dt,
-          this.settings.carId,
-          {
-            duelDurationSec: campaignCfg.nemesisDuelSeconds,
-            strikeDamage: campaignCfg.nemesisStrikeDamage,
-            bonusBoss: stage.boss,
-            hitCooldownSec: NEMESIS_BOSS_HIT_COOLDOWN_SEC,
-            playerHitCooldownSec: COMBAT_HIT_COOLDOWN_SEC,
-            playerMaxHp: this.player.maxHp ?? PLAYER_MAX_HP,
-            carProfile,
-          }
-        );
-
-        // Calibra direção do timer do duelo no primeiro tick pós-spawn para garantir duração completa
-        if (!this.nemesisTimerCalibrated && wasNemesisDuel && this.nemesis.phase === 'duel') {
-          this.nemesisTimerCalibrated = true;
-          if (this.nemesis.timer < preNemTimer) {
-            this.nemesis.timer = Math.max(1, campaignCfg.nemesisDuelSeconds - dt);
-          } else if (this.nemesis.timer > preNemTimer) {
-            this.nemesis.timer = dt;
-          }
-        }
-        if (wasNemesisDuel && prevNemY < 44 && !nemRes.nemesisDefeated && !nemRes.wallSlamImpact) {
-          this.nemesis.vy = 0;
-        }
-
-        // Chefe de verdade: 950 HP + checagem imediata de morte (<= 0) ANTES de aplicar cooldown
-        if (nemRes.enteredTrack) {
-          this.nemesis.maxHp = NEMESIS_BOSS_MAX_HP;
-          this.nemesis.hp = NEMESIS_BOSS_MAX_HP;
-          this.nemesis.isNeutralized = false;
-          this.nemesis.nitroTimer = 0;
-          this.nemesis.nitroCooldown = 2.0;
-          this.nemesis.isUsingNitro = false;
-          this.nemesisBossHitCooldown = 0;
-          this.nemesisDuelSpeedKmh = Math.max(0, this.player.speedKmh);
-        } else if (wasNemesisDuel) {
-          if (preNemHp <= 0) {
-            this.triggerNemesisTakedownKo(
-              nemRes.nemesisCrashX || this.nemesis.x,
-              nemRes.nemesisCrashY || this.nemesis.y,
-              nemRes.takedownCause
-            );
-            nemRes.nemesisDefeated = true;
-          } else {
-            const rawHpDrop = preNemHp - (this.nemesis.hp ?? preNemHp);
-            const hadBossDamageAttempt =
-              rawHpDrop > 0 ||
-              nemRes.hitDamage > 0 ||
-              nemRes.nemesisDefeated ||
-              nemRes.wallSlamImpact ||
-              nemRes.trafficMissileHit;
-            if (hadBossDamageAttempt) {
-              const isEnvSlam = Boolean(nemRes.wallSlamImpact || nemRes.trafficMissileHit);
-              if (this.nemesisBossHitCooldown > 0 && !isEnvSlam) {
-                // Cooldown de 0.6s para evitar dano repetido a cada frame em raspão
-                this.nemesis.hp = preNemHp;
-                this.nemesis.maxHp = preNemMaxHp;
-                if (nemRes.nemesisDefeated) {
-                  this.nemesis.phase = 'duel';
-                }
-                nemRes.hitDamage = 0;
-                nemRes.nemesisDefeated = false;
-                nemRes.wallSlamImpact = false;
-                nemRes.trafficMissileHit = false;
-                nemRes.playerHitSpark = false;
-                nemRes.playerDamage = 0;
-                nemRes.retainedSpeedKmh = null;
-              } else {
-                let appliedDmg: number;
-                if (isEnvSlam) {
-                  const relLatNem = Math.abs(
-                    (this.player.vx ?? 0) + (this.player.steerMomentumVx ?? 0) - (this.nemesis.vx ?? 0)
-                  );
-                  const latPushRatio = clamp(relLatNem / 160, 0, 1);
-                  const highSpeedRatio = clamp((this.player.speedKmh - 150) / 170, 0, 1);
-                  const lateralProportionalDmg = Math.round(
-                    (62 + latPushRatio * 48 + highSpeedRatio * 18) * (this.player.nosActive ? 1.28 : 1.0)
-                  );
-                  const maxSingleHit = nemRes.wallSlamImpact ? 175 : 160;
-                  const minSingleHit = nemRes.wallSlamImpact ? 125 : 115;
-                  const candidateDmg = Math.max(rawHpDrop, nemRes.hitDamage, lateralProportionalDmg + 30);
-                  appliedDmg = clamp(Math.round(candidateDmg), minSingleHit, maxSingleHit);
-                } else {
-                  // Contato direto simétrico: 2% do maxHp + -8% de velocidade por 0.5s
-                  appliedDmg = Math.max(1, Math.round(preNemMaxHp * 0.02));
-                  this.nemesisContactSlowTimer = 0.5;
-                  this.nemesisDuelSpeedKmh = Math.max(60, this.nemesisDuelSpeedKmh * 0.92);
-                }
-                this.nemesis.hp = preNemHp;
-                this.nemesis.maxHp = preNemMaxHp;
-                this.nemesis.bumpFlashTimer = Math.max(this.nemesis.bumpFlashTimer, 0.24);
-                const nemPushDir: -1 | 1 = this.nemesis.x >= this.player.x ? 1 : -1;
-                this.nemesisOrganicAi.counterSteerTimer = 0.42;
-                this.nemesisOrganicAi.counterSteerDir = (-nemPushDir) as -1 | 1;
-                const crashX = nemRes.nemesisCrashX || this.nemesis.x;
-                const crashY = nemRes.nemesisCrashY || this.nemesis.y;
-                const dmgRes = this.applyNemesisHpDamage(appliedDmg, {
-                  cause: nemRes.takedownCause,
-                  crashX,
-                  crashY,
-                });
-                nemRes.hitDamage = dmgRes.applied;
-                this.nemesisBossHitCooldown = NEMESIS_BOSS_HIT_COOLDOWN_SEC;
-                if (dmgRes.koTriggered) {
-                  nemRes.nemesisDefeated = true;
-                  nemRes.nemesisCrashX = crashX;
-                  nemRes.nemesisCrashY = crashY;
-                } else {
-                  nemRes.nemesisDefeated = false;
-                  if (this.nemesis.phase !== 'duel') {
-                    this.nemesis.phase = 'duel';
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        if (nemRes.enteredTrack) {
-          this.nemesisOrganicAi = createBossOrganicDuelAiState();
-          this.nemesisOrganicAi.sensedPlayerOff = clamp(
-            this.player.x - bounds.center,
-            -((bounds.right - bounds.left) * 0.5 - 14),
-            (bounds.right - bounds.left) * 0.5 - 14
-          );
-          this.nemesisOrganicAi.sensedPlayerY = this.player.y;
-        } else if (
-          wasNemesisDuel &&
-          !this.nemesis.isNeutralized &&
-          this.nemesis.phase === 'duel' &&
-          !nemRes.nemesisDefeated &&
-          !nemRes.wallSlamImpact
-        ) {
-          this.stepOrganicNemesisDuelAi(bounds, prevNemOff, prevNemY, dt);
-        }
-
-        // Separação física contínua do Nêmesis Kaito contra tráfego civil e rivais ativos (evita clipping/sobreposição)
-        if (
-          !this.nemesis.isNeutralized &&
-          (this.nemesis.phase === 'duel' || this.nemesis.phase === 'exiting') &&
-          !nemRes.nemesisDefeated
-        ) {
-          const nemSepBox = this.getNemesisVisualHitbox();
-          const nemProgNow = this.getProgressAtScreenY(
-            this.nemesis.y,
-            progress,
-            this.getEffectiveStageDistance()
-          );
-          const nemBoundsNow = getEffectiveRoadBoundsAtWorldY(
-            trackId,
-            this.getWorldYAtScreenY(this.nemesis.y),
-            nemProgNow,
-            this.settings.mirrorMode,
-            this.effectiveSectorLevel
-          );
-          const nemOtherRivals: KaitoSpawnObstacle[] = [];
-          if (this.theRunState) {
-            for (let ri = 0; ri < this.theRunState.rivals.length; ri++) {
-              const rr = this.theRunState.rivals[ri];
-              const rp = this.rankingRivalPhysics.get(rr.slotIndex);
-              if (rp && (rp.isNeutralized || rp.takedownDefeated || rp.duelCompleted)) continue;
-              const ry = this.getRankingRivalScreenY(
-                rp && rp.duelActive ? rp.duelDistanceMeters : rr.distanceMeters
-              );
-              if (Math.abs(ry - this.nemesis.y) > 150) continue;
-              const rrBox = this.getRankingRivalVisualHitbox(rr.slotIndex);
-              nemOtherRivals.push({
-                roadOffsetX: this.getRankingRivalRoadOffset(rr.slotIndex, nemBoundsNow.narrowed),
-                y: ry,
-                width: rrBox.w,
-                height: rrBox.h,
-              });
-            }
-          }
-          const nemSep = resolveNpcCivilianSeparation({
-            roadOffsetX: this.nemesis.roadOffsetX,
-            targetRoadOffsetX: this.nemesisOrganicAi.committedTargetOff,
-            y: this.nemesis.y,
-            width: nemSepBox.w,
-            height: nemSepBox.h,
-            speed: this.nemesisDuelSpeedKmh,
-            lateralVx: this.nemesis.vx ?? 0,
-            roadHalfWidth: (nemBoundsNow.right - nemBoundsNow.left) * 0.5,
-            traffic: this.traffic,
-            dt,
-            otherRivals: nemOtherRivals,
-          });
-          if (nemSep.separated || nemSep.blockedAhead) {
-            this.nemesis.roadOffsetX = nemSep.roadOffsetX;
-            this.nemesis.x = nemBoundsNow.center + nemSep.roadOffsetX;
-            this.nemesis.vx = nemSep.lateralVx;
-            this.nemesisDuelSpeedKmh = nemSep.speed;
-            this.nemesisOrganicAi.committedTargetOff = nemSep.targetRoadOffsetX;
-            this.nemesisOrganicAi.steerVx = nemSep.lateralVx;
-          }
-        }
-        if (nemRes.triggerWarning) {
-          this.audio.playNemesisHorn();
-          this.addFloatingText(
-            CANVAS_W / 2,
-            0,
-            stage.boss ? `CHEFE: ${stage.boss.name}!` : 'NÊMESIS NA PISTA!',
-            '#ffffff'
-          );
-          const nemName = this.formatBossShortName(
-            stage.boss ? stage.boss.name : (RIVAL_BOSSES[this.stageId]?.name ?? 'CAÇADOR')
-          );
-          this.vsBanner = {
-            kind: 'nemesis',
-            headline: 'ALERTA DE NÊMESIS!',
-            opponentName: nemName,
-            title: stage.boss ? 'CHEFE LENDÁRIO INVASOR' : NEMESIS_VISUAL_PROFILE.title,
-            drivingStyle: NEMESIS_VISUAL_PROFILE.drivingStyle,
-            timer: 1.8,
-            maxTimer: 1.8,
-          };
-        }
-        if (nemRes.enteredTrack) {
-          this.addFloatingText(
-            this.nemesis.x,
-            this.player.y - 36,
-            stage.boss ? stage.boss.name : 'NÊMESIS BLINDADO!',
-            '#facc15'
-          );
-        }
-        if (nemRes.startedSideRamTelegraph && !this.nemesis.isNeutralized) {
-          this.audio.playNemesisTelegraphGrowl();
-          this.addFloatingText(this.nemesis.x, this.nemesis.y - 38, 'SIDE-RAM!', '#ef4444');
-        }
-        if (nemRes.launchedSideRam && !this.nemesis.isNeutralized) {
-          this.triggerDirectionalShake(this.player.x - this.nemesis.x, 0, 0.32);
-        }
-        if (nemRes.knockedTraffic) {
-          this.audio.playCarImpact(false);
-        }
-        if (nemRes.retainedSpeedKmh !== null) {
-          this.applyPlayerRacerContactSlow();
-        }
-        if (nemRes.playerRecoilVx !== 0) {
-          this.player.recoilVx = nemRes.playerRecoilVx;
-          this.player.recoilTimer = 0.16;
-        }
-        if (nemRes.trafficMissileHit && !nemRes.nemesisDefeated && !this.nemesis.isNeutralized) {
-          this.score += 450;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.audio.playHeavyImpact(1.1);
-          this.hitstopTimer = HITSTOP_HEAVY_SEC;
-          this.triggerDirectionalShake(this.nemesis.x - this.player.x, -0.5, 0.62);
-          this.spawnFlyingDebris(this.nemesis.x, this.nemesis.y, '#1e293b', 4);
-          this.addFloatingText(this.nemesis.x, this.nemesis.y - 26, `TRAFFIC SLAM! -${nemRes.hitDamage} HP`, '#facc15');
-          const healed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-          if (healed > 0) {
-            this.addFloatingText(
-              this.player.x,
-              this.player.y - 45,
-              `+${campaignCfg.specialHealHp} HP · TRAFFIC SLAM!`,
-              '#00ff88'
-            );
-          }
-        }
-        if (nemRes.wallSlamImpact && !nemRes.nemesisDefeated && !this.nemesis.isNeutralized) {
-          this.score += 650;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.audio.playHeavyImpact(1.25);
-          this.hitstopTimer = HITSTOP_HEAVY_SEC;
-          this.triggerDirectionalShake(this.nemesis.roadOffsetX, 0, 0.72);
-          this.spawnFlyingDebris(this.nemesis.x, this.nemesis.y, '#1e293b', 5);
-          this.addFloatingText(this.nemesis.x, this.nemesis.y - 28, `WALL SLAM! -${nemRes.hitDamage} HP`, '#fb923c');
-          const healed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-          if (healed > 0) {
-            this.addFloatingText(
-              this.player.x,
-              this.player.y - 45,
-              `+${campaignCfg.specialHealHp} HP · WALL SLAM!`,
-              '#00ff88'
-            );
-          }
-        }
-        if (nemRes.playerHitSpark) {
-          markWallScrapeOrCrash(this.drivingFlowState, false);
-          this.audio.playCarImpact(false);
-          this.triggerDirectionalShake(this.player.x - this.nemesis.x, 0, 0.34);
-          triggerHaptic([22, 14, 22]);
-          if (
-            nemRes.hitDamage > 0 &&
-            !nemRes.nemesisDefeated &&
-            !this.nemesis.isNeutralized &&
-            !nemRes.wallSlamImpact &&
-            !nemRes.trafficMissileHit
-          ) {
-            this.addFloatingText(this.nemesis.x, this.nemesis.y - 24, `-${nemRes.hitDamage} HP`, '#facc15');
-          }
-          if (nemRes.playerDamage > 0) {
-            const dealt = this.applyPlayerHpDamage(nemRes.playerDamage, 'combat');
-            if (dealt > 0 && !this.playerDestroyedInDuel) {
-              this.addFloatingText(this.player.x, this.player.y - 45, `-${dealt} HP`, '#f87171');
-            }
-            if (this.playerDestroyedInDuel) return;
-          }
-          const contactEdgeX =
-            Math.abs(this.player.x - this.nemesis.x) > 6
-              ? this.player.x + Math.sign(this.nemesis.x - this.player.x) * (this.getPlayerVisualHitbox().w * 0.5)
-              : (this.player.x + this.nemesis.x) * 0.5;
-          const contactEdgeY = (this.player.y + this.nemesis.y) * 0.5;
-          this.spawnFlyingDebris(contactEdgeX, contactEdgeY, '#18181b', 2);
-          for (let p = 0; p < 12; p++) {
-            const ang = (Math.PI * 2 * p) / 12 + Math.random() * 0.2;
-            const spd = 72 + Math.random() * 68;
-            this.spawnParticle(
-              contactEdgeX,
-              contactEdgeY,
-              Math.cos(ang) * spd,
-              Math.sin(ang) * spd,
-              0.26,
-              p % 3 === 0 ? 3 : 2,
-              p % 2 === 0 ? '#fde047' : '#f97316',
-              'spark'
-            );
-          }
-        }
-        if (this.nemesis.phase === 'duel' && !this.nemesis.isNeutralized) {
-          this.emitHpDegradationParticles(
-            this.nemesis.x,
-            this.nemesis.y,
-            this.nemesis.hp ?? NEMESIS_MAX_HP,
-            this.nemesis.maxHp ?? NEMESIS_MAX_HP
-          );
-
-          // Atrito lateral prolongado com Nêmesis: apenas -10% de velocidade para ambos, zero dano contínuo de HP
-          const nemGrind = stepDoorGrinding({
-            playerX: this.player.x,
-            playerY: this.player.y,
-            targetX: this.nemesis.x,
-            targetY: this.nemesis.y,
-            targetWidth: 22,
-            playerSteerInput: steerDir,
-            targetSteerInput: Math.sign(this.nemesis.vx),
-            dt,
-            carId: this.settings.carId,
-            carProfile,
-          });
-          if (nemGrind.grinding) {
-            this.markPlayerRacerFriction();
-            this.nemesisFrictionActive = true;
-            if (this.doorGrindSparkTimer <= 0) {
-              this.doorGrindSparkTimer = DOOR_GRIND_SPARK_INTERVAL_SEC;
-              for (let s = 0; s < 5; s++) {
-                this.spawnParticle(
-                  nemGrind.sparkX,
-                  nemGrind.sparkY + (Math.random() - 0.5) * 14,
-                  (Math.random() - 0.5) * 90,
-                  45 + Math.random() * 65,
-                  0.2,
-                  2,
-                  s % 2 === 0 ? '#fde047' : '#fb923c',
-                  'spark'
-                );
-              }
-            }
-            if (this.doorGrindAudioTimer <= 0) {
-              this.doorGrindAudioTimer = 0.095;
-              this.audio.playDoorGrind();
-            }
-          }
-        }
-        if (nemRes.nemesisDefeated && !this.nemesis.isNeutralized) {
-          this.triggerNemesisTakedownKo(
-            nemRes.nemesisCrashX || this.nemesis.x,
-            nemRes.nemesisCrashY || this.nemesis.y,
-            nemRes.takedownCause
-          );
-        }
-      }
-    }
-
-    // 8b. Step Rival Boss (Modo Perseguição / Takedown)
-    if (this.settings.mode === 'takedown' && this.rival && !this.rival.isNeutralized && !this.rival.destroyed) {
-      if (this.rival.hp <= 0) {
-        this.triggerRivalBossTakedownKo();
-      } else {
-        const bossVisBox = this.getRivalBossVisualHitbox(this.rival.stageId);
-        this.rival.width = bossVisBox.w;
-        this.rival.height = bossVisBox.h;
-      // Check if player already crossed 100% finish line ahead of Rival on this frame
-      if (this.distanceMeters >= this.getEffectiveStageDistance() && this.distanceMeters >= this.rival.distanceMeters) {
-        this.handleTakedownFinishVictory();
-        return;
-      }
-
-      const prevRivalOffsetX = this.rival.roadOffsetX;
-      const sensedRivalPlayerX = bounds.center + this.rivalOrganicAi.sensedPlayerOff;
-      stepRivalBoss(
-        this.rival,
-        this.distanceMeters,
-        sensedRivalPlayerX,
-        this.player.y,
-        this.player.speedKmh,
-        this.traffic,
-        this.getEffectiveStageDistance(),
-        this.settings.mirrorMode,
-        dt,
-        this.trackDistance,
-        this.player.gear,
-        this.player.nosActive
-      );
-
-      const postRivalProg = clamp(this.rival.distanceMeters / this.getEffectiveStageDistance(), 0, 1);
-      const postRivalWorldY = this.trackDistance + (this.player.y - this.rival.y);
-      const postRivalBounds = getEffectiveRoadBoundsAtWorldY(
-        this.rival.stageId,
-        postRivalWorldY,
-        postRivalProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      this.stepOrganicRivalDuelAi(this.rival, prevRivalOffsetX, postRivalBounds, dt);
-
-      if ((this.rival.spinTimer ?? 0) <= 0) {
-        const rivalSep = resolveNpcCivilianSeparation({
-          roadOffsetX: this.rival.roadOffsetX,
-          targetRoadOffsetX: this.rivalOrganicAi.committedTargetOff,
-          y: this.rival.y,
-          width: this.rival.width || 28,
-          height: this.rival.height || 46,
-          speed: this.rival.speedKmh,
-          lateralVx: this.rival.lateralVx ?? 0,
-          roadHalfWidth: (postRivalBounds.right - postRivalBounds.left) * 0.5,
-          traffic: this.traffic,
-          dt,
-        });
-        if (rivalSep.separated || rivalSep.blockedAhead) {
-          this.rival.roadOffsetX = rivalSep.roadOffsetX;
-          this.rival.x = postRivalBounds.center + rivalSep.roadOffsetX;
-          this.rival.lateralVx = rivalSep.lateralVx;
-          this.rival.speedKmh = rivalSep.speed;
-          this.rivalOrganicAi.committedTargetOff = rivalSep.targetRoadOffsetX;
-          this.rivalOrganicAi.steerVx = rivalSep.lateralVx;
-        }
-      }
-
-      // Progressive visual HP degradation & spin-out dual skid marks on Rival Boss
-      this.emitHpDegradationParticles(this.rival.x, this.rival.y, this.rival.hp, this.rival.maxHp);
-      if ((this.rival.spinTimer ?? 0) > 0 && this.rival.y > -40 && this.rival.y < this.canvasH + 40) {
-        this.emitDualSkidMarks(this.rival.roadOffsetX, this.rival.y, 0.62);
-      }
-
-      // Exhaust flames: glowing RED during 5s Revenge Mode, vivid CYAN during Counter-Nitro
-      const rivalInRevenge = (this.rival.revengeTimer ?? 0) > 0;
-      if ((this.rival.nosActive || rivalInRevenge) && this.rival.y > -40 && this.rival.y < this.canvasH + 40) {
-        for (const offset of [-6, 6]) {
-          if (Math.random() < 0.88) {
-            this.spawnParticle(
-              this.rival.x + offset,
-              this.rival.y + 19,
-              (Math.random() - 0.5) * 18,
-              140 + Math.random() * 80,
-              0.22,
-              3,
-              rivalInRevenge
-                ? Math.random() < 0.65
-                  ? '#ef4444'
-                  : '#fca5a5'
-                : Math.random() < 0.65
-                  ? '#38bdf8'
-                  : '#7dd3fc',
-              rivalInRevenge ? 'flame' : 'nos'
-            );
-          }
-        }
-      }
-
-      // Check Rival vs Finish Line (if player hasn't crossed ahead)
-      if (this.rival.distanceMeters >= this.getEffectiveStageDistance() && this.distanceMeters < this.rival.distanceMeters) {
-        this.finishRivalEscaped();
-        return;
-      }
-
-      // Check Rival vs Environment (self traffic capped <=3 HP/2s vs critical Pinball Combo 25-35 HP)
-      const rivalProg = clamp(this.rival.distanceMeters / this.getEffectiveStageDistance(), 0, 1);
-      const rivalWorldY = this.trackDistance + (this.player.y - this.rival.y);
-      const rivalBounds = getEffectiveRoadBoundsAtWorldY(
-        this.rival.stageId,
-        rivalWorldY,
-        rivalProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      const wasRivalEnraged = (this.rival.revengeTimer ?? 0) > 0.25;
-      const envHit = resolveRivalEnvironmentImpact(
-        this.rival,
-        this.traffic,
-        this.hazards,
-        rivalBounds.center,
-        (rivalBounds.right - rivalBounds.left) / 2,
-        this.settings.carId,
-        {
-          playerNosActive: this.player.nosActive,
-          percentScaling: true,
-          carProfile,
-        }
-      );
-      if (envHit.extraDamage > 0) {
-        const isBigImpact =
-          Boolean(envHit.isCriticalCombo) ||
-          envHit.impactKind === 'guardrail' ||
-          envHit.impactKind === 'cone';
-        if (isBigImpact) {
-          this.rival.hitFlashTimer = Math.max(this.rival.hitFlashTimer, 0.24);
-          const envBounceDir: -1 | 1 = this.rival.x >= envHit.impactX ? 1 : -1;
-          this.rivalOrganicAi.counterSteerTimer = 0.42;
-          this.rivalOrganicAi.counterSteerDir = (-envBounceDir) as -1 | 1;
-          this.score += envHit.isCriticalCombo ? 500 : 350;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.audio.playHeavyImpact(envHit.isCriticalCombo ? 1.15 : 0.95);
-          this.audio.playSpark();
-          if (envHit.isCriticalCombo || envHit.impactKind === 'guardrail') {
-            this.hitstopTimer = HITSTOP_HEAVY_SEC;
-          }
-          this.triggerDirectionalShake(
-            this.rival.x - envHit.impactX,
-            this.rival.y - envHit.impactY,
-            envHit.isCriticalCombo ? 0.78 : 0.58
-          );
-          this.spawnFlyingDebris(
-            envHit.impactX,
-            envHit.impactY,
-            '#ef4444',
-            envHit.isCriticalCombo ? 4 : 3
-          );
-          const label =
-            envHit.impactKind === 'guardrail'
-              ? `WALL SLAM! -${envHit.extraDamage} HP`
-              : envHit.impactKind === 'truck' || envHit.impactKind === 'traffic'
-                ? `TRAFFIC SLAM! -${envHit.extraDamage} HP`
-                : `IMPACTO! -${envHit.extraDamage} HP`;
-          this.addFloatingText(
-            envHit.impactX,
-            envHit.impactY - 22,
-            label,
-            envHit.isCriticalCombo ? '#facc15' : '#fb923c'
-          );
-          if (
-            envHit.impactKind === 'guardrail' ||
-            (envHit.isCriticalCombo &&
-              (envHit.impactKind === 'truck' || envHit.impactKind === 'traffic'))
-          ) {
-            this.pendingStatsTakedowns += 1;
-            const healed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-            if (healed > 0) {
-              const healTag =
-                envHit.impactKind === 'guardrail' ? 'WALL SLAM!' : 'TRAFFIC SLAM!';
-              this.addFloatingText(
-                this.player.x,
-                this.player.y - 45,
-                `+${campaignCfg.specialHealHp} HP · ${healTag}`,
-                '#00ff88'
-              );
-            }
-          }
-          if (!wasRivalEnraged && (this.rival.revengeTimer ?? 0) > 0 && this.rival.hp > 0) {
-            this.addFloatingText(this.rival.x, this.rival.y - 42, 'RIVAL FURIOSO!', '#ef4444');
-          }
-          const sparkCount = envHit.isCriticalCombo ? 16 : 10;
-          for (let p = 0; p < sparkCount; p++) {
-            const ang = (Math.PI * 2 * p) / sparkCount;
-            this.spawnParticle(
-              envHit.impactX,
-              envHit.impactY,
-              Math.cos(ang) * (65 + Math.random() * 75),
-              Math.sin(ang) * (65 + Math.random() * 75),
-              0.32,
-              envHit.isCriticalCombo && p % 3 === 0 ? 3 : 2,
-              p % 2 === 0 ? '#fde047' : '#fb923c',
-              'spark'
-            );
-          }
-        } else {
-          // Rival's own minor <=3 HP traffic collision: visual sparks + subtle bump, no fake combo text
-          this.audio.playCarImpact(false);
-          for (let p = 0; p < 5; p++) {
-            const ang = Math.random() * Math.PI * 2;
-            this.spawnParticle(
-              envHit.impactX,
-              envHit.impactY,
-              Math.cos(ang) * (40 + Math.random() * 45),
-              Math.sin(ang) * (40 + Math.random() * 45),
-              0.22,
-              2,
-              p % 2 === 0 ? '#fde047' : '#f59e0b',
-              'spark'
-            );
-          }
-        }
-      } else if (envHit.lateralSpark) {
-        for (let p = 0; p < 4; p++) {
-          const ang = Math.random() * Math.PI * 2;
-          this.spawnParticle(
-            envHit.impactX,
-            envHit.impactY,
-            Math.cos(ang) * (40 + Math.random() * 45),
-            Math.sin(ang) * (40 + Math.random() * 45),
-            0.2,
-            2,
-            p % 2 === 0 ? '#fde047' : '#f59e0b',
-            'spark'
-          );
-        }
-      }
-
-      if (this.rival.hp <= 0 && !this.rival.isNeutralized) {
-        this.triggerRivalBossTakedownKo();
-      }
-
-      // Symmetric Player vs Rival Boss contact: 0.6s cooldown, both lose 8% speed for 0.5s & 2% of own maxHp
-      if (!this.rival.isNeutralized && !this.rival.destroyed) {
-      const rivalHit = resolveRivalCollision(
-        this.player,
-        this.rival,
-        this.settings.carId,
-        this.player.maxHp ?? PLAYER_MAX_HP,
-        carProfile
-      );
-      if (rivalHit.outcome !== 'none') {
-        markWallScrapeOrCrash(this.drivingFlowState, false);
-        this.applyRivalBossHpDamage(rivalHit.damage);
-        this.rival.hitFlashTimer = 0.24;
-        this.rival.hitCooldown = 0.6;
-        this.rival.lateralVx = rivalHit.rivalLateralVx;
-        const rMaxHalf = (rivalBounds.right - rivalBounds.left) * 0.5 - this.rival.width * 0.5 - 2;
-        this.rival.roadOffsetX = clamp(
-          this.rival.roadOffsetX + rivalHit.rivalPushX,
-          -rMaxHalf,
-          rMaxHalf
-        );
-        this.rival.x = rivalBounds.center + this.rival.roadOffsetX;
-        this.rival.shoveCooldown = 0.6;
-        this.rival.playerInterventionTimer = 1.0;
-        this.rival.doorBangLungeTimer = 0;
-
-        const rivPushDir: -1 | 1 = (rivalHit.rivalPushX !== 0
-          ? rivalHit.rivalPushX >= 0
-            ? 1
-            : -1
-          : this.rival.x >= this.player.x
-            ? 1
-            : -1) as -1 | 1;
-        this.rivalOrganicAi.counterSteerTimer = 0.42;
-        this.rivalOrganicAi.counterSteerDir = (-rivPushDir) as -1 | 1;
-
-        this.audio.playCarImpact(false);
-        this.triggerDirectionalShake(this.rival.x - this.player.x, 0, 0.34);
-        triggerHaptic([22, 14, 22]);
-
-        const contactX =
-          Math.abs(this.player.x - this.rival.x) > 6
-            ? this.player.x + Math.sign(this.rival.x - this.player.x) * (this.getPlayerVisualHitbox().w * 0.5)
-            : (this.player.x + this.rival.x) * 0.5;
-        const contactY = (this.player.y + this.rival.y) * 0.5;
-        this.spawnFlyingDebris(contactX, contactY, '#ef4444', 2);
-        for (let p = 0; p < 12; p++) {
-          const ang = (Math.PI * 2 * p) / 12 + Math.random() * 0.2;
-          const spd = 68 + Math.random() * 68;
-          this.spawnParticle(
-            contactX,
-            contactY,
-            Math.cos(ang) * spd,
-            Math.sin(ang) * spd,
-            0.26,
-            p % 3 === 0 ? 3 : 2,
-            p % 2 === 0 ? '#fde047' : '#fb923c',
-            'spark'
-          );
-        }
-
-        if (rivalHit.damage > 0 && !this.rival.isNeutralized) {
-          this.addFloatingText(this.rival.x, this.rival.y - 24, `-${rivalHit.damage} HP`, '#fbbf24');
-        }
-
-        if (rivalHit.playerDamage > 0) {
-          const dealt = this.applyPlayerHpDamage(rivalHit.playerDamage, 'combat');
-          if (dealt > 0 && !this.playerDestroyedInDuel) {
-            this.addFloatingText(this.player.x, this.player.y - 45, `-${dealt} HP`, '#f87171');
-          }
-          if (this.playerDestroyedInDuel) {
-            return;
-          }
-        }
-
-        if (rivalHit.playerRecoilVx !== 0) {
-          this.player.recoilVx = rivalHit.playerRecoilVx;
-          this.player.recoilTimer = 0.16;
-        }
-
-        this.applyPlayerRacerContactSlow();
-        this.rival.speedKmh = Math.max(60, this.rival.speedKmh * 0.92);
-        this.rivalBossContactSlowTimer = 0.5;
-      }
-      }
-
-      // Atrito lateral prolongado com Rival Boss: apenas -10% de velocidade para ambos, zero dano contínuo de HP
-      if (!this.rival.isNeutralized && !this.rival.destroyed) {
-        const rivalGrind = stepDoorGrinding({
-          playerX: this.player.x,
-          playerY: this.player.y,
-          targetX: this.rival.x,
-          targetY: this.rival.y,
-          targetWidth: this.rival.width,
-          playerSteerInput: steerDir,
-          targetSteerInput: Math.sign(this.rival.lateralVx ?? 0),
-          dt,
-          carId: this.settings.carId,
-          carProfile,
-        });
-        if (rivalGrind.grinding && !this.rival.isNeutralized && this.rival.hp > 0) {
-          this.markPlayerRacerFriction();
-          this.rivalBossFrictionActive = true;
-          if (this.doorGrindSparkTimer <= 0) {
-            this.doorGrindSparkTimer = DOOR_GRIND_SPARK_INTERVAL_SEC;
-            for (let s = 0; s < 5; s++) {
-              this.spawnParticle(
-                rivalGrind.sparkX,
-                rivalGrind.sparkY + (Math.random() - 0.5) * 14,
-                (Math.random() - 0.5) * 90,
-                45 + Math.random() * 65,
-                0.2,
-                2,
-                s % 2 === 0 ? '#fde047' : '#fb923c',
-                'spark'
-              );
-            }
-          }
-          if (this.doorGrindAudioTimer <= 0) {
-            this.doorGrindAudioTimer = 0.095;
-            this.audio.playDoorGrind();
-          }
-        }
-      }
-
-      if (this.rival.hp <= 0 && !this.rival.isNeutralized) {
-        this.triggerRivalBossTakedownKo();
-      }
-      }
-    }
-
-    // 8c. Colisão física, desvio de tráfego civil, defesa de posição e disputa roda a roda com Rivais do Ranking
-    if (this.theRunState && this.phase === 'playing') {
-      this.stepRankingRivalsPhysics(dt, trackId, progress, leftEdge, rightEdge, steerDir);
-      if (this.playerDestroyedInDuel) return;
-    }
-
-    // 9. Step Traffic, Organic Police Team Pursuit, NPC Collisions, Near-Miss ("Fina") & Player Collisions
-    const activePoliceUnits: TrafficCar[] = [];
-    for (let i = 0; i < this.traffic.length; i++) {
-      const c = this.traffic[i];
-      if (c.kind === 'police' && !c.wrecked && !c.isRoadblockCruiser) {
-        activePoliceUnits.push(c);
-      }
-    }
-    activePoliceUnits.sort((a, b) => a.id - b.id);
-    const policeRoleById = new Map<
-      number,
-      'flank_squeeze' | 'rear_pit' | 'heavy_ram' | 'front_intercept'
-    >();
-    if (activePoliceUnits.length === 1) {
-      const solo = activePoliceUnits[0];
-      const isFrontCut =
-        effectiveStarLevel >= 2 && solo.y < this.player.y - 26;
-      policeRoleById.set(
-        solo.id,
-        isFrontCut
-          ? 'front_intercept'
-          : solo.policeTier === 4 && effectiveStarLevel >= 3
-            ? 'heavy_ram'
-            : 'flank_squeeze'
-      );
-    } else if (activePoliceUnits.length >= 2) {
-      let flankAssigned = false;
-      let pitAssigned = false;
-      for (let idx = 0; idx < activePoliceUnits.length; idx++) {
-        const unit = activePoliceUnits[idx];
-        const aheadInterceptor =
-          effectiveStarLevel >= 2 &&
-          unit.y < this.player.y - 26 &&
-          (unit.policeTier === 2 || idx >= 2);
-        if (aheadInterceptor) {
-          policeRoleById.set(unit.id, 'front_intercept');
-        } else if (!flankAssigned) {
-          policeRoleById.set(unit.id, 'flank_squeeze');
-          flankAssigned = true;
-        } else if (!pitAssigned) {
-          policeRoleById.set(unit.id, 'rear_pit');
-          pitAssigned = true;
-        } else if (unit.policeTier === 4 || effectiveStarLevel >= 3) {
-          policeRoleById.set(unit.id, 'heavy_ram');
-        } else {
-          policeRoleById.set(unit.id, idx % 2 === 0 ? 'flank_squeeze' : 'rear_pit');
-        }
-      }
-    }
-
-    for (let i = this.traffic.length - 1; i >= 0; i--) {
-      const car = this.traffic[i];
-      const visBox = this.getTrafficVisualHitbox(car);
-      car.width = visBox.w;
-      car.height = visBox.h;
-      const wasPursuing = car.pursuitActive;
-      const carProg = this.getProgressAtScreenY(car.y, progress, this.getEffectiveStageDistance());
-      const carBounds = getEffectiveRoadBoundsAtWorldY(
-        trackId,
-        this.getWorldYAtScreenY(car.y),
-        carProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-
-      const activeRegion = resolveRegionForTrack(trackId, this.activeTrackProfile.id);
-      const isHeavyCivil = Boolean(car.kind === 'truck' || car.isArticulatedBus || car.isTanker);
-      const isCalmCivil = (car.kind === 'yellow' || car.kind === 'blue') && !car.isMotorcycle && !isHeavyCivil;
-      if (isHeavyCivil) {
-        car.heavyOvertakeEligible = false;
-      } else if (isCalmCivil) {
-        if (car.laneChangeCooldown === undefined) {
-          car.laneChangeCooldown = 3.5 + Math.random() * 5;
-        }
-        if (!car.changingLane && car.signalDir === 0) {
-          car.laneChangeCooldown = Math.max(0, car.laneChangeCooldown - dt);
-        }
-      }
-      const wasChangingBeforeStep = car.changingLane;
-
-      const isFreePolice =
-        car.kind === 'police' &&
-        !car.wrecked &&
-        !car.isRoadblockCruiser &&
-        !car.pinballLaunched &&
-        !isPoliceStunnedByJammer(this.jammerState, car.id) &&
-        (car.spinTimer ?? 0) <= 0 &&
-        (car.shovedByPlayerTimer ?? 0) <= 0 &&
-        Math.abs(car.lateralVx ?? 0) <= 10;
-      const prevPoliceOffsetX = car.roadOffsetX;
-
-      const activeWantedMods =
-        this.chaosHeatState.pursuitCalledOff || car.retreating || this.evadeState.phase === 'respite'
-          ? { policePursuitThresholdKmh: 9999, policeMaxSpeedKmh: 160 }
-          : wantedMods;
-
-      const streetRacerSpeedMult =
-        car.isStreetRacer && car.kind !== 'police'
-          ? Math.min(
-              this.getStreetRacerContactSlow(car.id) > 0 ? 0.92 : 1,
-              this.isStreetRacerFrictionActive(car.id) ? 0.9 : 1
-            )
-          : 1;
-
-      stepTrafficCar(
-        car,
-        this.player.x,
-        this.player.y,
-        this.player.speedKmh,
-        dt,
-        carBounds.center,
-        mods,
-        activeWantedMods,
-        this.traffic,
-        this.hazards,
-        (carBounds.right - carBounds.left) * 0.5,
-        this.effectiveSectorLevel,
-        streetRacerSpeedMult
-      );
-
-      // Comportamento de Tráfego Orgânico Regional:
-      // - Micro-oscilação humana na faixa (fim das filas robóticas)
-      // - Motos (CG/XRE) no Brasil trafegando próximas à linha divisória (corredor) com hitbox estreita
-      // - Ônibus no Brasil com aceleração lenta e disciplina na direita
-      // - Seta âmbar real piscando por ~0.7s ANTES de iniciar a mudança suave de faixa (táxis mudam com mais frequência)
-      if (car.kind !== 'police' && car.kind !== 'fuel_car' && !car.wrecked) {
-        stepRegionalTrafficCultureBehavior({
-          car,
-          region: activeRegion,
-          traffic: this.traffic,
-          playerRoadOffsetX: this.player.x - carBounds.center,
-          playerY: this.player.y,
-          roadHalfWidth: (carBounds.right - carBounds.left) * 0.5,
-          narrowed: carBounds.narrowed,
-          mirrorMode: this.settings.mirrorMode,
-          animTime: this.animTime,
-          dt,
-        });
-      }
-
-      if (isCalmCivil) {
-        if (wasChangingBeforeStep && !car.changingLane) {
-          car.laneChangeCooldown = 6 + Math.random() * 5;
-          car.hasChangedLane = true;
-        }
-        // Keep sporadic lane changes safe right before starting the slide after the 0.7s turn signal
-        if (car.signalDir !== 0 && !car.changingLane && car.signalTimer <= 0.06) {
-          const targetOff = laneToRoadOffset(car.targetLane);
-          const carAllowedLanes = carBounds.narrowed ? [1, 2] : [0, 1, 2, 3];
-          const adjBlocked = this.traffic.some(
-            (other) =>
-              other.id !== car.id &&
-              !other.wrecked &&
-              other.y - car.y >= -130 &&
-              other.y - car.y <= 120 &&
-              (other.lane === car.targetLane ||
-                other.targetLane === car.targetLane ||
-                Math.abs(other.roadOffsetX - targetOff) < (car.width + other.width) * 0.5 + 10)
-          );
-          if (
-            adjBlocked ||
-            carBounds.narrowed ||
-            this.wouldCivilianSpawnCreateWall(
-              car.y,
-              [car.targetLane],
-              carAllowedLanes,
-              false,
-              car.id
-            )
-          ) {
-            car.targetLane = car.lane;
-            car.signalDir = 0;
-            car.signalTimer = 0;
-            car.hasChangedLane = true;
-            car.laneChangeCooldown = 6 + Math.random() * 5;
-          }
-        }
-      }
-
-      // Keep organic civilian/motorcycle AI from ecosystem.ts; Police uses engine-native Organic Team AI below
-      if (car.kind !== 'police') {
-        stepOrganicTrafficAndPoliceAI(
-          car,
-          this.traffic,
-          this.player,
-          carBounds.center,
-          (carBounds.right - carBounds.left) * 0.5,
-          dt
-        );
-        // Regra Anti-Parede dinâmica: impede que civis mudem de faixa fechando a última faixa livre na mesma altura
-        if ((car.changingLane || car.signalDir !== 0) && car.targetLane !== car.lane && !car.wrecked) {
-          const carAllowedLanes = carBounds.narrowed ? [1, 2] : [0, 1, 2, 3];
-          if (
-            carBounds.narrowed ||
-            this.wouldCivilianSpawnCreateWall(
-              car.y,
-              [car.targetLane],
-              carAllowedLanes,
-              car.kind === 'truck',
-              car.id
-            )
-          ) {
-            car.targetLane = car.lane;
-            car.changingLane = false;
-            car.signalDir = 0;
-            car.signalTimer = 0;
-            car.hasChangedLane = true;
-          }
-        }
-      }
-
-      // Organic Non-Mirroring Police Team Pursuit + <50% HP dark smoke
-      if (car.kind === 'police' && !car.wrecked && !car.isRoadblockCruiser) {
-        if (car.retreating || this.chaosHeatState.pursuitCalledOff || this.evadeState.phase === 'respite') {
-          car.pursuitActive = false;
-          car.speedKmh = Math.min(car.speedKmh, Math.max(55, this.player.speedKmh * 0.52));
-        } else {
-          if (!car.pursuitActive && this.player.speedKmh > 75 && car.y > -52 && car.y < this.canvasH + 76) {
-            car.pursuitActive = true;
-          }
-          if (car.pursuitActive && isFreePolice) {
-            // Restore pre-stepTrafficCar lateral offset so Organic Team AI is sole steering authority (zero mirroring)
-            car.roadOffsetX = prevPoliceOffsetX;
-            car.x = carBounds.center + prevPoliceOffsetX;
-            const assignedRole = policeRoleById.get(car.id) ?? 'flank_squeeze';
-            this.stepOrganicPoliceUnit(car, assignedRole, carBounds, effectiveStarLevel, dt);
-          } else if (
-            car.pursuitActive &&
-            ((car.shovedByPlayerTimer ?? 0) > 0 || isPoliceStunnedByJammer(this.jammerState, car.id))
-          ) {
-            // Viatura cede espaço e reduz o ritmo momentaneamente após impacto forte ou Pulso Jammer
-            const yieldCap = Math.max(85, this.player.speedKmh * 0.88);
-            if (car.speedKmh > yieldCap) {
-              car.speedKmh = Math.max(yieldCap, car.speedKmh - 260 * dt);
-            }
-          }
-        }
-      }
-
-      // Breaching past a Police Roadblock at speed without stopping triggers +18 Heat once per roadblock group
-      if (
-        car.kind === 'police' &&
-        car.isRoadblockCruiser &&
-        !car.wrecked &&
-        !car.retreating &&
-        car.y > this.player.y + 24 &&
-        this.player.speedKmh >= 65 &&
-        car.roadblockGroupId &&
-        !this.breachedRoadblockIds.has(car.roadblockGroupId)
-      ) {
-        this.breachedRoadblockIds.add(car.roadblockGroupId);
-        this.registerChaosEvent('roadblock_smash');
-      }
-
-      // Unified 4-Stage progressive smoke/spark/fire trail for any damaged opponent or struck civilian
-      if (!car.wrecked && car.hp !== undefined && car.maxHp && car.hp > 0 && car.hp < car.maxHp) {
-        this.emitHpDegradationParticles(car.x, car.y, car.hp, car.maxHp);
-      }
-
-      if (
-        !wasPursuing &&
-        car.pursuitActive &&
-        !car.retreating &&
-        !this.chaosHeatState.pursuitCalledOff &&
-        this.evadeState.phase !== 'respite' &&
-        this.settings.mode !== 'takedown'
-      ) {
-        this.triggerPolicePursuitAlert();
-      }
-
-      if (car.wrecked && (car.crashTimer ?? 0) <= 0) {
-        this.policeAiMap.delete(car.id);
-        this.traffic.splice(i, 1);
-        continue;
-      }
-    }
-
-    // Prune stale AI entries for despawned police units
-    if (this.policeAiMap.size > 0) {
-      const liveIds = new Set(activePoliceUnits.map((u) => u.id));
-      for (const id of this.policeAiMap.keys()) {
-        if (!liveIds.has(id)) {
-          this.policeAiMap.delete(id);
-        }
-      }
-    }
-
-    // 9a. Real Traffic-vs-Traffic, Guardrail Wreck & Cone-Toss Physics
-    // Snapshot das viaturas ativas antes das interações para impedir "Wall Takedown" instantâneo por raspão leve ou durante hitCooldown
-    const preInteractionPolice = new Map<
-      number,
-      {
-        car: TrafficCar;
-        hp: number;
-        maxHp: number;
-        hitCooldown: number;
-        lateralVx: number;
-        roadOffsetX: number;
-        y: number;
-        stunnedByJammer: boolean;
-      }
-    >();
-    for (let i = 0; i < this.traffic.length; i++) {
-      const c = this.traffic[i];
-      if (c.kind === 'police' && !c.wrecked && !c.isRoadblockCruiser) {
-        const maxHp = c.maxHp ?? getPoliceMaxHp(c.policeTier);
-        preInteractionPolice.set(c.id, {
-          car: c,
-          hp: c.hp ?? maxHp,
-          maxHp,
-          hitCooldown: c.hitCooldown ?? 0,
-          lateralVx: c.lateralVx ?? 0,
-          roadOffsetX: c.roadOffsetX,
-          y: c.y,
-          stunnedByJammer: isPoliceStunnedByJammer(this.jammerState, c.id),
-        });
-      }
-    }
-
-    const trafficEvents = resolveTrafficInteractions(
-      this.traffic,
-      this.hazards,
-      bounds.center,
-      (bounds.right - bounds.left) / 2,
-      dt,
-      { playerNosActive: this.player.nosActive }
-    );
-
-    // Peso real nas viaturas: hitCooldown de 0.6s e HP explícito (3–4 impactos fortes) impedem Wall Takedown instantâneo
-    const rescuedPoliceCoords: Array<{ x: number; y: number }> = [];
-    for (const [, pre] of preInteractionPolice) {
-      const cop = pre.car;
-      if (!cop.wrecked) continue;
-      const inHitCooldown = pre.hitCooldown > 0;
-      const hadLethalWallSlam =
-        !inHitCooldown &&
-        pre.hp <= pre.maxHp * 0.32 &&
-        (Math.abs(pre.lateralVx) >= 180 || this.player.nosActive || pre.stunnedByJammer);
-      if (!hadLethalWallSlam) {
-        const wallScrapeDmg = inHitCooldown ? 0 : Math.max(28, Math.round(pre.maxHp * 0.26));
-        const survivingHp = inHitCooldown ? pre.hp : Math.max(1, pre.hp - wallScrapeDmg);
-        cop.wrecked = false;
-        cop.crashTimer = 0;
-        cop.pinballLaunched = false;
-        cop.hp = survivingHp;
-        cop.hitFlashTimer = 0.26;
-        cop.hitCooldown = Math.max(pre.hitCooldown, 0.6);
-        cop.shovedByPlayerTimer = 0.24;
-        cop.spinTimer = 0.22;
-        const inwardDir: -1 | 1 = pre.roadOffsetX >= 0 ? -1 : 1;
-        cop.roadOffsetX = pre.roadOffsetX + inwardDir * 11;
-        cop.lateralVx = inwardDir * 74;
-        rescuedPoliceCoords.push({ x: cop.x, y: cop.y });
-        this.audio.playDoorGrind();
-        this.audio.playSpark();
-        this.shakeTrauma = Math.max(this.shakeTrauma, 0.24);
-        if (wallScrapeDmg > 0) {
-          this.addFloatingText(cop.x, cop.y - 20, `MURETA! -${wallScrapeDmg} HP`, '#60a5fa');
-        }
-        for (let p = 0; p < 8; p++) {
-          const ang = (Math.PI * 2 * p) / 8;
-          this.spawnParticle(
-            cop.x,
-            cop.y,
-            Math.cos(ang) * 60 + inwardDir * 30,
-            Math.sin(ang) * 55,
-            0.24,
-            2,
-            p % 2 === 0 ? '#fde047' : '#38bdf8',
-            'spark'
-          );
-        }
-      }
-    }
-    if (rescuedPoliceCoords.length > 0) {
-      const isRescuedCoord = (x: number, y: number): boolean =>
-        rescuedPoliceCoords.some((rc) => Math.hypot(rc.x - x, rc.y - y) < 42);
-      trafficEvents.guardrailWrecks = trafficEvents.guardrailWrecks.filter(
-        (w) => !isRescuedCoord(w.x, w.y)
-      );
-      trafficEvents.neutralizedPolice = trafficEvents.neutralizedPolice.filter(
-        (w) => !isRescuedCoord(w.x, w.y)
-      );
-    }
-
-    // Keep every car strictly aligned to the curved road center & inner curb edges at its own screen Y
-    for (let i = 0; i < this.traffic.length; i++) {
-      const c = this.traffic[i];
-      const cProg = this.getProgressAtScreenY(c.y, progress, this.getEffectiveStageDistance());
-      const cBounds = getEffectiveRoadBoundsAtWorldY(
-        trackId,
-        this.getWorldYAtScreenY(c.y),
-        cProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      const cMinX = getRoadLeftEdge(cBounds, c.width);
-      const cMaxX = getRoadRightEdge(cBounds, c.width);
-      c.x = clamp(cBounds.center + c.roadOffsetX, cMinX, cMaxX);
-      c.roadOffsetX = c.x - cBounds.center;
-    }
-
-    if (trafficEvents.impacts.length > 0) {
-      let playedHeavy = false;
-      let playedLight = false;
-      for (const imp of trafficEvents.impacts) {
-        if (imp.heavy && !playedHeavy) {
-          this.audio.playHeavyImpact(0.9);
-          this.shakeTrauma = Math.max(this.shakeTrauma, 0.32);
-          this.spawnFlyingDebris(imp.x, imp.y, '#94a3b8', 2);
-          playedHeavy = true;
-        } else if (!imp.heavy && !playedLight) {
-          this.audio.playCarImpact(false);
-          playedLight = true;
-        }
-        for (let p = 0; p < (imp.heavy ? 9 : 5); p++) {
-          const ang = (Math.PI * 2 * p) / (imp.heavy ? 9 : 5);
-          this.spawnParticle(
-            imp.x,
-            imp.y,
-            Math.cos(ang) * (45 + Math.random() * 55),
-            Math.sin(ang) * (45 + Math.random() * 55),
-            0.24,
-            2,
-            p % 2 === 0 ? '#fde047' : '#fb923c',
-            'spark'
-          );
-        }
-        // Pinball chain-reaction: heavy traffic-vs-traffic smash near a Fuel Tanker detonates it!
-        if (imp.heavy) {
-          for (let tIdx = 0; tIdx < this.traffic.length; tIdx++) {
-            const cand = this.traffic[tIdx];
-            if (
-              cand.isTanker &&
-              !cand.wrecked &&
-              Math.hypot(cand.x - imp.x, cand.y - imp.y) < 58
-            ) {
-              this.detonateExplosiveTanker(cand, false);
-              break;
-            }
-          }
-        }
-      }
-      if (trafficEvents.detonatedTankerIds && trafficEvents.detonatedTankerIds.length > 0) {
-        for (const tankerId of trafficEvents.detonatedTankerIds) {
-          const cand = this.traffic.find((t) => t.id === tankerId);
-          if (cand && cand.isTanker && !cand.wrecked) {
-            this.detonateExplosiveTanker(cand, false);
-          }
-        }
-      }
-    }
-
-    for (const wreck of trafficEvents.guardrailWrecks) {
-      this.audio.playHeavyImpact(1.1);
-      this.audio.playExplosion();
-      this.triggerArcadeVehicleExplosion(wreck.x, wreck.y, 1.0);
-      if (wreck.byPlayer) {
-        this.registerChaosEvent('traffic_crash');
-        this.pendingStatsTakedowns += 1;
-        this.score += 500;
-        this.highScore = Math.max(this.highScore, Math.floor(this.score));
-        const healed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-        this.addFloatingText(
-          wreck.x,
-          wreck.y - 22,
-          healed > 0 ? `WALL TAKEDOWN! +${campaignCfg.specialHealHp} HP` : 'WALL TAKEDOWN! +500',
-          healed > 0 ? '#00ff88' : '#facc15'
-        );
-      }
-    }
-
-    for (const copWreck of trafficEvents.neutralizedPolice) {
-      this.registerChaosEvent('police_takedown');
-      this.policeNeutralizedCount += 1;
-      this.pendingStatsTakedowns += 1;
-      this.score += 1000;
-      this.highScore = Math.max(this.highScore, Math.floor(this.score));
-      this.audio.playHeavyImpact(1.25);
-      this.audio.playExplosion();
-      this.triggerArcadeVehicleExplosion(copWreck.x, copWreck.y, 1.05);
-      triggerHaptic([60, 30, 80]);
-      this.addFloatingText(copWreck.x, copWreck.y - 24, 'VIATURA NEUTRALIZADA! +1000', '#38bdf8');
-    }
-
-    if (trafficEvents.tossedCones.length > 0) {
-      this.audio.playConeToss();
-    }
-
-    if (trafficEvents.oilSkids.length > 0) {
-      for (const skid of trafficEvents.oilSkids) {
-        for (let p = 0; p < 5; p++) {
-          this.spawnParticle(
-            skid.x + (Math.random() - 0.5) * 14,
-            skid.y + 12,
-            (Math.random() - 0.5) * 35,
-            80 + Math.random() * 45,
-            0.32,
-            3,
-            '#cbd5e1',
-            'smoke'
-          );
-        }
-      }
-      if (this.npcSkidAudioCooldown <= 0) {
-        this.audio.playSkid();
-        this.npcSkidAudioCooldown = 0.45;
-      }
-    }
-
-    if (trafficEvents.playerPileupCount > 0) {
-      this.registerChaosEvent('traffic_crash');
-      const pileupBonus = 500 * trafficEvents.playerPileupCount;
-      this.pendingStatsTakedowns += trafficEvents.playerPileupCount;
-      this.score += pileupBonus;
-      this.highScore = Math.max(this.highScore, Math.floor(this.score));
-      this.hitstopTimer = HITSTOP_HEAVY_SEC;
-      this.audio.playHeavyImpact(1.2);
-      const healed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-      this.addFloatingText(
-        this.player.x,
-        this.player.y - 45,
-        healed > 0
-          ? `ENGAVETAMENTO! +${pileupBonus} · +${campaignCfg.specialHealHp} HP`
-          : `ENGAVETAMENTO! +${pileupBonus}`,
-        healed > 0 ? '#00ff88' : '#facc15'
-      );
-    }
-
-    // 9b. Player vs Police (Fair Combat), Motorcycles, Explosive Tankers, Traffic & Near-Miss ("Fina")
-    // MANDATORY RULE: While airborne (z > 0), player has total aerial invulnerability over civil cars & police!
-    const playerAirborne = isPlayerAirborne(this.player);
-    for (let i = this.traffic.length - 1; i >= 0; i--) {
-      const car = this.traffic[i];
-      if (car.wrecked && (car.crashTimer ?? 0) <= 0.1) {
-        this.traffic.splice(i, 1);
-        continue;
-      }
-
-      if (playerAirborne) {
-        // Award clean overfly bonus once per jump when soaring directly above traffic/police
-        if (
-          !car.wrecked &&
-          !this.player.airborneOverflyAwarded &&
-          Math.abs(this.player.x - car.x) < (PLAYER_WIDTH + car.width) * 0.5 &&
-          Math.abs(this.player.y - car.y) < (PLAYER_HEIGHT + car.height) * 0.5
-        ) {
-          this.player.airborneOverflyAwarded = true;
-          this.score += JUMP_RAMP_OVERFLY_POINTS;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.addFloatingText(this.player.x, this.player.y - 52, `SOBREVOO! +${JUMP_RAMP_OVERFLY_POINTS}`, '#38bdf8');
-        }
-        if (car.y > this.canvasH + 90 || car.y < -260) {
-          this.traffic.splice(i, 1);
-        }
-        continue;
-      }
-
-      if (car.kind === 'police') {
-        const wasRoadblockCruiser = Boolean(car.isRoadblockCruiser);
-        const roadblockGroupId = car.roadblockGroupId;
-        const copOnHitCooldown = (car.hitCooldown ?? 0) > 0;
-        const policeHit = copOnHitCooldown
-          ? {
-              hit: false,
-              damage: 0,
-              neutralized: false,
-              pitManeuver: false,
-              playerPitFishtail: false,
-              pushDir: (car.x >= this.player.x ? 1 : -1) as -1 | 1,
-              retainedSpeedKmh: this.player.speedKmh,
-              policeLateralVx: 0,
-              contactKind: 'light_side' as const,
-              cooldownSec: 0.6,
-            }
-          : resolvePoliceCollision(
-              this.player,
-              car,
-              this.settings.carId,
-              this.settings.mode === 'endless'
-            );
-        if (policeHit.hit) {
-          markVehicleCollided(this.drivingFlowState, car.id);
-          if (wasRoadblockCruiser) {
-            if (!roadblockGroupId || !this.breachedRoadblockIds.has(roadblockGroupId)) {
-              if (roadblockGroupId) this.breachedRoadblockIds.add(roadblockGroupId);
-              this.registerChaosEvent('roadblock_smash');
-            }
-          } else {
-            this.registerChaosEvent(policeHit.pitManeuver ? 'pit_maneuver' : 'police_ram');
-          }
-          const explicitDefaultMax = car.policeTier === 4 ? 440 : car.policeTier === 2 ? 360 : 320;
-          const copMaxHp = Math.max(280, car.maxHp ?? explicitDefaultMax);
-          car.maxHp = copMaxHp;
-          const preCopHp = clamp(car.hp ?? copMaxHp, 1, copMaxHp);
-          const relSpeedKmh = Math.abs(this.player.speedKmh - car.speedKmh);
-          const isStunnedByJammer = isPoliceStunnedByJammer(this.jammerState, car.id);
-          const isHighSpeedRam =
-            this.player.speedKmh >= 245 && (relSpeedKmh >= 44 || this.player.nosActive);
-          const isFirmShove =
-            this.player.nosActive ||
-            wasRoadblockCruiser ||
-            policeHit.pitManeuver ||
-            isStunnedByJammer ||
-            isHighSpeedRam ||
-            (steerDir === policeHit.pushDir && this.player.speedKmh >= 195);
-
-          // Polícia com peso real e resistência por massa regional (Caveirão BOPE / SWAT ★4–5 têm massa ~2.75–2.85 e resistem fortemente a empurrões; motopatrulha XRE ★3 é ágil e leve)
-          const copCombatMass = Math.max(
-            0.38,
-            car.combatMass ??
-              (car.policeTier === 4 ? 2.75 : car.policeTier === 2 ? 1.65 : car.policeTier === 3 ? 0.44 : 1.25)
-          );
-          const massShoveFactor = clamp(1.25 / copCombatMass, 0.36, 1.55);
-          const calibratedDamage = Math.round(
-            (this.player.nosActive || isStunnedByJammer || policeHit.pitManeuver
-              ? copMaxHp * 0.34
-              : isFirmShove
-                ? copMaxHp * 0.28
-                : copMaxHp * 0.12) * clamp(1.15 / Math.sqrt(copCombatMass), 0.72, 1.28)
-          );
-
-          this.player.speedKmh = wasRoadblockCruiser
-            ? Math.max(48, policeHit.retainedSpeedKmh)
-            : Math.max(this.player.speedKmh * 0.78, policeHit.retainedSpeedKmh);
-          const computedNextHp = Math.max(0, preCopHp - calibratedDamage);
-          const canNeutralizeNow =
-            computedNextHp <= 0 ||
-            (isStunnedByJammer && preCopHp <= copMaxHp * 0.35);
-          car.hp = canNeutralizeNow ? 0 : Math.max(1, computedNextHp);
-          car.pendingTrueHp = undefined;
-          const isNeutralized = car.hp <= 0;
-          car.hitCooldown = 0.6;
-          car.hitFlashTimer = 0.24;
-          car.lateralVx = isFirmShove
-            ? policeHit.policeLateralVx * (this.player.nosActive ? 1.08 : 0.92) * massShoveFactor
-            : clamp(policeHit.policeLateralVx * 0.44 * massShoveFactor, -108, 108);
-          car.spinTimer = isFirmShove
-            ? (policeHit.pitManeuver ? 0.62 : 0.42) * massShoveFactor
-            : 0.15 * massShoveFactor;
-          car.spinDir = policeHit.pushDir;
-          car.shovedByPlayerTimer = (isFirmShove ? 1.35 : 0.35) * massShoveFactor;
-          car.pursuitActive = true;
-          if (isFirmShove && !isNeutralized) {
-            car.speedKmh = Math.max(95, car.speedKmh * (copCombatMass >= 2.2 ? 0.92 : 0.86));
-            const polAi = this.policeAiMap.get(car.id);
-            if (polAi) {
-              polAi.lungeState = 'idle';
-              polAi.lungeTimer = 0;
-              polAi.lungeDir = 0;
-              polAi.lungeCooldown = Math.max(polAi.lungeCooldown, 2.2);
-              polAi.turboTimer = 0;
-              polAi.commitTimer = 0.95;
-              polAi.committedMode = 'dodge';
-              const pMaxHalfYield = Math.max(18, (bounds.right - bounds.left) * 0.5 - car.width * 0.5 - 4);
-              polAi.committedTargetOff = clamp(
-                car.roadOffsetX + policeHit.pushDir * Math.round(24 * massShoveFactor),
-                -pMaxHalfYield,
-                pMaxHalfYield
-              );
-            }
-          }
-          const pMaxHalf = (bounds.right - bounds.left) * 0.5 - car.width * 0.5 - 2;
-          car.roadOffsetX = clamp(
-            car.roadOffsetX + policeHit.pushDir * Math.round((isFirmShove ? 8 : 3) * massShoveFactor),
-            -pMaxHalf,
-            pMaxHalf
-          );
-          car.x = bounds.center + car.roadOffsetX;
-          if (!isFirmShove && !this.player.nosActive) {
-            // Sensação de chassi pesado da viatura (especialmente Caveirão/SWAT) devolvendo o toque no jogador
-            this.player.recoilVx = -policeHit.pushDir * Math.round(78 * clamp(copCombatMass / 1.25, 0.8, 1.45));
-            this.player.recoilTimer = Math.max(this.player.recoilTimer ?? 0, 0.16);
-          }
-
-          if (policeHit.playerPitFishtail) {
-            this.audio.playSkid();
-          }
-          this.audio.playHeavyImpact(policeHit.pitManeuver ? 1.15 : 0.95);
-          this.audio.playSpark();
-          this.hitstopTimer = HITSTOP_HEAVY_SEC;
-          this.triggerDirectionalShake(car.x - this.player.x, car.y - this.player.y, 0.58);
-          triggerHaptic([35, 20, 35]);
-
-          this.spawnFlyingDebris((this.player.x + car.x) * 0.5, (this.player.y + car.y) * 0.5, '#3b82f6', 3);
-          for (let p = 0; p < 14; p++) {
-            const ang = (Math.PI * 2 * p) / 14 + Math.random() * 0.15;
-            const sparkColors = ['#ffffff', '#fde047', '#38bdf8'];
-            this.spawnParticle(
-              (this.player.x + car.x) / 2,
-              (this.player.y + car.y) / 2,
-              Math.cos(ang) * (60 + Math.random() * 65),
-              Math.sin(ang) * (60 + Math.random() * 65),
-              0.28,
-              2,
-              sparkColors[p % sparkColors.length],
-              'spark'
-            );
-          }
-
-          if (isNeutralized) {
-            this.registerChaosEvent('police_takedown');
-            car.wrecked = true;
-            car.crashTimer = 0.85;
-            car.hp = 0;
-            this.policeNeutralizedCount += 1;
-            this.pendingStatsTakedowns += 1;
-            this.score += 1000;
-            this.highScore = Math.max(this.highScore, Math.floor(this.score));
-            this.audio.playExplosion();
-            this.triggerArcadeVehicleExplosion(car.x, car.y, 1.05);
-            triggerHaptic([70, 30, 100]);
-            if (policeHit.pitManeuver) {
-              this.player.nos = clamp(this.player.nos + TAKEDOWN_NITRO_BONUS, 0, 100);
-              const healed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-              this.addFloatingText(
-                car.x,
-                car.y - 24,
-                healed > 0 ? `PIT TAKEDOWN! +${campaignCfg.specialHealHp} HP` : 'PIT TAKEDOWN! +1000',
-                healed > 0 ? '#00ff88' : '#38bdf8'
-              );
-            } else {
-              this.addFloatingText(car.x, car.y - 24, 'VIATURA NEUTRALIZADA! +1000', '#38bdf8');
-            }
-          } else {
-            this.score += policeHit.pitManeuver ? 400 : 250;
-            this.highScore = Math.max(this.highScore, Math.floor(this.score));
-            let pitHealed = 0;
-            if (policeHit.pitManeuver) {
-              this.pendingStatsTakedowns += 1;
-              pitHealed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-            }
-            this.addFloatingText(
-              car.x,
-              car.y - 20,
-              policeHit.pitManeuver
-                ? pitHealed > 0
-                  ? `PIT MANEUVER! +${campaignCfg.specialHealHp} HP`
-                  : `PIT MANEUVER! -${calibratedDamage} HP`
-                : `-${calibratedDamage} HP!`,
-              pitHealed > 0 ? '#00ff88' : '#60a5fa'
-            );
-            if (!this.player.nosActive) {
-              this.player.x = clamp(this.player.x - policeHit.pushDir * 4, leftEdge, rightEdge);
-            }
-          }
-
-          if (!policeHit.pitManeuver && this.player.invulnTimer <= 0 && (this.player.policeHitCooldown ?? 0) <= 0) {
-            this.player.policeHitCooldown = COMBAT_HIT_COOLDOWN_SEC;
-            const combatDamage = computePoliceCombatDamageToPlayer({
-              starLevel: effectiveStarLevel,
-              policeTier: car.policeTier,
-              contactKind: policeHit.contactKind,
-              isRoadblock: wasRoadblockCruiser,
-              isPolicePitOnPlayer: Boolean(policeHit.playerPitFishtail),
-              playerMaxHp: this.player.maxHp ?? PLAYER_MAX_HP,
-            });
-            const dealt = this.applyPlayerHpDamage(combatDamage, 'combat');
-            if (dealt > 0 && !this.playerDestroyedInDuel) {
-              this.addFloatingText(
-                this.player.x,
-                this.player.y - 45,
-                policeHit.playerPitFishtail ? `PIT POLICIAL! -${dealt} HP` : `-${dealt} HP!`,
-                '#f87171'
-              );
-            }
-            if (this.playerDestroyedInDuel) return;
-          }
-        }
-
-        if ((car.spinTimer ?? 0) > 0 && !car.wrecked) {
-          this.emitDualSkidMarks(car.roadOffsetX, car.y, 0.56);
-        }
-
-        // Check visual overlap during combat cooldown for scrape damage without premature separation (MTV pass resolves separation + bounce)
-        const pScrapeBox = this.getPlayerVisualHitbox();
-        const polSeparated =
-          this.player.crashTimer <= 0 &&
-          !car.wrecked &&
-          Math.abs(this.player.x - car.x) < (pScrapeBox.w + car.width) * 0.5 &&
-          Math.abs(this.player.y - car.y) < (pScrapeBox.h + car.height) * 0.5;
-        if (
-          polSeparated &&
-          !policeHit.hit &&
-          this.player.invulnTimer <= 0 &&
-          (this.player.policeHitCooldown ?? 0) <= 0
-        ) {
-          this.player.policeHitCooldown = Math.max(COMBAT_HIT_COOLDOWN_SEC, 0.48);
-          const rawScrapeDamage = computePoliceCombatDamageToPlayer({
-            starLevel: effectiveStarLevel,
-            policeTier: car.policeTier,
-            contactKind: wasRoadblockCruiser ? 'roadblock' : 'light_side',
-            isRoadblock: wasRoadblockCruiser,
-            isSeparationScrape: true,
-            playerMaxHp: this.player.maxHp ?? PLAYER_MAX_HP,
-          });
-          const pMaxHp = this.player.maxHp ?? PLAYER_MAX_HP;
-          const scrapeDamage = wasRoadblockCruiser
-            ? rawScrapeDamage
-            : Math.min(rawScrapeDamage, Math.max(4, Math.round(pMaxHp * 0.045)));
-          const dealt = this.applyPlayerHpDamage(scrapeDamage, 'combat');
-          this.audio.playSpark();
-          this.shakeTrauma = Math.max(this.shakeTrauma, 0.35);
-          if (dealt > 0 && !this.playerDestroyedInDuel) {
-            this.addFloatingText(this.player.x, this.player.y - 45, `-${dealt} HP!`, '#f87171');
-          }
-          if (this.playerDestroyedInDuel) return;
-        }
-        if (car.y > this.canvasH + 140 || car.y < -260) {
-          this.traffic.splice(i, 1);
-        }
-        continue;
-      }
-
-      if ((car.pinballLaunched || (car.spinTimer ?? 0) > 0) && !car.wrecked && (car.spinTimer ?? 0) > 0) {
-        this.emitDualSkidMarks(car.roadOffsetX, car.y, 0.52);
-        if (Math.random() < 0.72) {
-          this.spawnParticle(
-            car.x + (Math.random() - 0.5) * 14,
-            car.y + 8,
-            (Math.random() - 0.5) * 38,
-            65 + Math.random() * 55,
-            0.34,
-            3,
-            Math.random() < 0.65 ? '#cbd5e1' : '#94a3b8',
-            'smoke'
-          );
-        }
-        if (Math.random() < 0.45) {
-          this.spawnParticle(
-            car.x + (Math.random() - 0.5) * 12,
-            car.y,
-            (Math.random() - 0.5) * 85,
-            40 + Math.random() * 60,
-            0.22,
-            2,
-            Math.random() < 0.5 ? '#fde047' : '#fb923c',
-            'spark'
-          );
-        }
-      }
-
-      // Agile Motorcycle Collision: multi-hit HP durability (never explodes on first hit!)
-      if (
-        car.isMotorcycle &&
-        !car.wrecked &&
-        !car.pinballLaunched &&
-        (car.hitCooldown ?? 0) <= 0 &&
-        Math.abs(this.player.x - car.x) < (PLAYER_WIDTH + car.width) * 0.5 - 2 &&
-        Math.abs(this.player.y - car.y) < (PLAYER_HEIGHT + car.height) * 0.5 - 2
-      ) {
-        markVehicleCollided(this.drivingFlowState, car.id);
-        const flingDir: -1 | 1 = car.x >= this.player.x ? 1 : -1;
-        const maxHp = car.maxHp ?? getUnifiedOpponentMaxHp('motorcycle');
-        const curHp = car.hp ?? maxHp;
-        const dmgMult = carProfile.takedownDamageMult ?? 1;
-        const totalRelSpeed = computeTotalRelativeImpactSpeed({
-          playerSpeedKmh: this.player.speedKmh,
-          targetSpeedKmh: car.speedKmh,
-          playerLateralVx: this.player.steerMomentumVx,
-          targetLateralVx: car.lateralVx,
-          playerSteerDir: steerDir,
-          playerPressingIntoTarget: Math.abs(this.player.x - car.x) > 3,
-        });
-        const dmgOutcome = computeOpponentImpactDamagePercent({
-          maxHp,
-          currentHp: curHp,
-          isHeavy: false,
-          relSpeedKmh: totalRelSpeed,
-          nosActive: this.player.nosActive,
-          dmgMult,
-          allowLegacyOneHit: false,
-        });
-        const nextHp = dmgOutcome.nextHp;
-        const appliedDmg = dmgOutcome.damage;
-        car.hp = nextHp;
-        car.maxHp = maxHp;
-        car.hitFlashTimer = 0.24;
-        car.hitCooldown = COMBAT_HIT_COOLDOWN_SEC;
-        car.shovedByPlayerTimer = 1.4;
-        this.player.speedKmh = Math.max(45, this.player.speedKmh * 0.94);
-
-        const maxHalf = (bounds.right - bounds.left) * 0.5 - car.width * 0.5 - 2;
-        car.roadOffsetX = clamp(car.roadOffsetX + flingDir * 16, -maxHalf, maxHalf);
-        car.x = bounds.center + car.roadOffsetX;
-
-        this.audio.playSpark();
-        this.audio.playCarImpact(false);
-        this.triggerDirectionalShake(flingDir, -0.4, 0.34);
-        triggerHaptic([24, 15, 24]);
-        const motoDebrisColor =
-          (car.variant
-            ? TRAFFIC_VARIANT_CATALOG[car.variant as keyof typeof TRAFFIC_VARIANT_CATALOG]?.debrisColor
-            : undefined) ??
-          getRegionalVehicleSpecById(car.variant)?.accentColor ??
-          '#ef4444';
-        this.spawnFlyingDebris(
-          car.x,
-          car.y,
-          motoDebrisColor,
-          nextHp <= 0 ? 4 : 2
-        );
-        for (let p = 0; p < 12; p++) {
-          const ang = (Math.PI * 2 * p) / 12;
-          this.spawnParticle(
-            car.x,
-            car.y,
-            Math.cos(ang) * (60 + Math.random() * 70) + flingDir * 40,
-            Math.sin(ang) * (60 + Math.random() * 50),
-            0.28,
-            2,
-            p % 2 === 0 ? '#fde047' : '#fb923c',
-            'spark'
-          );
-        }
-
-        if (nextHp <= 0) {
-          this.registerChaosEvent('rival_takedown');
-          car.pinballLaunched = true;
-          car.wrecked = true;
-          car.crashTimer = 0.85;
-          car.lateralVx = flingDir * 290;
-          car.spinTimer = 1.05;
-          car.spinDir = flingDir;
-          car.spinAngle = 0;
-          this.audio.playExplosion();
-          this.triggerArcadeVehicleExplosion(car.x, car.y, 0.9);
-          this.score += MOTO_TAKEDOWN_POINTS;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.pendingStatsTakedowns += 1;
-          this.addFloatingText(car.x, car.y - 24, `MOTO TAKEDOWN! +${MOTO_TAKEDOWN_POINTS}`, '#fde047');
-        } else {
-          this.registerChaosEvent('traffic_crash');
-          car.lateralVx = flingDir * 185;
-          car.spinTimer = 0.32;
-          car.spinDir = flingDir;
-          car.speedKmh = Math.max(95, car.speedKmh * 0.86);
-          this.score += 200;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.addFloatingText(car.x, car.y - 24, `IMPACTO! -${appliedDmg} HP`, '#38bdf8');
-        }
-        continue;
-      }
-
-      // Fuel Tanker Truck: direct player collision detonates violent fireball & chain-reaction shockwave!
-      if (
-        car.isTanker &&
-        !car.wrecked &&
-        this.player.invulnTimer <= 0 &&
-        (car.hitCooldown ?? 0) <= 0 &&
-        Math.abs(this.player.x - car.x) < (PLAYER_WIDTH + car.width) * 0.5 - 2 &&
-        Math.abs(this.player.y - car.y) < (PLAYER_HEIGHT + car.height) * 0.5 - 2
-      ) {
-        markVehicleCollided(this.drivingFlowState, car.id);
-        this.registerChaosEvent('traffic_crash');
-        this.detonateExplosiveTanker(car, true);
-        const preTankerKmh = this.player.speedKmh;
-        this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
-          preTankerKmh,
-          preTankerKmh * (this.player.nosActive ? 0.75 : 0.68)
-        );
-        const tankerKickDir: -1 | 1 =
-          Math.abs(this.player.x - car.x) >= 6
-            ? this.player.x >= car.x
-              ? 1
-              : -1
-            : this.player.x - leftEdge >= rightEdge - this.player.x
-              ? -1
-              : 1;
-        this.player.x = clamp(this.player.x + tankerKickDir * 14, leftEdge, rightEdge);
-        this.player.recoilVx = tankerKickDir * 140;
-        this.player.recoilTimer = 0.22;
-        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
-        continue;
-      }
-
-      const { outcome, skidDir, hitZone } = resolveCarCollision(this.player, car);
-      if (
-        car.kind !== 'fuel_car' &&
-        !car.isStreetRacer &&
-        (outcome === 'pinball_impact' || outcome === 'side_skid' || outcome === 'rear_crash')
-      ) {
-        const pCornerBox = this.getPlayerVisualHitbox();
-        const cOverlapX = (pCornerBox.w + car.width) * 0.5 - Math.abs(this.player.x - car.x);
-        const cOverlapY = (pCornerBox.h + car.height) * 0.5 - Math.abs(this.player.y - car.y);
-        if (cOverlapX > 0 && cOverlapY > 0) {
-          const cPenX = Math.abs(cOverlapX);
-          const cPenY = Math.abs(cOverlapY);
-          const cPenSum = cPenX + cPenY;
-          const cRatio = cPenSum > 0 ? cPenX / cPenSum : 0;
-          const cornerThreshold = 0.4;
-          if (cRatio > cornerThreshold && cRatio < 1 - cornerThreshold) {
-            // Zona de quina AABB: delega separação puramente lateral ao MTV sem reduzir a velocidade frontal
-            continue;
-          }
-        }
-      }
-      if (car.isStreetRacer && !car.wrecked) {
-        if (outcome === 'pinball_impact' || outcome === 'side_skid' || outcome === 'rear_crash') {
-          separatePlayerVsTraffic(
-            this.player,
-            car,
-            bounds.center,
-            (bounds.right - bounds.left) * 0.5,
-            leftEdge,
-            rightEdge
-          );
-          if ((car.hitCooldown ?? 0) <= 0) {
-            markVehicleCollided(this.drivingFlowState, car.id);
-            car.hitCooldown = 0.6;
-            const racerMaxHp = car.maxHp ?? getUnifiedOpponentMaxHp('street_racer');
-            const racerDmg = Math.max(1, Math.round(racerMaxHp * 0.02));
-            const pMaxHpSr = this.player.maxHp ?? PLAYER_MAX_HP;
-            const playerDmg = Math.max(1, Math.round(pMaxHpSr * 0.02));
-            car.maxHp = racerMaxHp;
-            car.hp = Math.max(0, (car.hp ?? racerMaxHp) - racerDmg);
-            car.hitFlashTimer = 0.24;
-            car.shovedByPlayerTimer = 1.0;
-
-            const pushToCarDir: -1 | 1 = car.x >= this.player.x ? 1 : -1;
-            car.lateralVx = pushToCarDir * 95;
-            this.player.recoilVx = -pushToCarDir * 95;
-            this.player.recoilTimer = 0.16;
-
-            this.applyPlayerRacerContactSlow();
-            car.speedKmh = Math.max(60, car.speedKmh * 0.92);
-            this.setStreetRacerContactSlow(car.id, 0.5);
-
-            const contactX = (this.player.x + car.x) * 0.5;
-            const contactY = (this.player.y + car.y) * 0.5;
-            this.audio.playCarImpact(false);
-            this.audio.playSpark();
-            this.triggerDirectionalShake(this.player.x - car.x, 0, 0.32);
-            triggerHaptic([22, 12, 22]);
-            for (let p = 0; p < 10; p++) {
-              const ang = (Math.PI * 2 * p) / 10;
-              this.spawnParticle(
-                contactX,
-                contactY,
-                Math.cos(ang) * (58 + Math.random() * 55),
-                Math.sin(ang) * (58 + Math.random() * 55),
-                0.24,
-                2,
-                p % 2 === 0 ? '#fde047' : '#fb923c',
-                'spark'
-              );
-            }
-
-            if (car.hp <= 0) {
-              this.registerChaosEvent('rival_takedown');
-              car.pinballLaunched = true;
-              car.wrecked = true;
-              car.crashTimer = 0.85;
-              this.audio.playExplosion();
-              this.triggerArcadeVehicleExplosion(car.x, car.y, 1.0);
-              this.score += 300;
-              this.highScore = Math.max(this.highScore, Math.floor(this.score));
-              this.pendingStatsTakedowns += 1;
-              this.addFloatingText(car.x, car.y - 24, 'TAKEDOWN! +300', '#fde047');
-            } else {
-              this.addFloatingText(car.x, car.y - 24, `-${racerDmg} HP`, '#fde047');
-            }
-
-            const dealt = this.applyPlayerHpDamage(playerDmg, 'combat');
-            if (dealt > 0 && !this.playerDestroyedInDuel) {
-              this.addFloatingText(this.player.x, this.player.y - 26, `-${dealt} HP`, '#f87171');
-            }
-            if (this.playerDestroyedInDuel) return;
-          }
-        }
-        // Atrito lateral prolongado com street racer: apenas -10% de velocidade para ambos, zero dano contínuo
-        if (!car.wrecked && this.player.crashTimer <= 0) {
-          const srDx = Math.abs(this.player.x - car.x);
-          const srDy = Math.abs(this.player.y - car.y);
-          if (srDy <= DOOR_GRIND_RANGE_Y_PX && srDx <= (PLAYER_WIDTH + car.width) * 0.5 + 3.5) {
-            this.markPlayerRacerFriction();
-            this.markStreetRacerFriction(car.id);
-            if (this.doorGrindSparkTimer <= 0) {
-              this.doorGrindSparkTimer = DOOR_GRIND_SPARK_INTERVAL_SEC;
-              const spX = (this.player.x + car.x) * 0.5;
-              const spY = (this.player.y + car.y) * 0.5;
-              for (let s = 0; s < 4; s++) {
-                this.spawnParticle(
-                  spX,
-                  spY + (Math.random() - 0.5) * 14,
-                  (Math.random() - 0.5) * 85,
-                  45 + Math.random() * 60,
-                  0.18,
-                  2,
-                  s % 2 === 0 ? '#fde047' : '#fb923c',
-                  'spark'
-                );
-              }
-            }
-            if (this.doorGrindAudioTimer <= 0) {
-              this.doorGrindAudioTimer = 0.095;
-              this.audio.playDoorGrind();
-            }
-          }
-        }
-        if (car.y > this.canvasH + 90 || car.y < -260) {
-          this.traffic.splice(i, 1);
-        }
-        continue;
-      }
-
-      if (outcome === 'fuel_pickup') {
-        this.player.fuel = 100;
-        this.traffic.splice(i, 1);
-        continue;
-      } else if (outcome === 'pinball_impact') {
-        markVehicleCollided(this.drivingFlowState, car.id);
-        const isPit = hitZone === 'pit';
-        const isLateral = hitZone === 'side';
-        const preHitSpeed = this.player.speedKmh;
-        const preHitCarSpeed = car.speedKmh;
-        const isRacerOpponent = Boolean(car.isStreetRacer);
-
-        if (isRacerOpponent && (car.hitCooldown ?? 0) > 0) {
-          continue;
-        }
-
-        const pinRes = applyPinballCivilianImpact(
-          this.player,
-          car,
-          this.traffic,
-          bounds.center,
-          (bounds.right - bounds.left) * 0.5,
-          leftEdge,
-          rightEdge,
-          { isLateral, isPit, carId: this.settings.carId, carProfile }
-        );
-
-        // Mass-proportional lateral recoil exchange & heavier collision weight
-        const pushToCarDir: -1 | 1 = car.x >= this.player.x ? 1 : -1;
-        const kickDir: -1 | 1 = -pushToCarDir as -1 | 1;
-        const playerMass = getPlayerCombatMass(this.settings.carId, carProfile);
-        const oppMass = car.combatMass ?? 0.95;
-        const exchange = computeLateralImpulseExchange({
-          playerMass,
-          opponentMass: oppMass,
-          baseImpulse: isPit ? 245 : isLateral ? 210 : 195,
-          pushToOpponentDir: pushToCarDir,
-          playerPressing: isPit,
-          opponentPressing: !isPit && isLateral,
-          nosActive: this.player.nosActive,
-        });
-        if (!isPit) {
-          this.player.recoilVx = exchange.playerRecoilVx;
-          this.player.recoilTimer = 0.18;
-        }
-
-        const massRetentionBonus = clamp((playerMass - 1.0) * 0.04, -0.02, 0.03);
-        const weightRetention = clamp(
-          (isPit ? 0.75 : isLateral ? 0.75 : 0.68) + massRetentionBonus,
-          0.65,
-          0.75
-        );
-        this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
-          preHitSpeed,
-          preHitSpeed * weightRetention
-        );
-        // Clean lateral separation + 0.6s grace period so the car never gets stuck bouncing on traffic
-        const sepSide: -1 | 1 =
-          Math.abs(this.player.x - car.x) >= 4
-            ? kickDir
-            : this.player.x - leftEdge >= rightEdge - this.player.x
-              ? -1
-              : 1;
-        this.player.x = clamp(this.player.x + sepSide * (isLateral ? 10 : 12), leftEdge, rightEdge);
-        this.player.recoilVx = sepSide * (isLateral ? 135 : 145);
-        this.player.recoilTimer = Math.max(this.player.recoilTimer, 0.22);
-        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
-        car.hitCooldown = Math.max(car.hitCooldown ?? 0, 0.6);
-        if (!isRacerOpponent && !isLateral && !isPit) {
-          this.trafficCrashBustRecoveryTimer = Math.max(
-            this.trafficCrashBustRecoveryTimer,
-            TRAFFIC_CRASH_BUST_RECOVERY_SEC
-          );
-        }
-        this.player.driftAngle = clamp(
-          (this.player.driftAngle ?? 0) + sepSide * (isLateral ? 0.34 : isPit ? 0.28 : 0.42),
-          -1,
-          1
-        );
-        if (!isPit && !this.player.nosActive) {
-          this.player.skidDir = sepSide;
-          this.player.skidTimer = Math.max(this.player.skidTimer, isLateral ? 0.32 : 0.42);
-        }
-        if (!isPit && !isLateral) {
-          this.player.nosActive = false;
-          this.player.nitroChainCount = 0;
-        }
-        this.applyTimeAttackPenalty(isLateral ? 1.0 : 1.5, 'TRÁFEGO');
-
-        // Unified Multi-Hit Durability for Street Racers (2-3 strong hits, 35%-45% HP per hit, 65%-75% on intact Nitro, <70% Nitro finisher)
-        if (isRacerOpponent) {
-          const maxHp = car.maxHp ?? getUnifiedOpponentMaxHp('street_racer');
-          const curHp = car.hp ?? maxHp;
-          const dmgMult = carProfile.takedownDamageMult ?? 1;
-          const totalRelSpeed = computeTotalRelativeImpactSpeed({
-            playerSpeedKmh: preHitSpeed,
-            targetSpeedKmh: preHitCarSpeed,
-            playerLateralVx: this.player.steerMomentumVx,
-            targetLateralVx: car.lateralVx,
-            playerSteerDir: steerDir,
-            playerPressingIntoTarget: isLateral || isPit,
-          });
-          const dmgOutcome = computeOpponentImpactDamagePercent({
-            maxHp,
-            currentHp: curHp,
-            isHeavy: false,
-            relSpeedKmh: totalRelSpeed,
-            nosActive: this.player.nosActive,
-            dmgMult,
-            isPit,
-            allowLegacyOneHit: false,
-          });
-          const nextHp = dmgOutcome.nextHp;
-          const appliedDmg = dmgOutcome.damage;
-          car.hp = nextHp;
-          car.maxHp = maxHp;
-          car.isStreetRacer = true;
-          car.hitFlashTimer = 0.25;
-          car.hitCooldown = COMBAT_HIT_COOLDOWN_SEC;
-          car.shovedByPlayerTimer = 1.35;
-
-          if (nextHp > 0) {
-            this.registerChaosEvent('traffic_crash');
-            // Opponent survives with visible damage, sparks, and violent lateral shove (keeps racing!)
-            car.pinballLaunched = false;
-            car.wrecked = false;
-            car.lateralVx = exchange.opponentLateralVx;
-            car.spinTimer = isPit ? 0.55 : 0.32;
-            car.spinDir = pushToCarDir;
-            car.speedKmh = Math.max(95, car.speedKmh * (isPit ? 0.84 : 0.9));
-            this.score += Math.round(pinRes.points * 0.5);
-            this.highScore = Math.max(this.highScore, Math.floor(this.score));
-            this.addFloatingText(
-              car.x,
-              car.y - 24,
-              isPit ? `PIT! -${appliedDmg} HP` : `IMPACTO! -${appliedDmg} HP`,
-              isPit ? '#38bdf8' : '#fde047'
-            );
-          } else {
-            this.registerChaosEvent('rival_takedown');
-            // Stage 4 Takedown!
-            car.pinballLaunched = true;
-            car.wrecked = true;
-            car.crashTimer = 0.85;
-            this.audio.playExplosion();
-            this.triggerArcadeVehicleExplosion(car.x, car.y, 1.0);
-            this.score += pinRes.points;
-            this.highScore = Math.max(this.highScore, Math.floor(this.score));
-            this.pendingStatsTakedowns += 1;
-            let pitHealed = 0;
-            if (isPit) {
-              pitHealed = this.applyPlayerRecovery(campaignCfg.specialHealHp);
-            }
-            this.addFloatingText(
-              car.x,
-              car.y - 24,
-              pitHealed > 0
-                ? `TAKEDOWN! +${campaignCfg.specialHealHp} HP`
-                : `TAKEDOWN! +${pinRes.points}`,
-              pitHealed > 0 ? '#00ff88' : '#fde047'
-            );
-          }
-        } else {
-          this.registerChaosEvent('traffic_crash');
-          // Civilian traffic struck: apply visible Stage 2/3 dents & smoke while spinning
-          car.maxHp = car.maxHp ?? 70;
-          car.hp = Math.max(15, (car.hp ?? 70) - 45);
-          this.score += pinRes.points;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          if (isPit || !isLateral) {
-            this.pendingStatsTakedowns += 1;
-          }
-          const labelText = isPit
-            ? `PIT MANEUVER! +${PIT_MANEUVER_POINTS}`
-            : !isLateral
-              ? `IMPACTO! -28% VEL`
-              : `RASPÃO! -18% VEL`;
-          this.addFloatingText(
-            this.player.x,
-            this.player.y - 45,
-            labelText,
-            isPit ? '#38bdf8' : '#fde047'
-          );
-        }
-
-        this.audio.playHeavyImpact(isPit || !isLateral ? 1.05 : 0.85);
-        this.audio.playSpark();
-        this.hitstopTimer = HITSTOP_HEAVY_SEC;
-        this.triggerDirectionalShake(
-          this.player.x - car.x,
-          this.player.y - car.y,
-          isPit || !isLateral ? 0.56 : 0.44
-        );
-        triggerHaptic([32, 18, 32]);
-        this.spawnFlyingDebris(
-          pinRes.impactX,
-          pinRes.impactY,
-          car.kind === 'blue' ? '#3b82f6' : '#eab308',
-          isPit || !isLateral ? 4 : 2
-        );
-        for (let p = 0; p < 14; p++) {
-          const ang = (Math.PI * 2 * p) / 14;
-          const isSmoke = p % 4 === 0;
-          this.spawnParticle(
-            pinRes.impactX,
-            pinRes.impactY,
-            Math.cos(ang) * (isSmoke ? 45 : 65 + Math.random() * 65),
-            Math.sin(ang) * (isSmoke ? 45 : 65 + Math.random() * 65),
-            isSmoke ? 0.36 : 0.28,
-            isSmoke ? 3 : 2,
-            isSmoke ? '#cbd5e1' : p % 2 === 0 ? '#fde047' : '#fb923c',
-            isSmoke ? 'smoke' : 'spark'
-          );
-        }
-        const pMaxHpCiv = this.player.maxHp ?? PLAYER_MAX_HP;
-        const rawCivDmg = computeCivilianTrafficPlayerDamage({
-          playerMaxHp: pMaxHpCiv,
-          isLateral,
-          isPit,
-          isTruck: false,
-          isRearCrash: false,
-          relSpeedKmh: Math.abs(preHitSpeed - preHitCarSpeed),
-        });
-        const cappedCivDmg = isLateral && !isPit
-          ? Math.min(rawCivDmg, Math.max(4, Math.round(pMaxHpCiv * 0.055)))
-          : Math.min(rawCivDmg, Math.max(7, Math.round(pMaxHpCiv * 0.1)));
-        const dealt = this.applyPlayerHpDamage(cappedCivDmg, 'traffic');
-        if (dealt > 0 && !this.playerDestroyedInDuel) {
-          this.addFloatingText(this.player.x, this.player.y - 26, `-${dealt} HP`, '#f87171');
-        }
-        if (this.playerDestroyedInDuel) return;
-      } else if (outcome === 'side_skid') {
-        markVehicleCollided(this.drivingFlowState, car.id);
-        this.registerChaosEvent('traffic_crash');
-        // RASPÃO LATERAL: pushes player & vehicle out of overlap, emits sparks, reduces speed (-30% for truck / -20% car)
-        const pushDir = (-skidDir) as SkidDirection;
-        const maxHalf = (bounds.right - bounds.left) * 0.5 - car.width * 0.5 - 2;
-        const minSep = PLAYER_WIDTH * 0.5 - 3 + (car.width * 0.5 - 1) + 2;
-        const curOverlap = Math.max(0, minSep - Math.abs(this.player.x - car.x));
-
-        car.lateralVx = pushDir * (car.kind === 'truck' ? 78 : 115);
-        car.shovedByPlayerTimer = 1.25;
-        car.hitCooldown = Math.max(car.hitCooldown ?? 0, 0.6);
-        car.changingLane = false;
-        car.signalDir = 0;
-        car.roadOffsetX = clamp(car.roadOffsetX + pushDir * (6 + curOverlap * 0.5), -maxHalf, maxHalf);
-        car.x = bounds.center + car.roadOffsetX;
-
-        const isTruck = car.kind === 'truck';
-        const preSkidSpeedKmh = this.player.speedKmh;
-        this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
-          preSkidSpeedKmh,
-          preSkidSpeedKmh * (isTruck ? 0.68 : 0.75)
-        );
-        if (isTruck) {
-          this.trafficCrashBustRecoveryTimer = Math.max(
-            this.trafficCrashBustRecoveryTimer,
-            TRAFFIC_CRASH_BUST_RECOVERY_SEC
-          );
-        }
-        this.player.recoilVx = skidDir * (isTruck ? 150 : 125);
-        this.player.recoilTimer = isTruck ? 0.24 : 0.2;
-        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
-        this.player.driftAngle = clamp(
-          (this.player.driftAngle ?? 0) + skidDir * (isTruck ? 0.46 : 0.34),
-          -1,
-          1
-        );
-        this.player.skidDir = skidDir;
-        this.player.skidTimer = Math.max(this.player.skidTimer, isTruck ? 0.45 : 0.34);
-        if (isTruck) {
-          this.player.nosActive = false;
-          this.player.nitroChainCount = 0;
-        }
-        this.player.x = clamp(this.player.x + skidDir * (10 + curOverlap * 0.65), leftEdge, rightEdge);
-        this.applyTimeAttackPenalty(isTruck ? 1.5 : 1.0, 'TRÁFEGO');
-
-        this.vfxImpactSeq += 1;
-        this.vfxImpactSide = car.x >= this.player.x ? 1 : -1;
-        this.audio.playDoorGrind();
-        this.audio.playCarImpact(false);
-        this.triggerDirectionalShake(this.player.x - car.x, 0, isTruck ? 0.48 : 0.36);
-        triggerHaptic([26, 14, 26]);
-        this.addFloatingText(
-          this.player.x,
-          this.player.y - 45,
-          isTruck ? 'RASPÃO PESADO! -30% VEL' : 'RASPÃO! -20% VEL',
-          '#fbbf24'
-        );
-        for (let p = 0; p < 10; p++) {
-          const ang = (Math.PI * 2 * p) / 10;
-          this.spawnParticle(
-            (this.player.x + car.x) * 0.5,
-            (this.player.y + car.y) * 0.5,
-            Math.cos(ang) * (55 + Math.random() * 55),
-            Math.sin(ang) * (55 + Math.random() * 55),
-            0.26,
-            2,
-            p % 2 === 0 ? '#fde047' : '#fb923c',
-            'spark'
-          );
-        }
-        const pMaxHpSkid = this.player.maxHp ?? PLAYER_MAX_HP;
-        const rawSkidDmg = computeCivilianTrafficPlayerDamage({
-          playerMaxHp: pMaxHpSkid,
-          isLateral: true,
-          isPit: false,
-          isTruck,
-          isRearCrash: false,
-          relSpeedKmh: Math.abs(this.player.speedKmh - car.speedKmh),
-        });
-        const cappedSkidDmg = Math.min(
-          rawSkidDmg,
-          Math.max(4, Math.round(pMaxHpSkid * (isTruck ? 0.085 : 0.05)))
-        );
-        const dealt = this.applyPlayerHpDamage(cappedSkidDmg, 'traffic');
-        if (dealt > 0 && !this.playerDestroyedInDuel) {
-          this.addFloatingText(this.player.x, this.player.y - 26, `-${dealt} HP`, '#f87171');
-        }
-        if (this.playerDestroyedInDuel) return;
-      } else if (outcome === 'rear_crash') {
-        markVehicleCollided(this.drivingFlowState, car.id);
-        this.registerChaosEvent('traffic_crash');
-        // Heavy truck rear impact: -30% to -35% speed (floor >= 110 km/h), firm lateral push-out, and 0.6s grace period
-        const spaceLeft = this.player.x - leftEdge;
-        const spaceRight = rightEdge - this.player.x;
-        const kickDir: -1 | 1 =
-          Math.abs(this.player.x - car.x) >= 6
-            ? this.player.x >= car.x
-              ? 1
-              : -1
-            : spaceRight >= spaceLeft
-              ? 1
-              : -1;
-        car.hitCooldown = Math.max(car.hitCooldown ?? 0, 0.6);
-        car.y = Math.min(car.y, this.player.y - (PLAYER_HEIGHT * 0.5 + car.height * 0.5 + 4));
-        const preRearCrashKmh = this.player.speedKmh;
-        this.player.speedKmh = clampCivilianRearCrashSpeedKmh(
-          preRearCrashKmh,
-          preRearCrashKmh * 0.67
-        );
-        const rearSepNeeded = Math.max(14, (PLAYER_WIDTH + car.width) * 0.5 - Math.abs(this.player.x - car.x) + 8);
-        this.player.x = clamp(this.player.x + kickDir * rearSepNeeded, leftEdge, rightEdge);
-        this.trafficCrashBustRecoveryTimer = Math.max(
-          this.trafficCrashBustRecoveryTimer,
-          TRAFFIC_CRASH_BUST_RECOVERY_SEC
-        );
-        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.6);
-        this.player.nosActive = false;
-        this.player.nitroChainCount = 0;
-        this.player.recoilVx = kickDir * 162;
-        this.player.recoilTimer = 0.25;
-        this.player.driftAngle = kickDir * 0.52;
-        this.player.skidDir = kickDir;
-        this.player.skidTimer = Math.max(this.player.skidTimer, 0.48);
-        this.applyTimeAttackPenalty(1.8, 'CAMINHÃO');
-
-        this.vfxImpactSeq += 1;
-        this.vfxImpactSide = car.x >= this.player.x ? 1 : -1;
-        this.audio.playHeavyImpact(1.3);
-        this.audio.playSpark();
-        this.hitstopTimer = HITSTOP_HEAVY_SEC;
-        this.triggerDirectionalShake(kickDir, 1, 0.92);
-        triggerHaptic([60, 25, 70]);
-        this.addFloatingText(this.player.x, this.player.y - 45, 'TRANCÃO! -35% VEL', '#fb923c');
-        this.spawnFlyingDebris((this.player.x + car.x) * 0.5, this.player.y - 16, '#94a3b8', 4);
-        for (let p = 0; p < 16; p++) {
-          const ang = (Math.PI * 2 * p) / 16;
-          this.spawnParticle(
-            (this.player.x + car.x) * 0.5,
-            this.player.y - 16,
-            Math.cos(ang) * (60 + Math.random() * 75),
-            Math.sin(ang) * (60 + Math.random() * 75),
-            0.3,
-            p % 3 === 0 ? 3 : 2,
-            p % 2 === 0 ? '#fde047' : '#fb923c',
-            'spark'
-          );
-        }
-        const pMaxHpRear = this.player.maxHp ?? PLAYER_MAX_HP;
-        const rawRearDmg = computeCivilianTrafficPlayerDamage({
-          playerMaxHp: pMaxHpRear,
-          isLateral: false,
-          isPit: false,
-          isTruck: true,
-          isRearCrash: true,
-          relSpeedKmh: Math.abs(this.player.speedKmh - car.speedKmh),
-        });
-        const cappedRearDmg = Math.min(rawRearDmg, Math.max(12, Math.round(pMaxHpRear * 0.16)));
-        const dealt = this.applyPlayerHpDamage(cappedRearDmg, 'traffic');
-        if (dealt > 0 && !this.playerDestroyedInDuel) {
-          this.addFloatingText(this.player.x, this.player.y - 26, `-${dealt} HP`, '#f87171');
-        }
-        if (this.playerDestroyedInDuel) return;
-      }
-
-      if (car.y > this.canvasH + 90 || car.y < -260) {
-        this.traffic.splice(i, 1);
-      }
-    }
-
-    // 9b-2. Swept Anti-Tunneling Near-Miss ("Fina Limpa" & "Fina Extrema") with per-vehicle tracking
-    const nearMissEvents = stepNearMissPasses(this.drivingFlowState, {
-      player: this.player,
-      traffic: this.traffic,
-      nearMissNosMult: carProfile.nearMissNosMult ?? 1,
-      playerAirborne,
-    });
-    for (let m = 0; m < nearMissEvents.length; m++) {
-      const ev = nearMissEvents[m];
-      this.vfxNearMissSeq += 1;
-      this.vfxNearMissSide = ev.side;
-      this.vfxNearMissExtreme = ev.tier === 'extreme';
-      this.pendingStatsNearMisses += 1;
-      triggerCameraNearMissPulse();
-      if (
-        ev.tier === 'extreme' ||
-        this.player.speedKmh > getCarMaxSpeedKmh(this.settings.carId, carProfile) * 0.9
-      ) {
-        this.registerChaosEvent('extreme_near_miss', {
-          sourceKey: `near_miss:${ev.vehicleId}`,
-        });
-      }
-      this.player.nos = ev.nos;
-      this.player.nitroChainCount = ev.chainCount;
-      this.score += ev.points;
-      this.highScore = Math.max(this.highScore, Math.floor(this.score));
-      let chainHealed = 0;
-      if (ev.healHp > 0) {
-        chainHealed = this.applyPlayerRecovery(ev.healHp);
-      }
-      this.audio.playNearMiss();
-      this.addFloatingText(
-        this.player.x,
-        this.player.y - 45,
-        ev.label,
-        chainHealed > 0
-          ? '#00ff88'
-          : ev.tier === 'extreme' || ev.isChain
-            ? '#fde047'
-            : '#38bdf8'
-      );
-    }
-
-    // 9c. Real Risk of Being Busted ("PRESO / BUSTED"): <55 km/h boxed-in by police within EVADE_CONTACT_RADIUS (never fires during clean evading or respite)
-    if (
-      policeCap.maxStars > 0 &&
-      effectiveStarLevel > 0 &&
-      this.phase === 'playing' &&
-      this.evadeState.phase !== 'respite' &&
-      !this.chaosHeatState.pursuitCalledOff
-    ) {
-      const bustedRes = stepPoliceBustedState({
-        playerSpeedKmh: this.player.speedKmh,
-        playerX: this.player.x,
-        playerY: this.player.y,
-        nosActive: this.player.nosActive,
-        crashTimer: this.player.crashTimer,
-        currentBustedTimer: this.player.bustedTimer ?? 0,
-        traffic: this.traffic,
-        dt,
-        starLevel: effectiveStarLevel,
-        contactRadius: Math.max(EVADE_CONFIG.EVADE_CONTACT_RADIUS, this.canvasH),
-        isEvading: this.evadeState.phase === 'evading',
-        crashRecoveryTimer: this.trafficCrashBustRecoveryTimer,
-      });
-      this.player.bustedTimer = bustedRes.bustedTimer;
-      if (bustedRes.isBeingBusted) {
-        this.bustedSirenTick -= dt;
-        if (this.bustedSirenTick <= 0) {
-          this.bustedSirenTick = 0.95;
-          this.audio.playPoliceSiren();
-        }
-      } else {
-        this.bustedSirenTick = 0;
-      }
-      if (bustedRes.isBusted) {
-        this.invalidateRun();
-        this.clearHeldInputs();
-        this.player.speedKmh = 0;
-        this.player.nosActive = false;
-        this.addFloatingText(this.player.x, this.player.y - 46, 'PRESO! (BUSTED)', '#ef4444');
-        this.audio.playPoliceSiren();
-        this.audio.playHeavyImpact(1.1);
-        triggerHaptic([90, 40, 120]);
-        this.playerDestroyedInDuel = false;
-        this.lastLossByCrash = true;
-        this.finishGameOver();
-        return;
-      }
-    } else {
-      this.player.bustedTimer = 0;
-    }
-
-    // 10. Step Hazards, Tossed Cones, Repair Wrenches & Fuel Canisters
-    for (let i = this.hazards.length - 1; i >= 0; i--) {
-      const h = this.hazards[i];
-      if (h.tossed) {
-        h.x += (h.vx ?? 0) * dt;
-        h.y += (h.vy ?? 0) * dt + scrollPxPerSec * dt * 0.45;
-        h.spinAngle = (h.spinAngle ?? 0) + 14 * dt;
-        if (h.y > this.canvasH + 45 || h.x < -30 || h.x > CANVAS_W + 30) {
-          this.hazards.splice(i, 1);
-        }
-        continue;
-      }
-
-      h.y += scrollPxPerSec * dt;
-      const hProg = this.getProgressAtScreenY(h.y, progress, this.getEffectiveStageDistance());
-      const hBounds = getEffectiveRoadBoundsAtWorldY(
-        trackId,
-        this.getWorldYAtScreenY(h.y),
-        hProg,
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      h.x = hBounds.center + h.roadOffsetX;
-
-      // Magnetic +14px attraction for Repair / Super Repair collectibles at 400+ km/h
-      stepMagneticRepairPickup(this.player, h, hBounds.center, dt);
-
-      // Jump Ramps, Spike Strips, Roadblocks & Destructible Roadside Props
-      if (
-        !playerAirborne &&
-        h.active !== false &&
-        !h.triggered &&
-        this.player.crashTimer <= 0 &&
-        Math.abs(this.player.x - h.x) < (PLAYER_WIDTH + h.width) * 0.5 - 1 &&
-        Math.abs(this.player.y - h.y) < (PLAYER_HEIGHT + h.height) * 0.5 - 1
-      ) {
-        if (h.kind === 'jump_ramp') {
-          const launch = launchPlayerFromJumpRamp(this.player);
-          if (launch.launched) {
-            h.triggered = true;
-            this.score += JUMP_RAMP_BASE_POINTS;
-            this.highScore = Math.max(this.highScore, Math.floor(this.score));
-            this.audio.playJumpRampWhoosh();
-            triggerHaptic(22);
-            this.addFloatingText(
-              this.player.x,
-              this.player.y - 46,
-              launch.stuntFlipStarted ? 'STUNT FLIP 360°!' : `SALTO RAMPA! +${JUMP_RAMP_BASE_POINTS}`,
-              launch.stuntFlipStarted ? '#fde047' : '#38bdf8'
-            );
-            for (let p = 0; p < 10; p++) {
-              this.spawnParticle(
-                h.x + (Math.random() - 0.5) * 20,
-                h.y,
-                (Math.random() - 0.5) * 55,
-                80 + Math.random() * 60,
-                0.28,
-                3,
-                p % 2 === 0 ? '#facc15' : '#38bdf8',
-                'spark'
-              );
-            }
-          }
-          continue;
-        }
-        if (h.kind === 'spike_strip') {
-          h.triggered = true;
-          h.active = false;
-          this.player.tirePunctureTimer = SPIKE_STRIP_PUNCTURE_SEC;
-          this.audio.playTirePuncture();
-          this.shakeTrauma = Math.max(this.shakeTrauma, 0.42);
-          triggerHaptic([35, 18, 35]);
-          this.addFloatingText(this.player.x, this.player.y - 46, 'PNEUS FURADOS! 3s', '#f87171');
-          for (let p = 0; p < 12; p++) {
-            const ang = (Math.PI * 2 * p) / 12;
-            this.spawnParticle(
-              this.player.x,
-              this.player.y + 10,
-              Math.cos(ang) * 65,
-              Math.sin(ang) * 45 + 40,
-              0.3,
-              2,
-              p % 2 === 0 ? '#e2e8f0' : '#f97316',
-              'spark'
-            );
-          }
-          continue;
-        }
-        if (h.kind === 'roadblock') {
-          this.registerChaosEvent('roadblock_smash');
-          const side: -1 | 1 = h.x >= this.player.x ? 1 : -1;
-          const kickDir: -1 | 1 = -side as -1 | 1;
-          h.active = false;
-          h.triggered = true;
-          h.tossed = true;
-          h.vx = side * 195;
-          h.vy = -125;
-          h.spinAngle = 0;
-          this.player.speedKmh = Math.max(48, this.player.speedKmh * 0.68);
-          this.player.nosActive = false;
-          this.player.nitroChainCount = 0;
-          this.player.recoilVx = kickDir * 142;
-          this.player.recoilTimer = 0.22;
-          this.player.driftAngle = kickDir * 0.72;
-          this.player.skidDir = kickDir;
-          this.player.skidTimer = Math.max(this.player.skidTimer, 0.65);
-          this.applyTimeAttackPenalty(1.5, 'BARREIRA');
-          this.vfxImpactSeq += 1;
-          this.vfxImpactSide = side;
-          this.audio.playHeavyImpact(0.95);
-          this.shakeTrauma = Math.max(this.shakeTrauma, 0.58);
-          triggerHaptic([45, 20, 45]);
-          this.spawnFlyingDebris(h.x, h.y, '#f97316', 4);
-          const barricadeDamage = computePoliceCombatDamageToPlayer({
-            starLevel: effectiveStarLevel,
-            contactKind: 'roadblock',
-            playerMaxHp: this.player.maxHp ?? PLAYER_MAX_HP,
-          });
-          const dealt = this.applyPlayerHpDamage(barricadeDamage, 'combat');
-          this.addFloatingText(
-            this.player.x,
-            this.player.y - 46,
-            dealt > 0 ? `BLOQUEIO! -${dealt} HP` : 'BLOQUEIO! -32% VEL',
-            '#fb923c'
-          );
-          if (this.playerDestroyedInDuel) return;
-          continue;
-        }
-        if (
-          h.kind === 'roadside_sign' ||
-          h.kind === 'roadside_barrel' ||
-          h.kind === 'roadside_hydrant'
-        ) {
-          if (this.player.speedKmh > getCarMaxSpeedKmh(this.settings.carId, carProfile) * 0.8) {
-            this.registerChaosEvent('high_speed_prop_smash');
-          }
-          const side: -1 | 1 = h.roadOffsetX >= 0 ? 1 : -1;
-          h.active = false;
-          h.triggered = true;
-          h.tossed = true;
-          h.vx = side * (175 + Math.random() * 65);
-          h.vy = -115 - Math.random() * 45;
-          h.spinAngle = 0;
-          this.player.speedKmh = Math.max(45, this.player.speedKmh * 0.98);
-          const pts =
-            h.kind === 'roadside_hydrant'
-              ? ROADSIDE_HYDRANT_POINTS
-              : h.kind === 'roadside_barrel'
-                ? ROADSIDE_BARREL_POINTS
-                : ROADSIDE_SIGN_POINTS;
-          const lbl =
-            h.kind === 'roadside_hydrant'
-              ? `HIDRANTE! +${pts}`
-              : h.kind === 'roadside_barrel'
-                ? `BARRIL! +${pts}`
-                : `PLACA! +${pts}`;
-          this.score += pts;
-          this.highScore = Math.max(this.highScore, Math.floor(this.score));
-          this.audio.playRoadsideSmash();
-          this.shakeTrauma = Math.max(this.shakeTrauma, 0.14);
-          this.addFloatingText(h.x, h.y - 24, lbl, h.kind === 'roadside_hydrant' ? '#38bdf8' : '#fde047');
-          const debrisColor =
-            h.kind === 'roadside_hydrant'
-              ? '#ef4444'
-              : h.kind === 'roadside_barrel'
-                ? '#ea580c'
-                : '#facc15';
-          this.spawnFlyingDebris(h.x, h.y, debrisColor, 2);
-          const pCount = h.kind === 'roadside_hydrant' ? 14 : 7;
-          for (let p = 0; p < pCount; p++) {
-            const ang = (Math.PI * 2 * p) / pCount;
-            const isWater = h.kind === 'roadside_hydrant';
-            this.spawnParticle(
-              h.x,
-              h.y,
-              Math.cos(ang) * (isWater ? 55 : 70) + side * 25,
-              Math.sin(ang) * (isWater ? 75 : 50) - (isWater ? 35 : 0),
-              isWater ? 0.45 : 0.24,
-              isWater ? 3 : 2,
-              isWater ? (p % 2 === 0 ? '#38bdf8' : '#e0f2fe') : p % 2 === 0 ? '#fde047' : '#f97316',
-              isWater ? 'nos' : 'spark'
-            );
-          }
-          continue;
-        }
-      }
-
-      // Skip ground-only oil/cone hazards while airborne (z > 0), still allow pickups
-      const hOutcome =
-        playerAirborne && (h.kind === 'oil' || h.kind === 'cone')
-          ? 'none'
-          : resolveHazardCollision(this.player, h);
-      if (hOutcome === 'fuel_can_pickup') {
-        h.active = false;
-        h.triggered = true;
-        this.player.fuel = 100;
-        this.hazards.splice(i, 1);
-        continue;
-      } else if (hOutcome === 'repair_pickup') {
-        h.active = false;
-        h.triggered = true;
-        const repairAmount = Math.max(
-          Math.round(campaignCfg.repairHealHp * 1.35),
-          Math.round((this.player.maxHp ?? PLAYER_MAX_HP) * 0.28)
-        );
-        this.applyPlayerRecovery(repairAmount, { triggerAura: true, auraDuration: 0.85 });
-        this.score += 350;
-        this.highScore = Math.max(this.highScore, Math.floor(this.score));
-        this.audio.playRepairPickup(false);
-        this.addFloatingText(
-          this.player.x,
-          this.player.y - 45,
-          `REPARO! +${repairAmount} HP`,
-          '#00ff88'
-        );
-        for (let p = 0; p < 14; p++) {
-          const ang = (Math.PI * 2 * p) / 14;
-          this.spawnParticle(
-            this.player.x,
-            this.player.y,
-            Math.cos(ang) * (55 + Math.random() * 45),
-            Math.sin(ang) * (55 + Math.random() * 45),
-            0.38,
-            3,
-            p % 2 === 0 ? '#00ff88' : '#22d3ee',
-            'spark'
-          );
-        }
-        this.hazards.splice(i, 1);
-        continue;
-      } else if (hOutcome === 'super_repair_pickup') {
-        h.active = false;
-        h.triggered = true;
-        const superRepairAmount = Math.max(
-          Math.round(SUPER_REPAIR_HEAL_HP * 1.35),
-          Math.round((this.player.maxHp ?? PLAYER_MAX_HP) * 0.55)
-        );
-        this.applyPlayerRecovery(superRepairAmount, { triggerAura: true, auraDuration: 1.2 });
-        this.player.invulnTimer = Math.max(this.player.invulnTimer, SUPER_REPAIR_INVULN_SEC);
-        this.player.superRepairGlowTimer = Math.max(
-          this.player.superRepairGlowTimer ?? 0,
-          SUPER_REPAIR_INVULN_SEC
-        );
-        this.score += 750;
-        this.highScore = Math.max(this.highScore, Math.floor(this.score));
-        this.audio.playRepairPickup(true);
-        this.addFloatingText(
-          this.player.x,
-          this.player.y - 45,
-          `SUPER REPARO! +${superRepairAmount} HP`,
-          '#fde047'
-        );
-        for (let p = 0; p < 20; p++) {
-          const ang = (Math.PI * 2 * p) / 20;
-          this.spawnParticle(
-            this.player.x,
-            this.player.y,
-            Math.cos(ang) * (70 + Math.random() * 60),
-            Math.sin(ang) * (70 + Math.random() * 60),
-            0.48,
-            3,
-            p % 3 === 0 ? '#fde047' : p % 3 === 1 ? '#00ff88' : '#ffffff',
-            'spark'
-          );
-        }
-        this.hazards.splice(i, 1);
-        continue;
-      } else if (hOutcome === 'oil_skid') {
-        h.active = false;
-        h.triggered = true;
-        const oilFx = applyOilSlickEffect(this.player, bounds.center);
-        this.player.vx = oilFx.vx;
-        this.player.oilSlipTimer = oilFx.oilSlipTimer;
-        this.player.speedKmh = oilFx.speedKmh;
-        this.audio.playSkid();
-        this.shakeTrauma = Math.max(this.shakeTrauma, 0.25);
-        triggerHaptic([20, 15, 20]);
-        this.addFloatingText(this.player.x, this.player.y - 45, 'ÓLEO! -10% VEL', '#facc15');
-      } else if (hOutcome === 'cone_toss') {
-        if (this.player.speedKmh > getCarMaxSpeedKmh(this.settings.carId, carProfile) * 0.8) {
-          this.registerChaosEvent('high_speed_prop_smash');
-        }
-        const side: -1 | 1 = h.x >= this.player.x ? 1 : -1;
-        const kickDir: -1 | 1 = -side as -1 | 1;
-        h.active = false;
-        h.tossed = true;
-        h.triggered = true;
-        h.vx = side * (165 + Math.random() * 55);
-        h.vy = -105;
-        h.spinAngle = 0;
-        this.player.speedKmh = Math.max(45, this.player.speedKmh * 0.78);
-        if (this.player.invulnTimer <= 0) {
-          this.player.nosActive = false;
-          this.player.nitroChainCount = 0;
-          this.player.recoilVx = kickDir * 112;
-          this.player.recoilTimer = 0.18;
-          this.player.driftAngle = clamp((this.player.driftAngle ?? 0) + kickDir * 0.48, -1, 1);
-          if (this.player.speedKmh > 195) {
-            this.player.skidDir = kickDir;
-            this.player.skidTimer = Math.max(this.player.skidTimer, 0.44);
-          }
-          this.applyTimeAttackPenalty(0.8, 'CONE');
-        }
-        this.audio.playConeToss();
-        this.triggerDirectionalShake(kickDir, 0, 0.34);
-        triggerHaptic([24, 12, 24]);
-        this.addFloatingText(this.player.x, this.player.y - 45, 'CONE! -22% VEL', '#fb923c');
-      }
-
-      if (h.y > this.canvasH + 50) {
-        this.hazards.splice(i, 1);
-      }
-    }
+    // Legacy systems (civilian traffic, police, EMP heli, oil slicks, barrels/hazards, Nemesis Duel, rivals) removed for solo mode
+    this.empHeli.active = false;
+    this.empHeli.warningTimer = 0;
+    this.empHeli.retreating = false;
+    this.finalHeliRetreatY = -220;
+    this.traffic.length = 0;
+    this.hazards.length = 0;
+    this.player.bustedTimer = 0;
+    this.player.tirePunctureTimer = 0;
+    this.player.empTimer = 0;
+    this.player.oilSlipTimer = 0;
+
+    // Nemesis, Rival Boss & Ranking Rivals update loops removed for solo mode
+
+    // Traffic & Police update/collision loops removed for solo mode
+
+    // Near-Miss, Police Busted & Hazards update loops removed for solo mode
 
     // 11. Scroll & Fade Skid Marks, Floating Texts, Particles
     for (let i = this.skidMarks.length - 1; i >= 0; i--) {
@@ -10110,23 +6621,12 @@ export class RoadFighterEngine {
     stepArcadeExplosions(this.arcadeExplosions, dt, scrollPxPerSec);
     stepDrivingVisualEffects(this.drivingFlowState, dt);
 
-    // 12. Audio Engine Update (continuous NOS turbine + BGM context; low-fuel pulse disabled)
+    // 12. Audio Engine Update (continuous NOS turbine + clean solo BGM context)
     const lowFuel = false;
-    const policeActiveNow =
-      policeCap.maxStars > 0 &&
-      this.evadeState.phase !== 'respite' &&
-      this.wantedLevel > 0 &&
-      this.traffic.some(
-        (c) =>
-          c.kind === 'police' &&
-          !c.wrecked &&
-          !c.retreating &&
-          (c.pursuitActive || (c.y > -48 && c.y < this.canvasH + 40))
-      );
     this.audio.setRaceContext({
       sector: Math.max(this.sectorCount, this.stageId),
-      wantedLevel: this.wantedLevel,
-      policeActive: policeActiveNow,
+      wantedLevel: 0,
+      policeActive: false,
     });
     const throttleActiveNow =
       !this.input.brake && (this.input.accelerate || this.input.autoGas || this.player.nosActive);
@@ -10141,36 +6641,6 @@ export class RoadFighterEngine {
       playerSkidIntensity,
       throttleActiveNow
     );
-
-    const jammerStep = stepJammerState({
-      state: this.jammerState,
-      dt,
-      player: this.player,
-      traffic: this.traffic,
-      roadCenter: bounds.center,
-      roadHalfWidth: (bounds.right - bounds.left) * 0.5,
-      rewardEventsThisFrame: this.pendingStatsNearMisses + this.pendingStatsTakedowns,
-    });
-    if (jammerStep.shakeTraumaDelta > 0) {
-      this.shakeTrauma = Math.max(this.shakeTrauma, jammerStep.shakeTraumaDelta);
-    }
-    if (jammerStep.neutralizedPoliceIds.length > 0) {
-      this.policeNeutralizedCount += jammerStep.neutralizedPoliceIds.length;
-      this.pendingStatsTakedowns += jammerStep.neutralizedPoliceIds.length;
-      this.score += 1000 * jammerStep.neutralizedPoliceIds.length;
-      this.audio.playHeavyImpact(1.1);
-      this.audio.playExplosion();
-      for (let ji = 0; ji < jammerStep.neutralizedPoliceIds.length; ji++) {
-        const cop = this.traffic.find((t) => t.id === jammerStep.neutralizedPoliceIds[ji]);
-        if (cop) {
-          this.triggerArcadeVehicleExplosion(cop.x, cop.y, 1.0, ji === 0);
-        }
-      }
-      this.addFloatingText(this.player.x, this.player.y - 48, 'VIATURA NEUTRALIZADA! +1000', '#38bdf8');
-    }
-
-    // 2 passadas de resolução posicional sólida (MTV) entre TODOS os veículos ativos ANTES do render
-    this.resolveAllVehiclesMtvPass(dt, trackId, progress, bounds);
     if (this.playerDestroyedInDuel) return;
 
     // 13. Check Stage / Sector Completion & Takedown Dual Victory
@@ -10295,1037 +6765,14 @@ export class RoadFighterEngine {
   }
 
   private updateSpawners(
-    dt: number,
-    progress: number,
-    narrowed: boolean,
-    mods: ReturnType<typeof computeDifficultyModifiers>,
-    wantedMods?: WantedModifiers
+    _dt: number,
+    _progress: number,
+    _narrowed: boolean,
+    _mods: ReturnType<typeof computeDifficultyModifiers>,
+    _wantedMods?: WantedModifiers
   ): void {
-    const trackId = this.activeTrackId;
-    const stage = getTrackConfig(trackId);
-    const spawnBandBounds = getEffectiveRoadBoundsAtWorldY(
-      trackId,
-      this.getWorldYAtScreenY(-60),
-      this.getProgressAtScreenY(-60, progress, this.getEffectiveStageDistance()),
-      this.settings.mirrorMode,
-      this.effectiveSectorLevel
-    );
-    const effectiveNarrowed = narrowed || spawnBandBounds.narrowed;
-    const allowedLanes = [0, 1, 2];
-    const roadblockClearanceActive =
-      this.pendingRoadblockWarningTimer > 0 ||
-      isNearActiveRoadblock(this.traffic, this.hazards, -56, 240, 180);
-
-    const launchSafeZoneActive = isLaunchSafeTrafficZoneActive(this.launchSequence);
-    if (launchSafeZoneActive && this.traffic.length > 0) {
-      const safeTopY = this.player.y - LAUNCH_SAFE_TRAFFIC_ZONE_PX;
-      const safeBottomY = this.player.y + 40;
-      for (let i = this.traffic.length - 1; i >= 0; i--) {
-        const c = this.traffic[i];
-        if (
-          c.kind !== 'police' &&
-          c.kind !== 'fuel_car' &&
-          !c.wrecked &&
-          c.y >= safeTopY &&
-          c.y <= safeBottomY
-        ) {
-          this.traffic.splice(i, 1);
-        }
-      }
-    }
-
-    const isSpawnInRightRepairBay = (spawnY: number): boolean => {
-      if (this.settings.mode === 'time_attack') return false;
-      const distAtSpawn =
-        this.distanceMeters + (this.player.y - spawnY) / PITSTOP_PIXELS_PER_METER;
-      return isDistanceNearPitStopRightZone(this.pitStopState, distAtSpawn, 22);
-    };
-
-    const pickFreeLane = (
-      spawnY: number,
-      preferLane: number,
-      jitter: number,
-      isTruck = false,
-      isCivilian = false
-    ): { lane: number; roadOffsetX: number } | null => {
-      if (isCivilian && (launchSafeZoneActive || !this.canSpawnCivilianInVerticalZone(spawnY))) {
-        return null;
-      }
-      const bayBlocksRightLane = isCivilian && isSpawnInRightRepairBay(spawnY);
-      const candidates = [preferLane, ...allowedLanes.filter((l) => l !== preferLane)];
-      for (const raw of candidates) {
-        const lane = this.settings.mirrorMode ? LANE_COUNT - 1 - raw : raw;
-        if (bayBlocksRightLane && lane === LANE_COUNT - 1) {
-          continue;
-        }
-        const maxLaneOff = effectiveNarrowed ? 38 : 50;
-        const off = clamp(laneToRoadOffset(lane) + (effectiveNarrowed ? jitter * 0.25 : jitter), -maxLaneOff, maxLaneOff);
-        if (
-          isCivilian &&
-          this.wouldCivilianSpawnCreateWall(spawnY, [lane], allowedLanes, isTruck)
-        ) {
-          continue;
-        }
-        if (canSpawnInLane(this.traffic, spawnY, lane, off, this.hazards, isTruck, allowedLanes)) {
-          return { lane, roadOffsetX: off };
-        }
-      }
-      return null;
-    };
-
-    const spawnCenter = (spawnY: number): number =>
-      getRoadCenterX(
-        this.getWorldYAtScreenY(spawnY),
-        trackId,
-        this.settings.mirrorMode,
-        this.getProgressAtScreenY(spawnY, progress, this.getEffectiveStageDistance()),
-        this.effectiveSectorLevel
-      );
-
-    const sectorProg = computeSectorProgression(this.effectiveSectorLevel);
-    const isTimeAttack = this.settings.mode === 'time_attack';
-    // Passo 4C-1.1: Generic "GAS" sedan & legacy road pickups replaced by modular pitstop.ts (+GAS / +HP pickups + 33%/66% Drive-Thru Pit Stops).
-    void isTimeAttack;
-
-    const effectiveStarLevel = this.getEffectiveStarLevel(progress);
-
-    // Destructible Roadside Props (Signs, Barrels, Fire Hydrants along road shoulders)
-    this.roadsideSpawnTimer -= dt;
-    if (this.roadsideSpawnTimer <= 0 && !narrowed && this.player.speedKmh > 60) {
-      this.roadsideSpawnTimer = 0.95 + Math.random() * 0.95;
-      const side: -1 | 1 = isSpawnInRightRepairBay(-26) ? -1 : Math.random() < 0.5 ? -1 : 1;
-      const shoulderBounds = getEffectiveRoadBoundsAtWorldY(
-        trackId,
-        this.getWorldYAtScreenY(-26),
-        this.getProgressAtScreenY(-26, progress, this.getEffectiveStageDistance()),
-        this.settings.mirrorMode,
-        this.effectiveSectorLevel
-      );
-      const halfW = (shoulderBounds.right - shoulderBounds.left) * 0.5;
-      const propOffset = side * Math.max(48, halfW - 6);
-      const propRoll = Math.random();
-      const propKind =
-        propRoll < 0.36
-          ? 'roadside_sign'
-          : propRoll < 0.72
-            ? 'roadside_barrel'
-            : 'roadside_hydrant';
-      const overlaps = this.hazards.some(
-        (h) => h.active !== false && Math.abs(h.y - -26) < 34 && Math.abs(h.roadOffsetX - propOffset) < 20
-      );
-      if (!overlaps) {
-        this.hazards.push({
-          id: this.nextEntityId++,
-          kind: propKind,
-          x: shoulderBounds.center + propOffset,
-          roadOffsetX: propOffset,
-          y: -26,
-          width: 14,
-          height: 16,
-          active: true,
-          triggered: false,
-        });
-      }
-    }
-
-    // Jump Ramps on scenic/stunt tracks (yellow/black striped ramps granting aerial invulnerability + 360° Nitro Flip)
-    if (trackSupportsJumpRamps(trackId, stage.hasJumpRamps) && !narrowed && progress < 0.92) {
-      this.jumpRampCooldown -= dt;
-      if (this.jumpRampCooldown <= 0) {
-        this.jumpRampCooldown = 7.2 + Math.random() * 4.2;
-        const rLane = allowedLanes[Math.floor(Math.random() * allowedLanes.length)];
-        const rampLane = this.settings.mirrorMode ? LANE_COUNT - 1 - rLane : rLane;
-        const rampOff = laneToRoadOffset(rampLane);
-        if (
-          isSpawnClearOfTraffic(this.traffic, rampOff, -34, 85) &&
-          !this.hazards.some((h) => Math.abs(h.y - -34) < 55)
-        ) {
-          this.hazards.push({
-            id: this.nextEntityId++,
-            kind: 'jump_ramp',
-            x: spawnCenter(-34) + rampOff,
-            roadOffsetX: rampOff,
-            y: -34,
-            width: 36,
-            height: 26,
-            active: true,
-            triggered: false,
-          });
-        }
-      }
-    }
-
-    const policeCap = this.getCurrentPoliceCap();
-    const rhythm = this.getRhythmDirectorState();
-    const activeChasersCount = this.traffic.filter(
-      (c) => c.kind === 'police' && !c.wrecked && !c.isRoadblockCruiser && !c.retreating
-    ).length;
-    const waveEffectiveStar = Math.max(
-      effectiveStarLevel,
-      policeCap.maxStars > 0 ? 1 : 0
-    ) as WantedLevel;
-    const diffProfile = computePoliceDifficultyProfile(
-      this.settings.standardDifficulty,
-      Math.max(1, waveEffectiveStar) as WantedLevel
-    );
-    const isEvadeHoldingNewSpawns =
-      this.evadeState.phase === 'evading' &&
-      activeChasersCount > 0 &&
-      this.player.speedKmh >= 135;
-    const allowPoliceMode =
-      policeCap.maxStars > 0 &&
-      effectiveStarLevel > 0 &&
-      this.evadeState.phase !== 'respite' &&
-      !isEvadeHoldingNewSpawns &&
-      !this.chaosHeatState.pursuitCalledOff;
-
-    const activeFleetRegion = resolveRegionForTrack(trackId, this.activeTrackProfile.id);
-    const regionalCulture = getRegionalTrafficCulture(activeFleetRegion);
-    cleanupRegionalTrafficDriverState(this.traffic);
-
-    const spawnPoliceCruiser = (
-      preferAhead: boolean,
-      forceInterceptor: boolean
-    ): boolean => {
-      // Escalada Policial Regional por Estrelas (★1 a ★5):
-      // - br: ★1–2 Corolla/Versa PMERJ | ★3 Hilux + XRE Motopatrulha | ★4–5 Caveirão BOPE (massa altíssima ~2.85)
-      // - us: ★1–2 Interceptor P&B | ★3 Charger/Explorer | ★4–5 SWAT Van + Interceptor
-      // - eu: ★1–2 Sedã Polizei/Polizia | ★3 Perua Turbo | ★4–5 GT Interceptador
-      // - jp: ★1–2 Keisatsu P&B | ★3 Cupê JDM | ★4–5 Wangan AWD
-      // - desert: ★1–2 4x4/SUV | ★3 SUV V8 | ★4–5 Superesportivo Policial / 4x4 Tático
-      const raceProgress =
-        this.settings.mode === 'endless'
-          ? clamp(this.totalDistanceMeters / 10000, 0, 1)
-          : clamp(progress, 0, 1);
-      const starForTier = Math.max(1, waveEffectiveStar) as WantedLevel;
-      const allowHeavyStar =
-        raceProgress >= 0.25 || this.policeWaveNumber >= 2 || starForTier >= 3
-          ? starForTier
-          : (Math.min(2, starForTier) as WantedLevel);
-      const effectiveLookupStar = forceInterceptor ? Math.max(3, allowHeavyStar) : allowHeavyStar;
-      const polSpec = pickRegionalPoliceUnitForStar(activeFleetRegion, effectiveLookupStar, false);
-      const tier: 1 | 2 | 3 | 4 =
-        polSpec.policeTier ?? (starForTier >= 4 ? 4 : starForTier === 3 ? 2 : 1);
-      const isSwat = tier === 4;
-      const isPoliceMoto = Boolean(polSpec.isMotorcycle || tier === 3);
-
-      // Nas Ondas de Patrulha, as viaturas entram pela parte INFERIOR da tela com aceleração progressiva
-      const spawnFromBehind = !preferAhead;
-      const spawnY = spawnFromBehind ? this.canvasH + 34 : -58;
-      const rawLane = allowedLanes[Math.floor(Math.random() * allowedLanes.length)];
-      const jitterX = (Math.random() - 0.5) * 10;
-      const candidates = [rawLane, ...allowedLanes.filter((l) => l !== rawLane)];
-      let slot: { lane: number; roadOffsetX: number } | null = null;
-      for (const raw of candidates) {
-        const lane = this.settings.mirrorMode ? LANE_COUNT - 1 - raw : raw;
-        const maxLaneOff = effectiveNarrowed ? 38 : 50;
-        const off = clamp(
-          laneToRoadOffset(lane) + (effectiveNarrowed ? jitterX * 0.15 : jitterX * 0.5),
-          -maxLaneOff,
-          maxLaneOff
-        );
-        if (this.wouldPoliceSpawnSealRoad(spawnY, lane, allowedLanes)) {
-          continue;
-        }
-        if (canSpawnInLane(this.traffic, spawnY, lane, off, this.hazards, isSwat, allowedLanes)) {
-          slot = { lane, roadOffsetX: off };
-          break;
-        }
-      }
-      if (!slot) return false;
-      const refPlayerSpd = Math.max(150, this.player.speedKmh);
-      const basePoliceSpeed = spawnFromBehind
-        ? Math.max(polSpec.baseSpeedKmh, refPlayerSpd * (isPoliceMoto ? 1.05 : 1.02))
-        : Math.max(
-            (polSpec.baseSpeedKmh + Math.random() * 20 + (tier === 2 || tier === 3 ? INTERCEPTOR_SPEED_BONUS_KMH : 0)) *
-              sectorProg.trafficSpeedScale,
-            refPlayerSpd * (tier === 2 || tier === 3 ? 0.96 : 0.9)
-          );
-      const explicitPoliceBaseHp =
-        polSpec.baseHp !== undefined
-          ? polSpec.baseHp * 2.4
-          : isSwat
-            ? 460
-            : tier === 2
-              ? 360
-              : isPoliceMoto
-                ? 240
-                : 320;
-      const policeHp = Math.max(
-        220,
-        Math.round(explicitPoliceBaseHp * clamp(diffProfile.durabilityScale, 0.9, 1.35))
-      );
-      const copId = this.nextEntityId++;
-      const copArchetype = assignPoliceArchetype({ policeTier: tier, isMotorcycle: isPoliceMoto });
-      const copProto: TrafficCar = {
-        id: copId,
-        kind: 'police',
-        variant: polSpec.id,
-        policeTier: tier,
-        isMotorcycle: isPoliceMoto,
-        archetype: copArchetype.archetype,
-        archetypeIntensity: copArchetype.archetypeIntensity,
-        x: spawnCenter(spawnY) + slot.roadOffsetX,
-        roadOffsetX: slot.roadOffsetX,
-        y: spawnY,
-        width: polSpec.width,
-        height: polSpec.height,
-        lane: slot.lane,
-        targetLane: slot.lane,
-        speedKmh: basePoliceSpeed,
-        signalDir: 0,
-        signalTimer: 0,
-        changingLane: false,
-        hasChangedLane: true,
-        nearMissed: false,
-        pursuitActive: true,
-        flashPhase: Math.random() * Math.PI * 2,
-        hp: policeHp,
-        maxHp: policeHp,
-        durabilityCalibrated: true,
-        combatMass: polSpec.mass,
-        damageSeed: copId,
-        hitCooldown: 0,
-        hitFlashTimer: 0,
-        reactionTimer: isPoliceMoto ? 0.16 : 0.24,
-        pitLungeCooldown: (isPoliceMoto ? 1.05 : 1.35) * diffProfile.lungeCooldownScale,
-      };
-      const copVis = this.getTrafficVisualHitbox(copProto);
-      copProto.width = copVis.w;
-      copProto.height = copVis.h;
-      this.traffic.push(copProto);
-      if (spawnFromBehind) {
-        this.triggerPolicePursuitAlert();
-      }
-      return true;
-    };
-
-    // 2★+ Dynamic Police Roadblocks (requires policeCap.allowHeavyBlocks; pausado pelo Diretor de Ritmo durante Nêmesis ou Pit Stop)
-    if (
-      allowPoliceMode &&
-      !rhythm.nemesisActive &&
-      policeCap.allowHeavyBlocks &&
-      effectiveStarLevel >= 2 &&
-      !narrowed &&
-      !isNearPitStopZone(this.pitStopState, this.distanceMeters) &&
-      progress < 0.91
-    ) {
-      if (this.pendingRoadblockWarningTimer > 0) {
-        this.pendingRoadblockWarningTimer -= dt;
-        if (this.pendingRoadblockWarningTimer <= 0) {
-          this.pendingRoadblockWarningTimer = 0;
-          const openRawLane = allowedLanes[Math.floor(Math.random() * allowedLanes.length)];
-          const openLane = this.settings.mirrorMode ? LANE_COUNT - 1 - openRawLane : openRawLane;
-          const openOff = laneToRoadOffset(openLane);
-          const blockedRawLanes = allowedLanes.filter((l) => l !== openRawLane);
-          const cruiserCount = Math.min(blockedRawLanes.length, effectiveStarLevel >= 3 ? 2 : 1);
-          const chosenBlockRaw = blockedRawLanes.slice(0, cruiserCount);
-          const spawnY = -46;
-          // Guide any lingering upper-screen civilian vehicle into the open gap lane so roadblock cruisers never spawn on top of or trap it
-          for (let ci = 0; ci < this.traffic.length; ci++) {
-            const civ = this.traffic[ci];
-            if (civ.kind === 'police' || civ.wrecked) continue;
-            if (civ.y >= spawnY - 75 && civ.y <= spawnY + 150) {
-              civ.lane = openLane;
-              civ.targetLane = openLane;
-              civ.roadOffsetX = openOff;
-              civ.x = spawnCenter(civ.y) + openOff;
-              civ.changingLane = false;
-              civ.signalDir = 0;
-            }
-          }
-          const roadblockGroupId = this.nextEntityId++;
-          for (let bi = 0; bi < chosenBlockRaw.length; bi++) {
-            const bRaw = chosenBlockRaw[bi];
-            const bLane = this.settings.mirrorMode ? LANE_COUNT - 1 - bRaw : bRaw;
-            const bOff = laneToRoadOffset(bLane);
-            const blockSpec = pickRegionalPoliceUnitForStar(
-              activeFleetRegion,
-              effectiveStarLevel >= 3 && bi === 1 ? Math.max(4, effectiveStarLevel) : effectiveStarLevel,
-              true
-            );
-            const tier: 1 | 2 | 4 =
-              blockSpec.policeTier === 4 ? 4 : blockSpec.policeTier === 2 ? 2 : 1;
-            const explicitBlockBaseHp = tier === 4 ? 440 : 290;
-            const blockHp = Math.max(
-              240,
-              Math.round(explicitBlockBaseHp * clamp(diffProfile.durabilityScale, 0.9, 1.25))
-            );
-            const blockId = this.nextEntityId++;
-            const blockArchetype = assignPoliceArchetype({ policeTier: tier });
-            const blockProto: TrafficCar = {
-              id: blockId,
-              kind: 'police',
-              variant: blockSpec.id,
-              policeTier: tier,
-              archetype: blockArchetype.archetype,
-              archetypeIntensity: blockArchetype.archetypeIntensity,
-              x: spawnCenter(spawnY) + bOff,
-              roadOffsetX: bOff,
-              y: spawnY,
-              width: blockSpec.width,
-              height: blockSpec.height,
-              lane: bLane,
-              targetLane: bLane,
-              speedKmh: 0,
-              signalDir: 0,
-              signalTimer: 0,
-              changingLane: false,
-              hasChangedLane: true,
-              nearMissed: true,
-              pursuitActive: true,
-              flashPhase: bi * 1.4,
-              hp: blockHp,
-              maxHp: blockHp,
-              durabilityCalibrated: true,
-              combatMass: blockSpec.mass,
-              damageSeed: blockId,
-              isRoadblockCruiser: true,
-              roadblockGroupId,
-              roadblockAngle: (bi % 2 === 0 ? 1 : -1) * 0.42,
-              hitCooldown: 0,
-              hitFlashTimer: 0,
-            };
-            const blockVis = this.getTrafficVisualHitbox(blockProto);
-            blockProto.width = blockVis.w;
-            blockProto.height = blockVis.h;
-            this.traffic.push(blockProto);
-            // Tactical edge cones flanking the outer side of the roadblock (never in lane centers or blocking the open gap)
-            const rbBounds = getEffectiveRoadBoundsAtWorldY(
-              trackId,
-              this.getWorldYAtScreenY(spawnY + 14),
-              this.getProgressAtScreenY(spawnY + 14, progress, this.getEffectiveStageDistance()),
-              this.settings.mirrorMode,
-              this.effectiveSectorLevel
-            );
-            const rbHalfW = (rbBounds.right - rbBounds.left) * 0.5;
-            const openOff = laneToRoadOffset(openLane);
-            const dirAwayFromGap = bOff < openOff ? -1 : 1;
-            const coneOff = clamp(bOff + dirAwayFromGap * 19, -(rbHalfW - 8), rbHalfW - 8);
-            const clearOfOpenGap = Math.abs(coneOff - openOff) >= LANE_WIDTH * 0.72;
-            const nearAnyLaneCenter = [0, 1, 2].some(
-              (l) => Math.abs(coneOff - laneToRoadOffset(l)) < 11
-            );
-            if (clearOfOpenGap && !nearAnyLaneCenter) {
-              this.hazards.push({
-                id: this.nextEntityId++,
-                kind: 'cone',
-                x: rbBounds.center + coneOff,
-                roadOffsetX: coneOff,
-                y: spawnY + 14,
-                width: 14,
-                height: 16,
-                active: true,
-                triggered: false,
-              });
-            }
-          }
-          // Extra spike strip in 1 blocked lane at 3★+ (consults allowSpikes & Campaign 1-special + 8s interval)
-          const hasActiveHeliOrSpikes =
-            (this.empHeli.active && !this.empHeli.retreating) ||
-            this.hazards.some((h) => h.kind === 'spike_strip' && !h.triggered);
-          if (
-            policeCap.allowSpikes &&
-            effectiveStarLevel >= 3 &&
-            canTriggerCampaignSpecialAttack({
-              mode: this.settings.mode,
-              hasActiveSpecial: hasActiveHeliOrSpikes,
-              cooldownSec: this.campaignSpecialAttackCooldown,
-            })
-          ) {
-            const extraRaw = blockedRawLanes[blockedRawLanes.length - 1];
-            const extraLane = this.settings.mirrorMode ? LANE_COUNT - 1 - extraRaw : extraRaw;
-            const sOff = laneToRoadOffset(extraLane);
-            this.hazards.push({
-              id: this.nextEntityId++,
-              kind: 'spike_strip',
-              x: spawnCenter(spawnY - 22) + sOff,
-              roadOffsetX: sOff,
-              y: spawnY - 22,
-              width: 42,
-              height: 10,
-              active: true,
-              triggered: false,
-            });
-            if (this.settings.mode === 'arcade') {
-              this.hadActiveCampaignSpecial = true;
-            }
-          }
-        }
-      } else {
-        this.roadblockSpawnTimer -= dt;
-        if (this.roadblockSpawnTimer <= 0) {
-          this.roadblockSpawnTimer =
-            Math.max(5.8, 11.4 - effectiveStarLevel * 1.15) * diffProfile.lungeCooldownScale +
-            Math.random() * 2.0;
-          this.pendingRoadblockWarningTimer = 1.25;
-          this.addFloatingText(this.player.x, this.player.y - 52, '⚠ BLOQUEIO À FRENTE!', '#ef4444');
-          this.audio.playPoliceSiren();
-        }
-      }
-    } else if (this.pendingRoadblockWarningTimer > 0 && (!allowPoliceMode || rhythm.nemesisActive)) {
-      this.pendingRoadblockWarningTimer = 0;
-    }
-
-    if (this.settings.mode !== 'endless' && progress > 0.96) return;
-
-    // Sistema de Ondas de Patrulha Policial integrado ao Diretor de Ritmo
-    // 1ª onda garantida após ~15–20s (ou distância equivalente), cooldown de respiro (~15–25s) só conta após escapar ou neutralizar
-    const policeWavesEnabled =
-      policeCap.maxStars > 0 &&
-      this.settings.mode !== 'time_attack' &&
-      this.evadeState.phase !== 'respite' &&
-      (this.settings.mode === 'endless' || progress < 0.91);
-    const maxLaneSafeSimultaneous = Math.max(1, Math.min(3, allowedLanes.length - 1));
-
-    if (!policeWavesEnabled) {
-      if (this.policeWavePhase === 'warning') {
-        this.policeWavePhase = 'cooldown';
-        this.policeWaveWarningTimer = 0;
-        this.policeWavePendingUnits = 0;
-        this.policeWaveCooldownTimer = Math.max(this.policeWaveCooldownTimer, 5.0);
-      } else if (this.policeWavePhase === 'active' && activeChasersCount === 0) {
-        this.enterPoliceWaveCooldown(
-          this.computePoliceWaveCooldownSec(progress, waveEffectiveStar, this.policeWaveHadUnitsOnTrack)
-        );
-      }
-    } else if (rhythm.pauseNewPoliceWaves && this.policeWavePhase !== 'active') {
-      // Diretor de Ritmo: durante Nêmesis ou zona de Pit Stop/HP, pausa/adia novas ondas para nunca empilhar eventos
-      if (this.policeWavePhase === 'warning') {
-        this.policeWavePhase = 'cooldown';
-        this.policeWaveWarningTimer = 0;
-        this.policeWavePendingUnits = 0;
-      }
-      const holdMin = rhythm.nemesisActive ? 6.5 : 3.5;
-      if (this.policeWaveCooldownTimer < holdMin) {
-        this.policeWaveCooldownTimer = holdMin;
-      }
-    } else if (this.policeWavePhase === 'cooldown') {
-      // Cooldown só conta quando não há viaturas ativas na pista
-      if (activeChasersCount === 0) {
-        this.policeWaveCooldownTimer -= dt;
-        const firstWaveDistReady =
-          this.policeWaveNumber === 0 &&
-          this.distanceMeters >= 720 &&
-          this.stageTimeSec >= 12.0;
-        if (this.policeWaveCooldownTimer <= 0 || firstWaveDistReady) {
-          // Garante nível mínimo ★1 ao disparar uma nova onda se o heat caiu para 0 antes da patrulha
-          if (this.wantedLevel === 0 || this.chaosHeatState.pursuitCalledOff) {
-            this.wantedLevel = 1;
-            this.chaosHeatState = {
-              ...this.chaosHeatState,
-              starLevel: Math.max(1, this.chaosHeatState.starLevel) as WantedLevel,
-              heat: Math.max(this.chaosHeatState.heat, POLICE_CHAOS_STAR_THRESHOLDS[1] ?? 15),
-              pursuitCalledOff: false,
-              cleanTimeSec: 0,
-              zeroHeatCalmSec: 0,
-            };
-          }
-          const launchStar = Math.max(1, this.wantedLevel) as WantedLevel;
-          const waveSize = this.computePoliceWaveSize(
-            progress,
-            launchStar,
-            allowedLanes.length,
-            diffProfile.targetActivePolice
-          );
-          this.policeWavePhase = 'warning';
-          this.policeWaveNumber += 1;
-          this.policeWaveTargetCount = waveSize;
-          this.policeWavePendingUnits = waveSize;
-          this.policeWaveWarningDuration = 2.6;
-          this.policeWaveWarningTimer = this.policeWaveWarningDuration;
-          this.policeWaveSpawnIntervalTimer = 0;
-          this.policeWaveActiveElapsedSec = 0;
-          this.policeWaveHadUnitsOnTrack = false;
-          this.policeWaveUsedFrontCut = false;
-          this.audio.playPoliceSiren();
-        }
-      }
-    } else if (this.policeWavePhase === 'warning') {
-      this.policeWaveWarningTimer -= dt;
-      if (this.policeWaveWarningTimer <= 0) {
-        this.policeWaveWarningTimer = 0;
-        this.policeWavePhase = 'active';
-        this.policeWaveSpawnIntervalTimer = 0;
-      }
-    } else if (this.policeWavePhase === 'active') {
-      this.policeWaveActiveElapsedSec += dt;
-      if (activeChasersCount > 0) {
-        this.policeWaveHadUnitsOnTrack = true;
-      }
-      if (this.policeWavePendingUnits > 0) {
-        this.policeWaveSpawnIntervalTimer -= dt;
-        const effectiveWaveSimultaneousCap = Math.min(
-          maxLaneSafeSimultaneous,
-          Math.max(1, MAX_ACTIVE_POLICE_ON_SCREEN),
-          this.policeWaveTargetCount
-        );
-        if (
-          this.policeWaveSpawnIntervalTimer <= 0 &&
-          activeChasersCount < effectiveWaveSimultaneousCap &&
-          !rhythm.nemesisActive
-        ) {
-          // Todas as viaturas das Ondas de Patrulha entram por trás (parte inferior da tela) acelerando para emparelhar
-          const boostInterceptor =
-            this.policeWaveHadUnitsOnTrack &&
-            waveEffectiveStar >= 2 &&
-            Math.random() < (waveEffectiveStar >= 3 ? 0.55 : 0.35);
-          if (spawnPoliceCruiser(false, boostInterceptor)) {
-            this.policeWavePendingUnits -= 1;
-            this.policeWaveHadUnitsOnTrack = true;
-            this.policeWaveSpawnIntervalTimer = 0.9 + Math.random() * 0.4;
-          } else {
-            this.policeWaveSpawnIntervalTimer = 0.35;
-          }
-        }
-      } else if (activeChasersCount === 0) {
-        // Todas as viaturas da onda foram neutralizadas ou despistadas -> inicia cooldown de respiro (15–25s)
-        this.enterPoliceWaveCooldown(
-          this.computePoliceWaveCooldownSec(progress, waveEffectiveStar, this.policeWaveHadUnitsOnTrack)
-        );
-      }
-    }
-
-    const profileTrafficDensity = clamp(
-      this.activeTrackProfile.trafficDensity * regionalCulture.densityMultiplier,
-      0.5,
-      1.95
-    );
-    const baseMaxTraffic = Math.max(
-      2,
-      Math.round(
-        (stage.maxTrafficOnScreen + mods.maxTrafficDelta + (wantedMods?.maxTrafficDelta ?? 0)) *
-          profileTrafficDensity
-      )
-    );
-    const maxTraffic = isTimeAttack ? Math.max(2, Math.floor(baseMaxTraffic * 0.5)) : baseMaxTraffic;
-    const activeCivilianCount = this.traffic.filter(
-      (c) => c.kind !== 'police' && c.kind !== 'fuel_car' && !c.wrecked
-    ).length;
-    const civilianMaxCap =
-      rhythm.civilianDensityScale < 0.99
-        ? Math.max(2, Math.round(maxTraffic * rhythm.civilianDensityScale))
-        : maxTraffic;
-    const canSpawnCivilian = !launchSafeZoneActive && activeCivilianCount < civilianMaxCap;
-
-    this.trafficSpawnTimer -= dt;
-    if (this.trafficSpawnTimer <= 0 && this.traffic.length < maxTraffic) {
-      const intervalScale =
-        (mods.spawnIntervalScale * (wantedMods?.spawnIntervalScale ?? 1) * (isTimeAttack ? 1.85 : 1)) /
-        profileTrafficDensity;
-      const minInt = stage.trafficIntervalMin * intervalScale;
-      const maxInt = stage.trafficIntervalMax * intervalScale;
-      this.trafficSpawnTimer = minInt + Math.random() * (maxInt - minInt);
-
-      // Diretor de Ritmo: reduz pressão do tráfego civil durante Rival do Ranking (~25%), Nêmesis, Onda Pesada ou Pit Stop/HP
-      if (rhythm.civilianDensityScale < 0.99) {
-        this.trafficSpawnTimer /= Math.max(0.55, rhythm.civilianDensityScale);
-      }
-      const roll = Math.random();
-      const rawLane = allowedLanes[Math.floor(Math.random() * allowedLanes.length)];
-      const jitterX = (Math.random() - 0.5) * 14;
-      const policeChance = 0;
-      const isNightBiome =
-        this.activeTrackProfile.ambientEffect === 'neon_night' ||
-        this.activeTrackProfile.ambientEffect === 'neon_rain' ||
-        this.activeTrackProfile.ambientEffect === 'night_urban' ||
-        this.activeTrackProfile.ambientEffect === 'night_headlights' ||
-        this.activeTrackProfile.ambientEffect === 'desert_night' ||
-        this.activeTrackProfile.ambientEffect === 'tunnel_dark';
-      {
-        if (canSpawnCivilian && !roadblockClearanceActive && roll < policeChance + 0.22) {
-          // Veículos Pesados Regionais (Caminhão Bicudo, Baú Moderno, Ônibus Carioca, Step Van, Carreta Bicuda, Cara-Chata, Isuzu/Dekotora Noturno, Road Train/Tanque)
-          const regHeavy = pickRegionalFleetVehicle(activeFleetRegion, 'heavy', isNightBiome);
-          const heavyLanePlacement = computeRegionalSpawnLaneAndOffset(
-            regHeavy,
-            activeFleetRegion,
-            allowedLanes,
-            rawLane,
-            this.settings.mirrorMode,
-            effectiveNarrowed
-          );
-          const preferredHeavyRawLane = this.settings.mirrorMode
-            ? LANE_COUNT - 1 - heavyLanePlacement.lane
-            : heavyLanePlacement.lane;
-          const isTankerTruck = Boolean(regHeavy.isTankerOrRoadTrain) || Math.random() < 0.22;
-          const isBusUnit = Boolean(regHeavy.isBus);
-
-          let spawnedTruckLane: number | null = null;
-          let spawnedTruckFinalSpeed =
-            computeOrganicSpawnSpeedKmh(
-              regHeavy,
-              activeFleetRegion,
-              heavyLanePlacement.lane,
-              this.settings.mirrorMode
-            ) * sectorProg.trafficSpeedScale;
-
-          const slot = pickFreeLane(-76, preferredHeavyRawLane, 0, true, true);
-          if (slot) {
-            spawnedTruckFinalSpeed = computeLaneVariedTrafficSpeed({
-              baseSpeedKmh: spawnedTruckFinalSpeed,
-              lane: slot.lane,
-              spawnY: -76,
-              roadOffsetX: slot.roadOffsetX,
-              isTruck: true,
-              isMotorcycle: false,
-              mirrorMode: this.settings.mirrorMode,
-              activeTraffic: this.traffic,
-            });
-            const truckId = this.nextEntityId++;
-            const truckArchetype = assignCivilianArchetype();
-            const truckProto: TrafficCar = {
-              id: truckId,
-              kind: 'truck',
-              variant: regHeavy.id,
-              isTanker: isTankerTruck,
-              isArticulatedBus: isBusUnit,
-              combatMass: regHeavy.mass,
-              archetype: truckArchetype.archetype,
-              archetypeIntensity: truckArchetype.archetypeIntensity,
-              archetypeTimer: truckArchetype.archetypeTimer,
-              x: spawnCenter(-76) + slot.roadOffsetX,
-              roadOffsetX: slot.roadOffsetX,
-              y: -76,
-              width: regHeavy.width,
-              height: regHeavy.height,
-              lane: slot.lane,
-              targetLane: slot.lane,
-              speedKmh: spawnedTruckFinalSpeed,
-              baseSpeedKmh: spawnedTruckFinalSpeed,
-              signalDir: 0,
-              signalTimer: 0,
-              changingLane: false,
-              hasChangedLane: true,
-              nearMissed: false,
-              pursuitActive: false,
-              flashPhase: 0,
-              heavyOvertakeEligible: false,
-            };
-            const vis = this.getTrafficVisualHitbox(truckProto);
-            truckProto.width = vis.w;
-            truckProto.height = vis.h;
-            this.traffic.push(truckProto);
-            spawnedTruckLane = slot.lane;
-          }
-
-          // Sector 3+ Convoy Formations (truck + regional car in nearby lane; skipped in narrowed stretches)
-          if (
-            !effectiveNarrowed &&
-            spawnedTruckLane !== null &&
-            this.traffic.length < maxTraffic &&
-            activeCivilianCount + 1 < civilianMaxCap &&
-            sectorProg.convoyChance > 0 &&
-            Math.random() < sectorProg.convoyChance
-          ) {
-            const convoySlot = pickConvoyCompanionSlot(
-              spawnedTruckLane,
-              -76,
-              allowedLanes,
-              this.traffic,
-              this.hazards,
-              this.settings.mirrorMode
-            );
-            if (
-              convoySlot &&
-              !(isSpawnInRightRepairBay(convoySlot.spawnY) && convoySlot.lane === LANE_COUNT - 1) &&
-              this.canSpawnCivilianInVerticalZone(convoySlot.spawnY) &&
-              !this.wouldCivilianSpawnCreateWall(
-                convoySlot.spawnY,
-                [convoySlot.lane],
-                allowedLanes,
-                false
-              )
-            ) {
-              const compSpec = pickRegionalFleetVehicle(activeFleetRegion, 'light_any', isNightBiome);
-              const isRacer = compSpec.trafficKind === 'blue' && compSpec.category === 'civil_modern';
-              const compHp = isRacer ? getUnifiedOpponentMaxHp('street_racer') : 70;
-              const compOrganicBase = computeOrganicSpawnSpeedKmh(
-                compSpec,
-                activeFleetRegion,
-                convoySlot.lane,
-                this.settings.mirrorMode
-              );
-              const compSpeed = computeLaneVariedTrafficSpeed({
-                baseSpeedKmh: Math.max(compOrganicBase, spawnedTruckFinalSpeed + 10 + Math.random() * 14),
-                lane: convoySlot.lane,
-                spawnY: convoySlot.spawnY,
-                roadOffsetX: convoySlot.roadOffsetX,
-                isTruck: false,
-                isMotorcycle: false,
-                mirrorMode: this.settings.mirrorMode,
-                activeTraffic: this.traffic,
-              });
-              const entityId = this.nextEntityId++;
-              const compArchetype = assignCivilianArchetype();
-              const compProto: TrafficCar = {
-                id: entityId,
-                kind: compSpec.trafficKind,
-                variant: compSpec.id,
-                hasSiren: false,
-                isStreetRacer: isRacer,
-                durabilityCalibrated: isRacer,
-                hp: compHp,
-                maxHp: compHp,
-                combatMass: compSpec.mass,
-                damageSeed: entityId,
-                archetype: compArchetype.archetype,
-                archetypeIntensity: compArchetype.archetypeIntensity,
-                archetypeTimer: compArchetype.archetypeTimer,
-                x: spawnCenter(convoySlot.spawnY) + convoySlot.roadOffsetX,
-                roadOffsetX: convoySlot.roadOffsetX,
-                y: convoySlot.spawnY,
-                width: compSpec.width,
-                height: compSpec.height,
-                lane: convoySlot.lane,
-                targetLane: convoySlot.lane,
-                speedKmh: compSpeed,
-                baseSpeedKmh: compSpeed,
-                signalDir: 0,
-                signalTimer: 0,
-                changingLane: false,
-                hasChangedLane: false,
-                laneChangeCooldown: compSpec.category === 'taxi' ? 2.2 + Math.random() * 2.5 : 5 + Math.random() * 5,
-                nearMissed: false,
-                pursuitActive: false,
-                flashPhase: Math.random() * 10,
-              };
-              const vis = this.getTrafficVisualHitbox(compProto);
-              compProto.width = vis.w;
-              compProto.height = vis.h;
-              this.traffic.push(compProto);
-            }
-          }
-        } else if (
-          canSpawnCivilian &&
-          !roadblockClearanceActive &&
-          roll < policeChance + (activeFleetRegion === 'br' ? 0.40 : 0.34)
-        ) {
-          // Motos Regionais Ágeis (Honda CG / XRE no corredor no Brasil, Cruiser nos EUA, Scooter/Naked na Europa, Esportiva/Entrega no Japão, Big Trail no Deserto)
-          const motoSpec = pickRegionalFleetVehicle(activeFleetRegion, 'moto', isNightBiome);
-          const slot = pickFreeLane(-46, rawLane, jitterX, false, true);
-          if (slot) {
-            const motoLaneSetup = computeRegionalSpawnLaneAndOffset(
-              motoSpec,
-              activeFleetRegion,
-              allowedLanes,
-              this.settings.mirrorMode ? LANE_COUNT - 1 - slot.lane : slot.lane,
-              this.settings.mirrorMode,
-              effectiveNarrowed
-            );
-            const finalMotoOffset = motoLaneSetup.ridingCorredor
-              ? motoLaneSetup.roadOffsetX
-              : slot.roadOffsetX;
-            const motoHp = getUnifiedOpponentMaxHp('motorcycle');
-            const organicMotoBase =
-              computeOrganicSpawnSpeedKmh(
-                motoSpec,
-                activeFleetRegion,
-                slot.lane,
-                this.settings.mirrorMode
-              ) * sectorProg.trafficSpeedScale;
-            const motoSpeed = computeLaneVariedTrafficSpeed({
-              baseSpeedKmh: organicMotoBase,
-              lane: slot.lane,
-              spawnY: -46,
-              roadOffsetX: finalMotoOffset,
-              isTruck: false,
-              isMotorcycle: true,
-              mirrorMode: this.settings.mirrorMode,
-              activeTraffic: this.traffic,
-            });
-            const entityId = this.nextEntityId++;
-            const motoArchetype = assignCivilianArchetype();
-            const motoProto: TrafficCar = {
-              id: entityId,
-              kind: motoSpec.trafficKind,
-              variant: motoSpec.id,
-              isMotorcycle: true,
-              isStreetRacer: true,
-              durabilityCalibrated: true,
-              hp: motoHp,
-              maxHp: motoHp,
-              combatMass: motoSpec.mass,
-              damageSeed: entityId,
-              archetype: motoArchetype.archetype,
-              archetypeIntensity: motoArchetype.archetypeIntensity,
-              archetypeTimer: motoArchetype.archetypeTimer,
-              motoWeaveTimer: 0.9 + Math.random() * 1.1,
-              motoWeaveDir: Math.random() < 0.5 ? -1 : 1,
-              x: spawnCenter(-46) + finalMotoOffset,
-              roadOffsetX: finalMotoOffset,
-              y: -46,
-              width: motoSpec.width,
-              height: motoSpec.height,
-              lane: slot.lane,
-              targetLane: slot.lane,
-              speedKmh: motoSpeed,
-              baseSpeedKmh: motoSpeed,
-              signalDir: 0,
-              signalTimer: 0,
-              changingLane: false,
-              hasChangedLane: true,
-              nearMissed: false,
-              pursuitActive: false,
-              flashPhase: Math.random() * 10,
-            };
-            const vis = this.getTrafficVisualHitbox(motoProto);
-            motoProto.width = vis.w;
-            motoProto.height = vis.h;
-            this.traffic.push(motoProto);
-          }
-        } else if (canSpawnCivilian && !roadblockClearanceActive) {
-          // Frotas Regionais Civis (Táxis Spin/Cobalt/Corolla/Versa/Crown Vic/Crown Comfort, Clássicos Gol/Uno/Kombi/Kei Van/4x4 e Nova Geração SUVs/Peruas Autobahn/Cupês JDM)
-          const civSpec = pickRegionalFleetVehicle(activeFleetRegion, 'light_any', isNightBiome);
-          const civLanePref = computeRegionalSpawnLaneAndOffset(
-            civSpec,
-            activeFleetRegion,
-            allowedLanes,
-            rawLane,
-            this.settings.mirrorMode,
-            effectiveNarrowed
-          );
-          const preferredRaw = this.settings.mirrorMode
-            ? LANE_COUNT - 1 - civLanePref.lane
-            : civLanePref.lane;
-          const slot = pickFreeLane(-56, preferredRaw, jitterX, false, true);
-          if (slot) {
-            const finalKind = civSpec.trafficKind;
-            const isRacer = finalKind === 'blue' && civSpec.category === 'civil_modern';
-            const civHp = isRacer ? getUnifiedOpponentMaxHp('street_racer') : 70;
-            const organicCivBase =
-              computeOrganicSpawnSpeedKmh(
-                civSpec,
-                activeFleetRegion,
-                slot.lane,
-                this.settings.mirrorMode
-              ) * sectorProg.trafficSpeedScale;
-            const civSpeed = computeLaneVariedTrafficSpeed({
-              baseSpeedKmh: organicCivBase,
-              lane: slot.lane,
-              spawnY: -56,
-              roadOffsetX: slot.roadOffsetX,
-              isTruck: false,
-              isMotorcycle: false,
-              mirrorMode: this.settings.mirrorMode,
-              activeTraffic: this.traffic,
-            });
-            const entityId = this.nextEntityId++;
-            const civArchetype = assignCivilianArchetype();
-            const civProto: TrafficCar = {
-              id: entityId,
-              kind: finalKind,
-              variant: civSpec.id,
-              hasSiren: false,
-              isStreetRacer: isRacer,
-              durabilityCalibrated: isRacer,
-              hp: civHp,
-              maxHp: civHp,
-              combatMass: civSpec.mass,
-              damageSeed: entityId,
-              archetype: civArchetype.archetype,
-              archetypeIntensity: civArchetype.archetypeIntensity,
-              archetypeTimer: civArchetype.archetypeTimer,
-              x: spawnCenter(-56) + slot.roadOffsetX,
-              roadOffsetX: slot.roadOffsetX,
-              y: -56,
-              width: civSpec.width,
-              height: civSpec.height,
-              lane: slot.lane,
-              targetLane: slot.lane,
-              speedKmh: civSpeed,
-              baseSpeedKmh: civSpeed,
-              signalDir: 0,
-              signalTimer: 0,
-              changingLane: false,
-              hasChangedLane: false,
-              laneChangeCooldown:
-                civSpec.category === 'taxi' ? 2.0 + Math.random() * 2.5 : 4.5 + Math.random() * 5,
-              nearMissed: false,
-              pursuitActive: false,
-              flashPhase: Math.random() * 10,
-            };
-            const vis = this.getTrafficVisualHitbox(civProto);
-            civProto.width = vis.w;
-            civProto.height = vis.h;
-            this.traffic.push(civProto);
-          }
-        }
-      }
-
-      if (
-        !roadblockClearanceActive &&
-        Math.random() < stage.oilSpawnChance * mods.oilChanceScale * sectorProg.obstacleChanceScale
-      ) {
-        const spawnEdgeCones = !effectiveNarrowed && Math.random() >= 0.72;
-        if (spawnEdgeCones) {
-          // Tactical Edge Cones: grouped strictly along road edges/shoulders (never in lane centers or road center)
-          const coneBounds = getEffectiveRoadBoundsAtWorldY(
-            trackId,
-            this.getWorldYAtScreenY(-30),
-            this.getProgressAtScreenY(-30, progress, this.getEffectiveStageDistance()),
-            this.settings.mirrorMode,
-            this.effectiveSectorLevel
-          );
-          const coneHalfW = (coneBounds.right - coneBounds.left) * 0.5;
-          const outerEdgeMin = Math.abs(laneToRoadOffset(0)) + 14;
-          const side: -1 | 1 = isSpawnInRightRepairBay(-30) ? -1 : Math.random() < 0.5 ? -1 : 1;
-          const edgeOff =
-            side * clamp(coneHalfW - 9, outerEdgeMin, Math.max(outerEdgeMin, coneHalfW - 6));
-          const clusterCount = 2 + (Math.random() < 0.45 ? 1 : 0);
-          for (let ci = 0; ci < clusterCount; ci++) {
-            const cy = -30 - ci * 22;
-            const clearOfTraffic = isSpawnClearOfTraffic(this.traffic, edgeOff, cy, 42);
-            const overlapsHazard = this.hazards.some(
-              (h) => h.active !== false && Math.abs(h.y - cy) < 20 && Math.abs(h.roadOffsetX - edgeOff) < 22
-            );
-            if (clearOfTraffic && !overlapsHazard) {
-              this.hazards.push({
-                id: this.nextEntityId++,
-                kind: 'cone',
-                x: coneBounds.center + edgeOff,
-                roadOffsetX: edgeOff,
-                y: cy,
-                width: 14,
-                height: 16,
-                active: true,
-                triggered: false,
-              });
-            }
-          }
-        } else {
-          // Oil slicks can spawn in lanes or on the center dashed line (0)
-          const centerLineHazard = !effectiveNarrowed && Math.random() < 0.34;
-          let hOff = 0;
-          if (!centerLineHazard) {
-            const hRaw = allowedLanes[Math.floor(Math.random() * allowedLanes.length)];
-            const hLane = this.settings.mirrorMode ? LANE_COUNT - 1 - hRaw : hRaw;
-            hOff = laneToRoadOffset(hLane) + (effectiveNarrowed ? 0 : (Math.random() - 0.5) * 14);
-          }
-          const clearOfTraffic = isSpawnClearOfTraffic(
-            this.traffic,
-            hOff,
-            -30,
-            PICKUP_OIL_VERTICAL_CLEARANCE_PX
-          );
-          const overlapsHazard = this.hazards.some(
-            (h) => h.active !== false && Math.abs(h.y - -30) < 42 && Math.abs(h.roadOffsetX - hOff) < 28
-          );
-          if (clearOfTraffic && !overlapsHazard) {
-            this.hazards.push({
-              id: this.nextEntityId++,
-              kind: 'oil',
-              x: spawnCenter(-30) + hOff,
-              roadOffsetX: hOff,
-              y: -30,
-              width: 24,
-              height: 18,
-              active: true,
-              triggered: false,
-            });
-          }
-        }
-      }
-    }
+    this.traffic.length = 0;
+    this.hazards.length = 0;
   }
 
   private detonateExplosiveTanker(tanker: TrafficCar, directPlayerCollision = false): void {
@@ -11872,6 +7319,10 @@ export class RoadFighterEngine {
       this.settings.mode === 'endless' && !isBonus
         ? this.totalDistanceMeters
         : this.distanceMeters;
+    const isRioSnap = isRioCircuitTrack(trackId);
+    if (isRioSnap) {
+      sampleRioSectorInto(this.rioSectorScratch, this.distanceMeters);
+    }
 
     const snapshot: HudSnapshot & {
       isRunValid: boolean;
@@ -11885,6 +7336,13 @@ export class RoadFighterEngine {
       stageId: this.stageId,
       bonusTrackId: this.settings.bonusTrackId,
       stageName: stage.name,
+      currentLap: isRioSnap ? Math.min(RIO_TOTAL_LAPS, this.rioCurrentLap) : undefined,
+      totalLaps: isRioSnap ? RIO_TOTAL_LAPS : undefined,
+      currentLapTimeSec: isRioSnap ? Math.max(0, this.stageTimeSec - this.rioLapStartTimeSec) : undefined,
+      bestLapTimeSec: isRioSnap ? this.rioBestLapTimeSec : undefined,
+      lastLapTimeSec: isRioSnap ? this.rioLastLapTimeSec : undefined,
+      rioSectorName: isRioSnap ? this.rioSectorScratch.sectorName : undefined,
+      roadWidthMeters: isRioSnap ? this.rioSectorScratch.roadWidthMeters : undefined,
       mode: this.settings.mode,
       mirrorMode: this.settings.mirrorMode,
       difficultySystem: this.settings.difficultySystem,
@@ -11893,7 +7351,7 @@ export class RoadFighterEngine {
       neonColor: this.settings.neonColor,
       sectorCount: this.sectorCount,
       totalDistanceKm: Math.round((hudDistanceMeters / 1000) * 10) / 10,
-      wantedLevel: this.wantedLevel,
+      wantedLevel: 0,
       unlockedTakedownStage: this.unlockedTakedownStage,
       unlockedCampaignStage: this.unlockedCampaignStage,
       unlockedCars: this.unlockState.unlockedCars,
@@ -11901,30 +7359,9 @@ export class RoadFighterEngine {
       newlyUnlockedCars: runValid ? this.newlyUnlockedCars : [],
       newlyUnlockedBonusTracks: runValid ? this.newlyUnlockedBonusTracks : [],
       stageRecords: this.stageRecords,
-      rival: this.rival
-        ? {
-            name: this.rival.name,
-            hp:
-              this.rival.destroyed || this.rival.isNeutralized
-                ? 0
-                : Math.max(0, Math.round(this.rival.hp)),
-            maxHp: this.rival.maxHp,
-            gapMeters: Math.round(this.rival.distanceMeters - this.distanceMeters),
-            progress: clamp(this.rival.distanceMeters / this.getEffectiveStageDistance(), 0, 1),
-          }
-        : null,
-      nemesisHud:
-        this.nemesis.phase === 'duel' &&
-        !this.nemesis.isNeutralized &&
-        (this.nemesis.hp ?? 950) > 0
-          ? {
-              name: this.nemesis.bossName ?? 'NÊMESIS BLINDADO',
-              hp: Math.max(0, Math.round(this.nemesis.hp ?? 950)),
-              maxHp: Math.max(950, this.nemesis.maxHp ?? NEMESIS_MAX_HP),
-              isBonusBoss: Boolean(this.nemesis.bossCarId),
-            }
-          : null,
-      hudStaticActive: this.hudStaticTimer > 0,
+      rival: null,
+      nemesisHud: null,
+      hudStaticActive: false,
       playerHp: Math.max(0, Math.round(this.player.hp ?? PLAYER_MAX_HP)),
       playerMaxHp: this.player.maxHp ?? PLAYER_MAX_HP,
       takedownVictoryKind: runValid ? this.takedownVictoryKind : null,
@@ -11941,44 +7378,26 @@ export class RoadFighterEngine {
       skidDir: this.player.skidDir,
       lowTorqueWarning: false,
       lowFuelWarning: false,
-      policePursuitActive:
-        effectivePhase === 'playing' &&
-        this.getCurrentPoliceCap().maxStars > 0 &&
-        this.evadeState.phase !== 'respite' &&
-        this.wantedLevel > 0 &&
-        this.traffic.some(
-          (c) =>
-            c.kind === 'police' &&
-            !c.wrecked &&
-            !c.retreating &&
-            (c.pursuitActive || (c.y > -48 && c.y < this.canvasH + 40))
-        ),
-      evadingActive: effectivePhase === 'playing' && this.evadeState.phase === 'evading',
-      evadeProgress: this.evadeState.evadeProgress,
-      evadeRespiteSec:
-        this.evadeState.phase === 'respite' ? Math.ceil(this.evadeState.respiteTimerSec) : 0,
+      policePursuitActive: false,
+      evadingActive: false,
+      evadeProgress: 0,
+      evadeRespiteSec: 0,
       narrowRoadActive: bounds.narrowed,
       isRaining: stage.hasRain,
       stageTimeSec: this.stageTimeSec,
       crashesInStage: this.crashesInStage,
-      policeNeutralizedCount: this.policeNeutralizedCount,
+      policeNeutralizedCount: 0,
       endReason: effectiveEndReason,
-      checkpointTimeSec: isCheckpointTimerMode(this.settings.mode, isBonus)
-        ? Math.ceil(this.checkpointTimeSec)
-        : null,
-      checkpointFlashActive: this.checkpointFlashTimer > 0,
-      empActive: (this.player.empTimer ?? 0) > 0,
-      tirePunctureActive: (this.player.tirePunctureTimer ?? 0) > 0,
-      jammerReady: this.jammerState.ready,
-      jammerCharge: Math.round(this.jammerState.chargeRatio * 100),
-      jammerCooldownSec: Math.ceil(this.jammerState.cooldownRemainingSec),
-      jammerActive: this.jammerState.activeWave !== null,
-      slipstreamActive:
-        effectivePhase === 'playing' &&
-        (this.slipstreamState === 'CHARGING' ||
-          this.slipstreamState === 'READY' ||
-          this.slipstreamState === 'RELEASED'),
-      slipstreamCharge: Math.round(this.slipstreamCharge * 100),
+      checkpointTimeSec: null,
+      checkpointFlashActive: false,
+      empActive: false,
+      tirePunctureActive: false,
+      jammerReady: false,
+      jammerCharge: 0,
+      jammerCooldownSec: 0,
+      jammerActive: false,
+      slipstreamActive: false,
+      slipstreamCharge: 0,
       timeAttackBestSec: this.timeAttackBestSec,
       timeAttackDeltaSec: this.timeAttackDeltaSec,
       timeAttackHasGhost: this.activeGhost !== null,
@@ -12011,22 +7430,9 @@ export class RoadFighterEngine {
       credits: this.economyState.credits,
       scrap: this.economyState.scrap,
       lastRewardBreakdown: runValid ? this.lastRewardBreakdown : null,
-      repairBayAheadMeters:
-        effectivePhase === 'playing' &&
-        this.settings.mode !== 'time_attack' &&
-        this.pitStopState.activeWarningStationIndex !== null &&
-        this.pitStopState.activeWarningDistanceMeters > 0
-          ? this.pitStopState.activeWarningDistanceMeters
-          : null,
-      repairBayUrgent: (() => {
-        const maxHpSnap = Math.max(1, this.player.maxHp ?? PLAYER_MAX_HP);
-        const curHpSnap = Math.max(0, this.player.hp ?? maxHpSnap);
-        const damagePctSnap = Math.round((1 - curHpSnap / maxHpSnap) * 100);
-        return damagePctSnap >= 45;
-      })(),
-      repairBayActive:
-        effectivePhase === 'playing' &&
-        (this.repairBayRepairingActive || this.pitStopState.inPitMotionCorridor),
+      repairBayAheadMeters: null,
+      repairBayUrgent: false,
+      repairBayActive: false,
       ...theRunSnapshot,
     };
 
@@ -12081,83 +7487,6 @@ export class RoadFighterEngine {
 
     VISIBLE_VEHICLE_SHADOWS_ACTIVE.length = 0;
     const visibleVehicleShadows = VISIBLE_VEHICLE_SHADOWS_ACTIVE;
-    for (let i = 0; i < this.traffic.length; i++) {
-      const car = this.traffic[i];
-      if (car.wrecked || car.y < horizonBottomY - 48 || car.y > this.canvasH + 48) continue;
-      const carRot =
-        car.pinballLaunched && car.spinAngle !== undefined
-          ? car.spinAngle
-          : car.spinTimer && car.spinDir
-          ? Math.sin(car.spinTimer * 26) * 0.28 + car.spinDir * 0.22
-          : car.isRoadblockCruiser && car.roadblockAngle
-          ? car.roadblockAngle
-          : this.trafficVisualRotMap.get(car.id) ?? 0;
-      pushVisibleVehicleShadow(
-        Math.round(car.x),
-        Math.round(car.y),
-        car.width || 24,
-        car.height || 42,
-        carRot
-      );
-    }
-
-    if (
-      ((!this.nemesis.isNeutralized &&
-        (this.nemesis.phase === 'duel' || this.nemesis.phase === 'exiting')) ||
-        this.nemesisKoSpinTimer > 0) &&
-      this.phase !== 'garage'
-    ) {
-      const nemX = this.nemesisKoSpinTimer > 0 ? this.nemesisKoX : this.nemesis.x;
-      const nemY = this.nemesisKoSpinTimer > 0 ? this.nemesisKoY : this.nemesis.y;
-      if (nemY >= horizonBottomY - 48 && nemY <= this.canvasH + 48) {
-        const nBox = this.getNemesisVisualHitbox();
-        pushVisibleVehicleShadow(
-          Math.round(nemX),
-          Math.round(nemY),
-          nBox.w,
-          nBox.h,
-          this.nemesisKoSpinTimer > 0 ? this.nemesisKoSpinAngle : this.nemesisVisualRot
-        );
-      }
-    }
-
-    if (this.theRunState && this.phase !== 'garage') {
-      const visibleRankingRivals = this.getVisibleRankingRivals(
-        trackId,
-        progress,
-        horizonBottomY
-      );
-      for (let i = 0; i < visibleRankingRivals.length; i++) {
-        const rr = visibleRankingRivals[i];
-        pushVisibleVehicleShadow(
-          Math.round(rr.x),
-          Math.round(rr.y),
-          rr.drawW,
-          rr.drawH,
-          rr.takedownDefeated ? rr.takedownSpinAngle : rr.visualRot
-        );
-      }
-    }
-
-    if (this.rival && this.phase !== 'garage') {
-      const rivalOut = this.rival.destroyed || Boolean(this.rival.isNeutralized);
-      if ((!rivalOut || this.rivalDefeatedTimer > 0) && this.rival.y >= horizonBottomY - 48 && this.rival.y <= this.canvasH + 48) {
-        const rBox = this.getRivalBossVisualHitbox(this.rival.stageId);
-        const rivalRot = rivalOut
-          ? (this.rival.spinAngle ?? 0)
-          : (this.rival.spinTimer ?? 0) > 0 && this.rival.spinAngle !== undefined
-          ? this.rival.spinAngle
-          : this.rivalBossVisualRot;
-        pushVisibleVehicleShadow(
-          Math.round(this.rival.x),
-          Math.round(this.rival.y),
-          rBox.w,
-          rBox.h,
-          rivalRot
-        );
-      }
-    }
-
     if (this.player.crashTimer <= 0 && !isPlayerAirborne(this.player)) {
       const pBox = this.getPlayerVisualHitbox();
       pushVisibleVehicleShadow(
@@ -12180,18 +7509,7 @@ export class RoadFighterEngine {
       200,
       Math.round(rawActMaxForCam * clamp(this.activeTrackProfile.speedCap, 0.75, 1.35))
     );
-    const policeActiveForCam =
-      this.phase === 'playing' &&
-      this.getCurrentPoliceCap().maxStars > 0 &&
-      this.evadeState.phase !== 'respite' &&
-      this.wantedLevel > 0 &&
-      this.traffic.some(
-        (c) =>
-          c.kind === 'police' &&
-          !c.wrecked &&
-          !c.retreating &&
-          (c.pursuitActive || (c.y > -48 && c.y < this.canvasH + 40))
-      );
+    const policeActiveForCam = false;
 
     heliCamera.update(this.lastFrameDt, {
       speed: this.player.speedKmh,
@@ -12201,7 +7519,7 @@ export class RoadFighterEngine {
       canvasWidth: CANVAS_W,
       canvasHeight: this.canvasH,
       policeActive: policeActiveForCam,
-      heatLevel: this.phase === 'playing' ? this.wantedLevel : 0,
+      heatLevel: 0,
       isMenuAttract: this.phase === 'title',
     });
 
@@ -12253,8 +7571,8 @@ export class RoadFighterEngine {
         roadSlopeMaxGrade: SLOPE_MAX_GRADE,
         playerX: this.player.x,
         playerY: this.player.y,
-        policeActive: policeActiveForCam,
-        heatLevel: this.phase === 'playing' ? this.wantedLevel : 0,
+        policeActive: false,
+        heatLevel: 0,
         player: this.player,
         visibleVehicleShadows,
         sceneryBounds: {
@@ -12329,10 +7647,6 @@ export class RoadFighterEngine {
           }
         },
         renderPreVehicleGroundDetails: (ctx) => {
-          if (this.empHeli.active && this.phase === 'playing') {
-            this.renderEmpTargetCircle(ctx);
-          }
-
           const headlightAlpha = stage.isTunnel
             ? Math.max(0.75, this.activeNightAlpha)
             : this.activeNightAlpha;
@@ -12344,35 +7658,6 @@ export class RoadFighterEngine {
           if (stage.theme === 'neon_city') {
             this.renderNeonRoadGlow(ctx, progress);
           }
-
-          renderPitStopGround({
-            ctx,
-            state: this.pitStopState,
-            mode: this.settings.mode,
-            trackId,
-            mirrorMode: this.settings.mirrorMode,
-            sectorLevel: this.effectiveSectorLevel,
-            distanceMeters: this.distanceMeters,
-            stageDistanceMeters: stageDist,
-            trackDistance: this.trackDistance,
-            playerY: this.player.y,
-            canvasH: this.canvasH,
-          });
-
-          renderCaduState({
-            ctx,
-            state: this.caduState,
-            sitFrames: this.sprites.orangeCatSitFrames,
-            jumpFrames: this.sprites.orangeCatJumpFrames,
-            trackId,
-            mirrorMode: this.settings.mirrorMode,
-            sectorLevel: this.effectiveSectorLevel,
-            distanceMeters: this.distanceMeters,
-            stageDistanceMeters: stageDist,
-            trackDistance: this.trackDistance,
-            playerY: this.player.y,
-            canvasH: this.canvasH,
-          });
 
           if (
             this.settings.mode === 'time_attack' &&
@@ -12388,178 +7673,9 @@ export class RoadFighterEngine {
           this.renderCurveWarningChevrons(ctx, trackId, progress, stageDist, horizonBottomY);
           this.renderCrestWarningSigns(ctx, trackId, progress, stageDist, horizonBottomY);
 
-          for (let i = 0; i < this.hazards.length; i++) {
-            const h = this.hazards[i];
-            if (
-              this.activeTrackProfile &&
-              (h.kind === 'roadside_sign' ||
-                h.kind === 'roadside_barrel' ||
-                h.kind === 'roadside_hydrant')
-            ) {
-              continue;
-            }
-            const isPickupIcon =
-              h.kind === 'fuel_can' || h.kind === 'repair' || h.kind === 'super_repair';
-            if (h.kind === 'repair' || h.kind === 'super_repair') {
-              const isSuper = h.kind === 'super_repair';
-              const pulse = 0.5 + 0.5 * Math.sin(this.animTime * (isSuper ? 12 : 9) + h.id);
-              const cx = Math.round(h.x);
-              const cy = Math.round(h.y);
-              const ringR = (isSuper ? 9 : 8) + Math.round(pulse * 2);
-              ctx.save();
-              ctx.fillStyle = isSuper
-                ? `rgba(253, 224, 71, ${(0.18 + pulse * 0.2).toFixed(2)})`
-                : `rgba(0, 255, 136, ${(0.16 + pulse * 0.18).toFixed(2)})`;
-              ctx.beginPath();
-              ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.strokeStyle = isSuper ? '#fde047' : '#00ff88';
-              ctx.lineWidth = 1;
-              ctx.beginPath();
-              ctx.arc(cx, cy, ringR - 1, 0, Math.PI * 2);
-              ctx.stroke();
-              ctx.restore();
-            } else if (h.kind === 'jump_ramp') {
-              const pulse = 0.4 + 0.6 * Math.abs(Math.sin(this.animTime * 8 + h.id));
-              ctx.fillStyle = `rgba(250, 204, 21, ${(0.18 + pulse * 0.18).toFixed(2)})`;
-              ctx.fillRect(Math.round(h.x - 16), Math.round(h.y - 20), 32, 40);
-            } else if (h.kind === 'roadblock' && !h.tossed) {
-              const blink = Math.floor(this.animTime * 10 + h.id) % 2 === 0;
-              ctx.fillStyle = blink ? 'rgba(239, 68, 68, 0.32)' : 'rgba(250, 204, 21, 0.28)';
-              ctx.fillRect(Math.round(h.x - 20), Math.round(h.y - 11), 40, 22);
-            }
-            const sprite =
-              h.kind === 'oil'
-                ? this.sprites.oilSlick
-                : h.kind === 'cone'
-                ? this.sprites.cone
-                : h.kind === 'repair'
-                ? this.sprites.repairWrench
-                : h.kind === 'super_repair'
-                ? this.sprites.superRepairKit
-                : h.kind === 'jump_ramp'
-                ? this.sprites.jumpRamp
-                : h.kind === 'spike_strip'
-                ? this.sprites.spikeStrip
-                : h.kind === 'roadblock'
-                ? this.sprites.roadblock
-                : h.kind === 'roadside_sign'
-                ? this.sprites.roadsideSign
-                : h.kind === 'roadside_barrel'
-                ? this.sprites.roadsideBarrel
-                : h.kind === 'roadside_hydrant'
-                ? this.sprites.roadsideHydrant
-                : this.sprites.fuelCan;
-            const drawW = isPickupIcon ? Math.round(sprite.width * 0.78) : sprite.width;
-            const drawH = isPickupIcon ? Math.round(sprite.height * 0.78) : sprite.height;
-            if (isPickupIcon && !h.tossed) {
-              ctx.fillStyle = 'rgba(2, 4, 10, 0.34)';
-              ctx.beginPath();
-              ctx.ellipse(
-                Math.round(h.x + 1),
-                Math.round(h.y + 2),
-                drawW * 0.48,
-                drawH * 0.44,
-                0,
-                0,
-                Math.PI * 2
-              );
-              ctx.fill();
-            }
-            if (h.tossed) {
-              ctx.save();
-              ctx.translate(Math.round(h.x), Math.round(h.y));
-              ctx.rotate(h.spinAngle ?? 0);
-              ctx.drawImage(sprite, Math.round(-drawW / 2), Math.round(-drawH / 2), drawW, drawH);
-              ctx.restore();
-            } else {
-              ctx.drawImage(
-                sprite,
-                Math.round(h.x - drawW / 2),
-                Math.round(h.y - drawH / 2),
-                drawW,
-                drawH
-              );
-            }
-          }
-
           const playerStageNeon =
             this.activeNightAlpha > 0.35 || pal.isNight || stage.isTunnel || stage.hasNeonUnderglow;
-          const renderQueue: Array<{ baseY: number; orderTie: number; draw: () => void }> = [];
-
-          for (let i = 0; i < this.traffic.length; i++) {
-            const car = this.traffic[i];
-            renderQueue.push({
-              baseY: getVehicleBaseY(car),
-              orderTie: car.id,
-              draw: () => this.renderTrafficCar(ctx, car),
-            });
-          }
-
-          if (
-            ((!this.nemesis.isNeutralized &&
-              (this.nemesis.phase === 'duel' || this.nemesis.phase === 'exiting')) ||
-              this.nemesisKoSpinTimer > 0) &&
-            this.phase !== 'garage'
-          ) {
-            const nemBaseY = this.nemesisKoSpinTimer > 0 ? this.nemesisKoY : this.nemesis.y;
-            renderQueue.push({
-              baseY: getVehicleBaseY({ y: nemBaseY, height: 40 }),
-              orderTie: 900001,
-              draw: () => this.renderNemesisCar(ctx, stage.hasNeonUnderglow),
-            });
-          }
-
-          if (this.theRunState && this.phase !== 'garage') {
-            const visibleRankingRivals = this.getVisibleRankingRivals(
-              trackId,
-              progress,
-              horizonBottomY
-            );
-            for (let i = 0; i < visibleRankingRivals.length; i++) {
-              const rr = visibleRankingRivals[i];
-              renderQueue.push({
-                baseY: getVehicleBaseY({ y: rr.y, height: rr.drawH }),
-                orderTie: 890000 + rr.slotIndex,
-                draw: () => this.renderRankingRival(ctx, rr, horizonBottomY),
-              });
-            }
-          }
-
-          if (this.rival && this.phase !== 'garage') {
-            const rival = this.rival;
-            renderQueue.push({
-              baseY: getVehicleBaseY({ y: rival.y, height: rival.height || 40 }),
-              orderTie: 900002,
-              draw: () => this.renderRivalBoss(ctx, rival, stage.hasNeonUnderglow),
-            });
-          }
-
-          renderQueue.push({
-            baseY: getVehicleBaseY({ y: this.player.y, height: 40, z: this.player.z }),
-            orderTie: 900003,
-            draw: () => this.renderPlayer(ctx, stage.hasRain, playerStageNeon),
-          });
-
-          renderQueue.sort((a, b) => {
-            const diff = a.baseY - b.baseY;
-            return Math.abs(diff) > 0.001 ? diff : a.orderTie - b.orderTie;
-          });
-
-          if (this.phase === 'playing') {
-            this.renderSlipstreamWakeLines(ctx);
-          }
-
-          for (let i = 0; i < renderQueue.length; i++) {
-            renderQueue[i].draw();
-          }
-
-          if (this.phase === 'playing') {
-            this.renderSlipstreamChargeBar(ctx);
-          }
-          if (this.phase !== 'garage') {
-            renderOvertakeAirStreaks(ctx, this.drivingFlowState, this.player);
-          }
+          this.renderPlayer(ctx, stage.hasRain, playerStageNeon);
         },
         renderParticlesSparksAndOverheads: (ctx) => {
           if (this.jet.active) {
@@ -12620,26 +7736,6 @@ export class RoadFighterEngine {
           this.renderFlyingDebris(ctx);
           this.renderShockwaves(ctx);
           renderArcadeExplosions(ctx, this.arcadeExplosions);
-          renderJammerState({
-            ctx,
-            state: this.jammerState,
-            player: this.player,
-            traffic: this.traffic,
-          });
-
-          renderPitStopCanopyAndWarning({
-            ctx,
-            state: this.pitStopState,
-            mode: this.settings.mode,
-            trackId,
-            mirrorMode: this.settings.mirrorMode,
-            sectorLevel: this.effectiveSectorLevel,
-            distanceMeters: this.distanceMeters,
-            stageDistanceMeters: stageDist,
-            trackDistance: this.trackDistance,
-            playerY: this.player.y,
-            canvasH: this.canvasH,
-          });
 
           this.renderOverheadLandmarks(ctx, trackId, progress, stageDist);
 
@@ -12678,59 +7774,10 @@ export class RoadFighterEngine {
             ctx.fillRect(-48, horizonBottomY, CANVAS_W + 96, this.canvasH - horizonBottomY);
           }
         },
-        renderHelicopterSpotlightLayer: (ctx) => {
-          if (
-            stage.theme === 'final_highway' &&
-            this.phase === 'playing' &&
-            this.getCurrentPoliceCap().allowHeli &&
-            this.finalHeliRetreatY > -200
-          ) {
-            this.renderFinalHelicopter(ctx);
-          }
-          if (this.empHeli.active && this.phase === 'playing') {
-            this.renderEmpHelicopter(ctx);
-          }
+        renderHelicopterSpotlightLayer: (_ctx) => {
+          // Legacy helicopters disabled in solo mode
         },
         renderScreenSpaceCanvasOverlays: (ctx) => {
-          if (this.phase === 'playing' && this.nemesis.phase === 'warning') {
-            const blink = Math.floor(this.animTime * 12) % 2 === 0;
-            const onLeft = this.nemesis.entrySide < 0;
-            const wx = onLeft ? 54 : CANVAS_W - 54;
-            const wy = Math.round(this.player.y - 44);
-            ctx.fillStyle = '#090b10';
-            ctx.fillRect(wx - 44, wy - 12, 88, 22);
-            ctx.strokeStyle = blink ? '#facc15' : '#ef4444';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(wx - 44, wy - 12, 88, 22);
-            ctx.fillStyle = blink ? '#facc15' : '#fca5a5';
-            ctx.font = formatCanvasFont(10, true);
-            ctx.textAlign = 'center';
-            ctx.fillText('! RIVAL !', wx, wy + 2);
-            ctx.fillStyle = '#f8fafc';
-            ctx.font = formatCanvasFont(9, true);
-            ctx.fillText(onLeft ? 'ESQ >>>' : '<<< DIR', wx, wy + 20);
-          }
-
-          if (this.phase === 'playing' && this.vsBanner) {
-            this.renderVsClashBanner(ctx);
-          }
-
-          if (
-            this.phase === 'playing' &&
-            this.policeWavePhase === 'warning' &&
-            this.policeWaveWarningTimer > 0
-          ) {
-            this.renderPoliceWaveWarning(ctx, horizonBottomY);
-          }
-
-          if (
-            this.phase === 'playing' &&
-            this.theRunState &&
-            (!this.vsBanner || this.vsBanner.timer <= 0)
-          ) {
-            this.renderNextRankingRivalIndicator(ctx, horizonBottomY);
-          }
-
           if (this.phase === 'playing' && this.player.skidDir !== 0 && this.player.crashTimer <= 0) {
             const blink = Math.floor(this.animTime * 16) % 2 === 0;
             const hintDir = -this.player.skidDir;
@@ -12753,27 +7800,6 @@ export class RoadFighterEngine {
             ctx.strokeText('CONTRA-ESTERÇO!', csX, csY);
             ctx.fillStyle = '#ffffff';
             ctx.fillText('CONTRA-ESTERÇO!', csX, csY);
-          }
-
-          if (this.phase === 'playing' && this.player.crashTimer <= 0) {
-            const hpRatio =
-              (this.player.hp ?? PLAYER_MAX_HP) / Math.max(1, this.player.maxHp ?? PLAYER_MAX_HP);
-            const vignetteAlpha = computeLowHpVignetteAlpha(hpRatio, this.animTime);
-            if (vignetteAlpha > 0) {
-              const cx = CANVAS_W / 2;
-              const cy = this.canvasH / 2;
-              const outerR = Math.hypot(cx, cy);
-              const vigGrad = ctx.createRadialGradient(cx, cy, CANVAS_W * 0.34, cx, cy, outerR);
-              vigGrad.addColorStop(0, 'rgba(220, 38, 38, 0)');
-              vigGrad.addColorStop(0.62, 'rgba(220, 38, 38, 0)');
-              vigGrad.addColorStop(1, `rgba(220, 38, 38, ${vignetteAlpha.toFixed(3)})`);
-              ctx.fillStyle = vigGrad;
-              ctx.fillRect(0, 0, CANVAS_W, this.canvasH);
-            }
-          }
-
-          if (this.phase === 'playing') {
-            this.renderArcadeCheckpointOverlay(ctx, trackId);
           }
 
           if (this.phase === 'playing' && this.launchSequence.displayText !== null) {
@@ -12827,17 +7853,10 @@ export class RoadFighterEngine {
     }
     f.biomeKind = this.cachedBiomeKind;
 
-    // 3D PULSO (Jammer EMP) shockwave ring parameters
-    const jWave = this.jammerState.activeWave;
-    if (jWave && jWave.maxLife > 0 && jWave.life > 0) {
-      f.jammerWaveActive = true;
-      f.jammerWaveProgress = clamp(1 - jWave.life / jWave.maxLife, 0, 1);
-      f.jammerWaveRadiusMeters = Math.max(1.2, jWave.radius * 0.085);
-    } else {
-      f.jammerWaveActive = false;
-      f.jammerWaveProgress = 0;
-      f.jammerWaveRadiusMeters = 0;
-    }
+    // Jammer EMP shockwave ring removed
+    f.jammerWaveActive = false;
+    f.jammerWaveProgress = 0;
+    f.jammerWaveRadiusMeters = 0;
 
     // Player road-relative position & kinematics (zero allocation)
     const playerBounds = getEffectiveRoadBoundsAtWorldY(
@@ -12873,6 +7892,24 @@ export class RoadFighterEngine {
     pOut.neonHex = neonMeta.hex;
     pOut.rpm = this.player.rpm;
     pOut.gear = this.player.gear === 'HI' ? 2 : 1;
+    const rushOutFrame = this.rushLastOutput;
+    if (rushOutFrame && isRioCircuitTrack(trackId)) {
+      pOut.rushActive = true;
+      pOut.rushAltitudeM = rushOutFrame.altitude;
+      pOut.rushIsGrounded = rushOutFrame.isGrounded;
+      pOut.rushSuspensionOffsetY = rushOutFrame.suspensionOffsetY;
+      pOut.rushVisualPitch = rushOutFrame.visualPitch;
+      pOut.rushVisualRoll = rushOutFrame.visualRoll;
+      pOut.rushDriftSlip = rushOutFrame.driftSlip;
+    } else {
+      pOut.rushActive = false;
+      pOut.rushAltitudeM = 0;
+      pOut.rushIsGrounded = true;
+      pOut.rushSuspensionOffsetY = 0;
+      pOut.rushVisualPitch = 0;
+      pOut.rushVisualRoll = 0;
+      pOut.rushDriftSlip = 0;
+    }
 
     const cOut = f.camera;
     cOut.shakeTrauma = this.shakeTrauma;
@@ -12889,6 +7926,7 @@ export class RoadFighterEngine {
     vfxOut.isDrifting =
       this.player.crashTimer <= 0 &&
       (this.player.z ?? 0) <= 1 &&
+      (!pOut.rushActive || pOut.rushIsGrounded) &&
       (this.player.skidDir !== 0 || Math.abs(this.player.driftAngle ?? 0) > 0.14);
     vfxOut.skidDir = this.player.skidDir;
     vfxOut.wallGrindSide =
@@ -12904,385 +7942,14 @@ export class RoadFighterEngine {
     vfxOut.impactSeq = this.vfxImpactSeq;
     vfxOut.impactSide = this.vfxImpactSide;
     vfxOut.pulseSeq = this.vfxPulseSeq;
-    const slipActive =
-      this.phase === 'playing' &&
-      (this.slipstreamState === 'CHARGING' ||
-        this.slipstreamState === 'READY' ||
-        this.slipstreamState === 'RELEASED');
-    vfxOut.slipstreamActive = slipActive;
-    vfxOut.slipstreamIntensity = !slipActive
-      ? 0
-      : this.slipstreamState === 'RELEASED'
-        ? 1
-        : clamp(0.35 + this.slipstreamCharge * 0.65, 0, 1);
-    vfxOut.repairParticlesActive =
-      this.phase === 'playing' && this.repairBayRepairingActive;
+    vfxOut.slipstreamActive = false;
+    vfxOut.slipstreamIntensity = 0;
+    vfxOut.repairParticlesActive = false;
 
-    // Populate pooled Stage 2 cel-shaded 3D fleet (civilians, trucks, motos, police, rivals, Nemesis)
-    let vCount = 0;
-    const activePulseRadiusPx = jWave ? jWave.radius : 0;
-
-    if (this.phase !== 'garage') {
-      for (let i = 0; i < this.traffic.length && vCount < MAX_3D_VEHICLES; i++) {
-        const car = this.traffic[i];
-        if (car.wrecked) continue;
-        const aheadMeters = (this.player.y - car.y) * METERS_PER_WORLD_PX;
-        if (aheadMeters < -15 || aheadMeters > 235) continue;
-
-        let category: Vehicle3DCategory = 'civilian';
-        let primaryHex = '#facc15';
-        let accentHex = '#0f172a';
-        const variantStr = car.variant ?? '';
-
-        if (car.kind === 'police') {
-          category = 'police';
-          primaryHex = car.policeTier === 4 ? '#1e293b' : '#f8fafc';
-          accentHex = '#090b10';
-        } else if (car.kind === 'fuel_car') {
-          category = 'fuel_car';
-          primaryHex = '#f97316';
-          accentHex = '#fef08a';
-        } else if (car.isMotorcycle) {
-          category = 'moto';
-          const motoIdx = ((car.id % 4) + 4) % 4;
-          primaryHex =
-            motoIdx === 0
-              ? '#ec4899'
-              : motoIdx === 1
-              ? '#22d3ee'
-              : motoIdx === 2
-              ? '#f97316'
-              : '#a3e635';
-          accentHex = '#f8fafc';
-        } else if (
-          car.isArticulatedBus ||
-          variantStr === 'bus_articulated' ||
-          variantStr === 'bus_doubledecker'
-        ) {
-          category = 'bus';
-          primaryHex = variantStr === 'bus_doubledecker' ? '#dc2626' : '#0ea5e9';
-          accentHex = '#fef08a';
-        } else if (
-          car.kind === 'truck' ||
-          car.isTanker ||
-          car.isOversizedTruck ||
-          variantStr === 'box_truck' ||
-          variantStr === 'delivery_van' ||
-          variantStr === 'tanker_explosive'
-        ) {
-          category = 'truck';
-          const truckIdx = ((car.id % 4) + 4) % 4;
-          primaryHex = car.isTanker
-            ? '#ef4444'
-            : truckIdx === 0
-            ? '#f8fafc'
-            : truckIdx === 1
-            ? '#fbbf24'
-            : truckIdx === 2
-            ? '#38bdf8'
-            : '#cbd5e1';
-          accentHex = car.isTanker ? '#fef08a' : truckIdx % 2 === 0 ? '#ef4444' : '#1d4ed8';
-        } else {
-          // Vary between agile compacts and longer sedans with vibrant flat cel colors
-          const isSedanShape =
-            car.kind === 'blue' ||
-            variantStr.indexOf('sedan') !== -1 ||
-            variantStr.indexOf('taxi') !== -1 ||
-            variantStr.indexOf('classic') !== -1 ||
-            car.id % 2 === 0;
-          category = isSedanShape ? 'sedan' : 'civilian';
-
-          if (variantStr.indexOf('taxi') !== -1 || car.kind === 'yellow') {
-            primaryHex = '#facc15';
-          } else if (car.kind === 'blue') {
-            primaryHex = '#3b82f6';
-          } else if (variantStr === 'compact_red') {
-            primaryHex = '#f43f5e';
-          } else if (variantStr === 'compact_mint') {
-            primaryHex = '#34d399';
-          } else if (variantStr === 'sedan_white' || variantStr === 'ambulance') {
-            primaryHex = '#f8fafc';
-          } else if (variantStr === 'classic_59_pink') {
-            primaryHex = '#f472b6';
-          } else if (variantStr === 'suv_black') {
-            primaryHex = '#334155';
-          } else {
-            const paletteIdx = ((car.id % 6) + 6) % 6;
-            primaryHex =
-              paletteIdx === 0
-                ? '#f43f5e'
-                : paletteIdx === 1
-                ? '#10b981'
-                : paletteIdx === 2
-                ? '#38bdf8'
-                : paletteIdx === 3
-                ? '#a855f7'
-                : paletteIdx === 4
-                ? '#fb923c'
-                : '#f8fafc';
-          }
-        }
-
-        // Civilian rear amber turn-signal before & during lane changes
-        let signalDir: -1 | 0 | 1 = car.signalDir;
-        if (signalDir === 0 && car.changingLane && car.kind !== 'police') {
-          signalDir = car.targetLane > car.lane ? 1 : car.targetLane < car.lane ? -1 : 0;
-        }
-
-        // Visual shove / sway reaction when struck by PULSO (Jammer EMP) or shoved/spun
-        const stunnedTimer = this.jammerState.stunnedPoliceTimers[car.id] ?? 0;
-        let pulseReaction = stunnedTimer > 0 ? clamp(stunnedTimer / 1.4, 0.25, 1) : 0;
-        if (jWave && jWave.hitEntityIds[car.id]) {
-          pulseReaction = Math.max(pulseReaction, 1);
-        } else if (jWave && activePulseRadiusPx > 12) {
-          const dxP = car.x - jWave.x;
-          const dyP = car.y - jWave.y;
-          const distP = Math.hypot(dxP, dyP);
-          if (distP <= activePulseRadiusPx + 24) {
-            pulseReaction = Math.max(pulseReaction, clamp(1 - distP / (activePulseRadiusPx + 28), 0.35, 1));
-          }
-        }
-        const shoveTimer = Math.max(
-          car.shovedByPlayerTimer ?? 0,
-          car.shoveTimer ?? 0,
-          car.spinTimer ?? 0
-        );
-        if (shoveTimer > 0) {
-          pulseReaction = Math.max(pulseReaction, clamp(shoveTimer / 0.5, 0.2, 1));
-        }
-
-        const shoveDir: -1 | 0 | 1 =
-          car.spinDir && car.spinDir !== 0
-            ? car.spinDir
-            : car.roadOffsetX >= playerRoadOffsetX
-            ? 1
-            : -1;
-
-        const yawRad =
-          car.pinballLaunched && car.spinAngle !== undefined
-            ? car.spinAngle
-            : car.isRoadblockCruiser && car.roadblockAngle
-            ? car.roadblockAngle
-            : this.trafficVisualRotMap.get(car.id) ?? 0;
-
-        const slot = f.vehicles[vCount++];
-        slot.id = car.id > 0 ? car.id : 50000 + i;
-        slot.active = true;
-        slot.category = category;
-        slot.roadOffsetX = car.roadOffsetX;
-        slot.aheadMeters = aheadMeters;
-        slot.widthPx = car.width || 24;
-        slot.heightPx = car.height || 42;
-        slot.yawRad = yawRad;
-        slot.lateralVx = car.lateralVx ?? 0;
-        slot.isBraking = Boolean(car.isBraking);
-        slot.signalDir = signalDir;
-        slot.pulseReaction = pulseReaction;
-        slot.shoveDir = shoveDir;
-        slot.isUsingNitro = false;
-        slot.sirenPhase = car.flashPhase;
-        slot.primaryHex = primaryHex;
-        slot.accentHex = accentHex;
-        slot.hitFlash = car.hitFlashTimer ?? 0;
-        slot.wrecked = false;
-      }
-
-      // The Run campaign ranking rivals (sporty lowered coupes with GT wing & contrasting liveries)
-      if (this.theRunState) {
-        const rivals = this.theRunState.rivals;
-        for (let i = 0; i < rivals.length && vCount < MAX_3D_VEHICLES; i++) {
-          const r = rivals[i];
-          const phys = this.rankingRivalPhysics.get(r.slotIndex);
-          if (phys && phys.isNeutralized && phys.takedownSpinTimer <= 0) continue;
-          const aheadMeters = r.distanceMeters - this.distanceMeters;
-          if (aheadMeters < -15 || aheadMeters > 235) continue;
-
-          const rivalIdx = r.slotIndex % 4;
-          const primaryHex =
-            rivalIdx === 0
-              ? '#f97316'
-              : rivalIdx === 1
-              ? '#06b6d4'
-              : rivalIdx === 2
-              ? '#facc15'
-              : '#ec4899';
-          const accentHex =
-            rivalIdx === 0
-              ? '#0f172a'
-              : rivalIdx === 1
-              ? '#f8fafc'
-              : rivalIdx === 2
-              ? '#dc2626'
-              : '#1e1b4b';
-
-          let rivalPulse = phys && phys.shoveTimer > 0 ? clamp(phys.shoveTimer / 0.45, 0.2, 1) : 0;
-          if (jWave && activePulseRadiusPx > 12 && Math.abs(aheadMeters) < 28) {
-            rivalPulse = Math.max(rivalPulse, 0.78);
-          }
-
-          const slot = f.vehicles[vCount++];
-          slot.id = 100000 + r.slotIndex;
-          slot.active = true;
-          slot.category = 'rival';
-          slot.roadOffsetX = phys ? phys.roadOffsetX : r.slotIndex % 2 === 0 ? -36 : 36;
-          slot.aheadMeters = aheadMeters;
-          slot.widthPx = 28;
-          slot.heightPx = 46;
-          slot.yawRad = phys
-            ? phys.takedownDefeated
-              ? phys.takedownSpinAngle
-              : phys.steerAngle * 0.25
-            : 0;
-          slot.lateralVx = phys ? phys.lateralVx : 0;
-          slot.isBraking = Boolean(phys && phys.contactSlowTimer > 0.05);
-          slot.signalDir = 0;
-          slot.pulseReaction = rivalPulse;
-          slot.shoveDir = slot.roadOffsetX >= playerRoadOffsetX ? 1 : -1;
-          slot.isUsingNitro = Boolean(phys?.isUsingNitro);
-          slot.sirenPhase = 0;
-          slot.primaryHex = primaryHex;
-          slot.accentHex = accentHex;
-          slot.hitFlash = phys?.hitFlashTimer ?? 0;
-          slot.wrecked = false;
-        }
-      }
-
-      // Takedown Rival Boss
-      if (this.rival && vCount < MAX_3D_VEHICLES) {
-        const rivalOut = this.rival.destroyed || Boolean(this.rival.isNeutralized);
-        if (!rivalOut || this.rivalDefeatedTimer > 0) {
-          const aheadMeters = (this.player.y - this.rival.y) * METERS_PER_WORLD_PX;
-          if (aheadMeters >= -15 && aheadMeters <= 235) {
-            let bossPulse =
-              (this.rival.spinTimer ?? 0) > 0
-                ? clamp((this.rival.spinTimer ?? 0) / 0.5, 0.3, 1)
-                : this.rival.hitFlashTimer > 0
-                ? 0.55
-                : 0;
-            if (jWave && activePulseRadiusPx > 12 && Math.abs(aheadMeters) < 28) {
-              bossPulse = Math.max(bossPulse, 0.85);
-            }
-
-            const slot = f.vehicles[vCount++];
-            slot.id = 200000 + (this.rival.stageId || 1);
-            slot.active = true;
-            slot.category = 'rival';
-            slot.roadOffsetX = this.rival.roadOffsetX;
-            slot.aheadMeters = aheadMeters;
-            slot.widthPx = this.rival.width || 28;
-            slot.heightPx = this.rival.height || 46;
-            slot.yawRad = rivalOut
-              ? this.rival.spinAngle ?? 0
-              : (this.rival.spinTimer ?? 0) > 0 && this.rival.spinAngle !== undefined
-              ? this.rival.spinAngle
-              : this.rivalBossVisualRot;
-            slot.lateralVx = this.rival.lateralVx ?? 0;
-            slot.isBraking = Boolean((this.rival.trafficSlowTimer ?? 0) > 0.05);
-            slot.signalDir = 0;
-            slot.pulseReaction = bossPulse;
-            slot.shoveDir = this.rival.roadOffsetX >= playerRoadOffsetX ? 1 : -1;
-            slot.isUsingNitro = Boolean(this.rival.isUsingNitro || this.rival.nosActive);
-            slot.sirenPhase = 0;
-            slot.primaryHex = '#f59e0b';
-            slot.accentHex = '#0f172a';
-            slot.hitFlash = this.rival.hitFlashTimer;
-            slot.wrecked = false;
-          }
-        }
-      }
-
-      // Nemesis Boss (aggressive widebody coupe with thick ink outline & glowing crimson neon)
-      if (
-        ((!this.nemesis.isNeutralized &&
-          (this.nemesis.phase === 'duel' || this.nemesis.phase === 'exiting')) ||
-          this.nemesisKoSpinTimer > 0) &&
-        vCount < MAX_3D_VEHICLES
-      ) {
-        const isKo = this.nemesisKoSpinTimer > 0;
-        const nemY = isKo ? this.nemesisKoY : this.nemesis.y;
-        const aheadMeters = (this.player.y - nemY) * METERS_PER_WORLD_PX;
-        if (aheadMeters >= -15 && aheadMeters <= 235) {
-          let nemPulse = this.nemesis.bumpFlashTimer > 0 ? 0.65 : 0;
-          if (jWave && activePulseRadiusPx > 12 && Math.abs(aheadMeters) < 28) {
-            nemPulse = Math.max(nemPulse, 0.9);
-          }
-
-          const slot = f.vehicles[vCount++];
-          slot.id = 300000;
-          slot.active = true;
-          slot.category = 'nemesis';
-          slot.roadOffsetX = isKo ? this.nemesisKoRoadOffsetX : this.nemesis.roadOffsetX;
-          slot.aheadMeters = aheadMeters;
-          slot.widthPx = 30;
-          slot.heightPx = 48;
-          slot.yawRad = isKo ? this.nemesisKoSpinAngle : this.nemesisVisualRot;
-          slot.lateralVx = isKo ? this.nemesisKoVx : this.nemesis.vx;
-          slot.isBraking = this.nemesisContactSlowTimer > 0.05;
-          slot.signalDir = 0;
-          slot.pulseReaction = nemPulse;
-          slot.shoveDir = slot.roadOffsetX >= playerRoadOffsetX ? 1 : -1;
-          slot.isUsingNitro = !isKo && Boolean(this.nemesis.isUsingNitro || this.nemesis.phase === 'duel');
-          slot.sirenPhase = 0;
-          slot.primaryHex = '#1b0b12';
-          slot.accentHex = '#ff1e3c';
-          slot.hitFlash = this.nemesis.bumpFlashTimer;
-          slot.wrecked = false;
-        }
-      }
-    }
-    f.vehicleCount = vCount;
-
-    // Populate pooled 3D hazards & pickups
-    let hCount = 0;
-    if (this.phase !== 'garage') {
-      for (let i = 0; i < this.hazards.length && hCount < MAX_3D_HAZARDS; i++) {
-        const h = this.hazards[i];
-        if (
-          h.kind === 'roadside_sign' ||
-          h.kind === 'roadside_barrel' ||
-          h.kind === 'roadside_hydrant'
-        ) {
-          continue;
-        }
-        const aheadMeters = (this.player.y - h.y) * METERS_PER_WORLD_PX;
-        if (aheadMeters < -12 || aheadMeters > 220) continue;
-
-        const slot = f.hazards[hCount++];
-        slot.active = true;
-        slot.kind = h.kind;
-        slot.roadOffsetX = h.roadOffsetX;
-        slot.aheadMeters = aheadMeters;
-        slot.tossed = Boolean(h.tossed);
-        slot.spinAngle = h.spinAngle ?? 0;
-      }
-    }
-    f.hazardCount = hCount;
-
-    // Populate pooled Express Repair Bays (REPAIR // PIT 24H)
-    let rbCount = 0;
-    if (this.phase !== 'garage' && this.settings.mode !== 'time_attack') {
-      const stations = this.pitStopState.stations;
-      for (let i = 0; i < stations.length && rbCount < MAX_3D_REPAIR_BAYS; i++) {
-        const st = stations[i];
-        const aheadMeters = st.distanceMeters - this.distanceMeters;
-        const maxSpan =
-          PITSTOP_CONFIG.bayHalfLengthMeters +
-          Math.max(PITSTOP_ENTRY_RAMP_METERS, PITSTOP_EXIT_RAMP_METERS);
-        if (aheadMeters + maxSpan < -18 || aheadMeters - maxSpan > 232) continue;
-
-        const slot = f.repairBays[rbCount++];
-        slot.active = true;
-        slot.distMeters = st.distanceMeters;
-        slot.aheadMeters = aheadMeters;
-        slot.bayHalfMeters = PITSTOP_CONFIG.bayHalfLengthMeters;
-        slot.entryRampMeters = PITSTOP_ENTRY_RAMP_METERS;
-        slot.exitRampMeters = PITSTOP_EXIT_RAMP_METERS;
-        slot.used = st.used;
-        slot.repairing = this.repairBayRepairingActive && Math.abs(aheadMeters) <= PITSTOP_CONFIG.bayHalfLengthMeters;
-        slot.flashTimer = st.servicedFlashTimer;
-      }
-    }
-    f.repairBayCount = rbCount;
+    // Solo mode: zero traffic, police, rivals, Nemesis, hazards, or repair bays on track
+    f.vehicleCount = 0;
+    f.hazardCount = 0;
+    f.repairBayCount = 0;
 
     // Render 3D Auto Modellista cel-shaded scene on WebGL canvas
     this.renderer3d.render(f);
@@ -13293,37 +7960,6 @@ export class RoadFighterEngine {
     if (this.phase !== 'playing') return;
 
     ctx.save();
-    if (this.nemesis.phase === 'warning') {
-      const blink = Math.floor(this.animTime * 12) % 2 === 0;
-      const onLeft = this.nemesis.entrySide < 0;
-      const wx = onLeft ? 54 : CANVAS_W - 54;
-      const wy = Math.round(this.player.y - 44);
-      ctx.fillStyle = '#090b10';
-      ctx.fillRect(wx - 44, wy - 12, 88, 22);
-      ctx.strokeStyle = blink ? '#facc15' : '#ef4444';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(wx - 44, wy - 12, 88, 22);
-      ctx.fillStyle = blink ? '#facc15' : '#fca5a5';
-      ctx.font = formatCanvasFont(10, true);
-      ctx.textAlign = 'center';
-      ctx.fillText('! RIVAL !', wx, wy + 2);
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = formatCanvasFont(9, true);
-      ctx.fillText(onLeft ? 'ESQ >>>' : '<<< DIR', wx, wy + 20);
-    }
-
-    if (this.vsBanner) {
-      this.renderVsClashBanner(ctx);
-    }
-
-    if (this.policeWavePhase === 'warning' && this.policeWaveWarningTimer > 0) {
-      this.renderPoliceWaveWarning(ctx, horizonBottomY);
-    }
-
-    if (this.theRunState && (!this.vsBanner || this.vsBanner.timer <= 0) && this.trackDistance >= 420) {
-      this.renderNextRankingRivalIndicator(ctx, horizonBottomY);
-    }
-
     if (this.player.skidDir !== 0 && this.player.crashTimer <= 0) {
       const blink = Math.floor(this.animTime * 16) % 2 === 0;
       const hintDir = -this.player.skidDir;
@@ -13344,25 +7980,6 @@ export class RoadFighterEngine {
       ctx.fillStyle = '#ffffff';
       ctx.fillText('CONTRA-ESTERÇO!', CANVAS_W * 0.5, arrowY - 22);
     }
-
-    if (this.player.crashTimer <= 0) {
-      const hpRatio =
-        (this.player.hp ?? PLAYER_MAX_HP) / Math.max(1, this.player.maxHp ?? PLAYER_MAX_HP);
-      const vignetteAlpha = computeLowHpVignetteAlpha(hpRatio, this.animTime);
-      if (vignetteAlpha > 0) {
-        const cx = CANVAS_W / 2;
-        const cy = this.canvasH / 2;
-        const outerR = Math.hypot(cx, cy);
-        const vigGrad = ctx.createRadialGradient(cx, cy, CANVAS_W * 0.34, cx, cy, outerR);
-        vigGrad.addColorStop(0, 'rgba(220, 38, 38, 0)');
-        vigGrad.addColorStop(0.62, 'rgba(220, 38, 38, 0)');
-        vigGrad.addColorStop(1, `rgba(220, 38, 38, ${vignetteAlpha.toFixed(3)})`);
-        ctx.fillStyle = vigGrad;
-        ctx.fillRect(0, 0, CANVAS_W, this.canvasH);
-      }
-    }
-
-    this.renderArcadeCheckpointOverlay(ctx, trackId);
 
     if (this.launchSequence.displayText !== null) {
       renderLaunchCountdownOverlay(
@@ -17602,50 +12219,7 @@ export class RoadFighterEngine {
       }
     }
 
-    // Giroflex animado sobre o teto das viaturas policiais e ambulâncias
-    if (isFleetSprite && car.kind === 'police') {
-      const stunnedGiro = getStunnedPoliceGiroflexState(this.jammerState, car.id, this.animTime);
-      const isPoliceMoto = car.isMotorcycle || car.policeTier === 3;
-      const roofY = isPoliceMoto
-        ? -Math.round(drawH * 0.16)
-        : isInterceptorPolice
-          ? -Math.round(drawH * 0.04)
-          : -Math.round(drawH * 0.06);
-      const barSideX = isPoliceMoto ? Math.max(2, Math.round(drawW * 0.22)) : Math.max(3, Math.round(drawW * 0.14));
-      if (stunnedGiro === null) {
-        const redPhase = Math.floor(car.flashPhase * 0.8) % 2 === 0;
-        const activeX = redPhase ? -barSideX : barSideX;
-        const glowColor = redPhase ? 'rgba(239, 68, 68, 0.62)' : 'rgba(59, 130, 246, 0.62)';
-        const coreColor = redPhase ? '#fecaca' : '#bfdbfe';
-        ctx.fillStyle = glowColor;
-        ctx.beginPath();
-        ctx.arc(activeX, roofY, isPoliceMoto ? 4 : 5.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = coreColor;
-        ctx.fillRect(activeX - 1.5, roofY - 1, 3, 2);
-      } else if (stunnedGiro !== 'off') {
-        const sputterColor =
-          stunnedGiro === 'spark'
-            ? 'rgba(56, 189, 248, 0.6)'
-            : stunnedGiro === 'red'
-              ? 'rgba(239, 68, 68, 0.55)'
-              : 'rgba(59, 130, 246, 0.55)';
-        ctx.fillStyle = sputterColor;
-        ctx.beginPath();
-        ctx.arc(stunnedGiro === 'red' ? -barSideX : barSideX, roofY, 4, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (isFleetSprite && (car.variant === 'ambulance' || car.hasSiren)) {
-      const redPhase = Math.floor(car.flashPhase * 0.9) % 2 === 0;
-      const roofY = -Math.round(drawH * 0.2);
-      const activeX = redPhase ? -4 : 4;
-      ctx.fillStyle = redPhase ? 'rgba(239, 68, 68, 0.58)' : 'rgba(248, 250, 252, 0.58)';
-      ctx.beginPath();
-      ctx.arc(activeX, roofY, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = redPhase ? '#fecaca' : '#ffffff';
-      ctx.fillRect(activeX - 1.5, roofY - 1, 3, 2);
-    }
+    // Legacy police/siren giroflex rendering removed
 
     drawVehicleProgressiveDamageOverlay(ctx, {
       hp: car.hp,

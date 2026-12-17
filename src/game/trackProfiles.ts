@@ -1,3 +1,12 @@
+import {
+  findNextRioUpcomingCurveInto,
+  getRioCurveSegments,
+  getRioCurveSignMarkers,
+  getRioSlopeGrade,
+  isRioCircuitTrack,
+  sampleRioCurveInto,
+} from './rioCircuit';
+
 export const SLOPE_MAX_GRADE = 0.08;
 
 export interface TrackProfile {
@@ -306,6 +315,18 @@ export function formatSectorProfileId(id: string | number): string {
 }
 
 export function getTrackProfile(id: string): TrackProfile {
+  if (isRioCircuitTrack(id)) {
+    return {
+      id: 'RIO_DE_JANEIRO',
+      trafficTheme: 'circuito carioca de alta velocidade',
+      roadWidth: 1.0,
+      curveIntensity: 0.78,
+      speedCap: 1.35,
+      ambientEffect: 'rio_3_sectors',
+      trafficDensity: 0.65,
+      specialRule: null,
+    };
+  }
   const normalizedId = formatSectorProfileId(id);
   const profile = TRACK_PROFILES[normalizedId];
   if (profile) {
@@ -741,6 +762,9 @@ function buildTrackCurveSegments(profileId: string): readonly TrackCurveSegment[
 }
 
 export function getTrackCurveSegments(trackId: string | number): readonly TrackCurveSegment[] {
+  if (isRioCircuitTrack(trackId)) {
+    return getRioCurveSegments();
+  }
   const profileId = formatSectorProfileId(trackId);
   let cached = CURVE_SEGMENT_CACHE.get(profileId);
   if (!cached) {
@@ -751,6 +775,9 @@ export function getTrackCurveSegments(trackId: string | number): readonly TrackC
 }
 
 export function getTrackCurveSignMarkers(trackId: string | number): readonly CurveSignMarker[] {
+  if (isRioCircuitTrack(trackId)) {
+    return getRioCurveSignMarkers();
+  }
   const profileId = formatSectorProfileId(trackId);
   let cached = CURVE_SIGN_CACHE.get(profileId);
   if (cached) return cached;
@@ -816,6 +843,10 @@ export function findNextUpcomingCurveInto(
   maxLookaheadMeters = 225,
   mirrorMode = false
 ): void {
+  if (isRioCircuitTrack(trackId)) {
+    findNextRioUpcomingCurveInto(out, distanceMeters, maxLookaheadMeters, mirrorMode);
+    return;
+  }
   out.found = false;
   out.distanceToEntryMeters = 0;
   out.direction = 0;
@@ -882,6 +913,10 @@ export function sampleTrackCurveInto(
   distanceMeters: number,
   mirrorMode = false
 ): void {
+  if (isRioCircuitTrack(trackId)) {
+    sampleRioCurveInto(out, distanceMeters, mirrorMode);
+    return;
+  }
   if (distanceMeters < 100) {
     // Keep launch grid completely straight
     out.curvature = 0;
@@ -1149,6 +1184,9 @@ export function getRoadSlopeAtDistance(
   distanceMeters: number,
   trackId: string | number = 'S01'
 ): number {
+  if (isRioCircuitTrack(trackId)) {
+    return getRioSlopeGrade(distanceMeters);
+  }
   if (!Number.isFinite(distanceMeters) || distanceMeters < 180) {
     return 0;
   }
