@@ -2,28 +2,153 @@ import React, { useEffect, useState } from 'react';
 import {
   Award,
   Car,
-  Crosshair,
-  Flame,
-  Fuel,
   Gauge,
   HelpCircle,
   Lightbulb,
   Navigation,
-  Radio,
-  ShieldAlert,
   Sparkles,
   Target,
-  Trophy,
-  Wind,
   X,
   Zap,
 } from 'lucide-react';
-import {
-  ManualIconKey,
-  ManualTabId,
-  TACTICAL_MANUAL_TABS,
-} from '../game/tacticalGuide';
 import { TricolorIdentityStripe } from './ArcadeHeader';
+
+export type ManualTabId = 'driving' | 'campaign' | 'track' | 'specials';
+
+type ManualItemTone = 'emerald' | 'grena' | 'neutral';
+
+type ManualIconKey =
+  | 'gears'
+  | 'drift'
+  | 'nitro'
+  | 'jump'
+  | 'target'
+  | 'record'
+  | 'garage';
+
+interface TacticalManualItem {
+  id: string;
+  badge: string;
+  title: string;
+  description: string;
+  tone: ManualItemTone;
+  icon: ManualIconKey;
+}
+
+interface TacticalManualTabSpec {
+  id: ManualTabId;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  items: readonly TacticalManualItem[];
+}
+
+const TACTICAL_MANUAL_TABS: readonly TacticalManualTabSpec[] = [
+  {
+    id: 'driving',
+    label: 'PILOTAGEM',
+    shortLabel: 'PILOTAR',
+    subtitle: 'Ritmo arcade, suspensão longa e controle nas curvas',
+    items: [
+      {
+        id: 'gears',
+        badge: 'LO / HI',
+        title: 'CÂMBIO DE 2 MARCHAS',
+        description:
+          'Arranque em LO e suba para HI para sustentar alta velocidade nas retas do circuito.',
+        tone: 'neutral',
+        icon: 'gears',
+      },
+      {
+        id: 'drift',
+        badge: 'DRIFT',
+        title: 'DRIFT CONTROLADO',
+        description:
+          'Freie leve na entrada da curva e contra-esterce na saída para preservar velocidade.',
+        tone: 'neutral',
+        icon: 'drift',
+      },
+      {
+        id: 'jumps',
+        badge: 'SALTO',
+        title: 'CRISTAS & POUSO ALINHADO',
+        description:
+          'Alinhe o volante antes de tocar o asfalto nas cristas para manter tração na saída.',
+        tone: 'emerald',
+        icon: 'jump',
+      },
+    ],
+  },
+  {
+    id: 'campaign',
+    label: 'VOLTAS & TEMPOS',
+    shortLabel: 'CORRIDA',
+    subtitle: 'Ritmo por volta e recordes nos circuitos',
+    items: [
+      {
+        id: 'primary',
+        badge: '5 VOLTAS',
+        title: 'PROGRESSO POR VOLTA',
+        description:
+          'Complete as voltas do circuito buscando a melhor marca de volta e tempo total.',
+        tone: 'emerald',
+        icon: 'target',
+      },
+      {
+        id: 'rec',
+        badge: 'REC',
+        title: 'RECORDES NO DOSSIÊ',
+        description:
+          'Seus melhores tempos e estatísticas de carreira ficam salvos no Dossiê.',
+        tone: 'grena',
+        icon: 'record',
+      },
+    ],
+  },
+  {
+    id: 'track',
+    label: 'PISTA & RELEVO',
+    shortLabel: 'PISTA',
+    subtitle: 'Setores, largura de pista e leitura de relevo',
+    items: [
+      {
+        id: 'sectors',
+        badge: 'TRAÇADO',
+        title: 'LEITURA DOS SETORES',
+        description:
+          'Antecipe mudanças de largura e relevo entre orla, serra e túneis para manter embalo.',
+        tone: 'neutral',
+        icon: 'drift',
+      },
+      {
+        id: 'nitro',
+        badge: 'NITRO',
+        title: 'USO DO NITRO',
+        description:
+          'Acione o Nitro nas retas e saídas de curva com o carro alinhado para ganho máximo.',
+        tone: 'emerald',
+        icon: 'nitro',
+      },
+    ],
+  },
+  {
+    id: 'specials',
+    label: 'GARAGEM',
+    shortLabel: 'GARAGEM',
+    subtitle: 'Seleção de veículos e estilos de condução',
+    items: [
+      {
+        id: 'garage31',
+        badge: 'FROTA',
+        title: 'GARAGEM DE VEÍCULOS',
+        description:
+          'Alterne entre os modelos disponíveis para experimentar diferentes respostas de direção.',
+        tone: 'neutral',
+        icon: 'garage',
+      },
+    ],
+  },
+];
 
 interface TacticalManualContentProps {
   tutorialEnabled: boolean;
@@ -48,34 +173,14 @@ const renderManualIcon = (key: ManualIconKey) => {
       return <Gauge className={`${cls} text-slate-200`} />;
     case 'drift':
       return <Navigation className={`${cls} text-slate-200`} />;
-    case 'nearmiss':
+    case 'nitro':
       return <Zap className={`${cls} text-emerald-300`} />;
-    case 'slipstream':
-      return <Wind className={`${cls} text-emerald-300`} />;
     case 'jump':
       return <Sparkles className={`${cls} text-emerald-300`} />;
     case 'target':
       return <Target className={`${cls} text-emerald-300`} />;
-    case 'goals':
-      return <Crosshair className={`${cls} text-slate-200`} />;
-    case 'trophy':
-      return <Trophy className={`${cls} text-emerald-300`} />;
     case 'record':
       return <Award className={`${cls} text-rose-200`} />;
-    case 'wanted':
-      return <ShieldAlert className={`${cls} text-rose-200`} />;
-    case 'jammer':
-      return <Radio className={`${cls} text-emerald-300`} />;
-    case 'evade':
-      return <Wind className={`${cls} text-slate-200`} />;
-    case 'tanker':
-      return <Flame className={`${cls} text-rose-200`} />;
-    case 'pitstop':
-      return <Fuel className={`${cls} text-emerald-300`} />;
-    case 'special':
-      return <ShieldAlert className={`${cls} text-rose-200`} />;
-    case 'legendary':
-      return <Sparkles className={`${cls} text-emerald-300`} />;
     case 'garage':
       return <Car className={`${cls} text-slate-200`} />;
   }
@@ -114,7 +219,7 @@ export const TacticalManualContent: React.FC<TacticalManualContentProps> = ({
             <div className="font-arcade text-[10px] font-medium text-slate-400 truncate">
               {tutorialEnabled
                 ? 'Dica inicial e avisos táticos ativos'
-                : 'Apenas telemetria limpa (Finas, Pouso, Estilingue)'}
+                : 'Apenas telemetria limpa (Volta, Pouso, Ritmo)'}
             </div>
           </div>
         </div>

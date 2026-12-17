@@ -2,7 +2,7 @@ import { InputState } from './types';
 
 export type SteerSensitivity = 'soft' | 'standard' | 'agile';
 
-export type TouchControlAction = 'steer' | 'brake' | 'accelerate' | 'nitro' | 'shift' | 'jammer';
+export type TouchControlAction = 'steer' | 'brake' | 'accelerate' | 'nitro' | 'shift';
 
 export const STEER_SENSITIVITY_ORDER: readonly SteerSensitivity[] = ['soft', 'standard', 'agile'];
 
@@ -76,7 +76,7 @@ export interface MultiTouchTracker {
 
 /**
  * Creates an independent multi-touch pointer tracker keyed by `pointerId`.
- * Guarantees simultaneous steering + nitro + brake/shift/jammer without sticky buttons.
+ * Guarantees simultaneous steering + nitro + brake/shift without sticky buttons.
  */
 export function createMultiTouchTracker(): MultiTouchTracker {
   return {

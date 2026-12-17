@@ -163,28 +163,28 @@ test('resolveSteerAxis preserves keyboard digital controls and direct touch stee
   assert.equal(resolveSteerAxis({ left: false, right: false, steerAxis: Number.NaN }), 0);
 });
 
-test('MultiTouchTracker isolates independent pointerIds for simultaneous steer, nitro, brake, and jammer', () => {
+test('MultiTouchTracker isolates independent pointerIds for simultaneous steer, nitro, brake, and shift', () => {
   const tracker = createMultiTouchTracker();
 
   pressTouchPointer(tracker, 10, 'steer');
   pressTouchPointer(tracker, 11, 'nitro');
   pressTouchPointer(tracker, 12, 'brake');
-  pressTouchPointer(tracker, 13, 'jammer');
+  pressTouchPointer(tracker, 13, 'shift');
 
   assert.equal(hasActiveTouchAction(tracker, 'steer'), true);
   assert.equal(hasActiveTouchAction(tracker, 'nitro'), true);
   assert.equal(hasActiveTouchAction(tracker, 'brake'), true);
-  assert.equal(hasActiveTouchAction(tracker, 'jammer'), true);
+  assert.equal(hasActiveTouchAction(tracker, 'shift'), true);
   assert.equal(getActivePointerIdForAction(tracker, 'steer'), 10);
 
   assert.equal(releaseTouchPointer(tracker, 11), 'nitro');
   assert.equal(hasActiveTouchAction(tracker, 'nitro'), false);
   assert.equal(hasActiveTouchAction(tracker, 'steer'), true);
   assert.equal(hasActiveTouchAction(tracker, 'brake'), true);
-  assert.equal(hasActiveTouchAction(tracker, 'jammer'), true);
+  assert.equal(hasActiveTouchAction(tracker, 'shift'), true);
 
   clearMultiTouchTracker(tracker);
   assert.equal(hasActiveTouchAction(tracker, 'steer'), false);
   assert.equal(hasActiveTouchAction(tracker, 'brake'), false);
-  assert.equal(hasActiveTouchAction(tracker, 'jammer'), false);
+  assert.equal(hasActiveTouchAction(tracker, 'shift'), false);
 });

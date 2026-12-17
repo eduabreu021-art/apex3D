@@ -823,7 +823,7 @@ export const TouchControlsDeck: React.FC<TouchControlsDeckProps> = (props) => {
         {/* ========================================================================
             3. CANTO INFERIOR DIREITO:
             - Topo: indicadores compactos DRIVE e TCS
-            - Meio (logo acima dos pedais): NITRO e PULSO lado a lado
+            - Meio (logo acima dos pedais): NITRO
             - Base: pedais FREIO / DRIFT e GÁS lado a lado
            ======================================================================== */}
         <div

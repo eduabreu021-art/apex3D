@@ -7,7 +7,6 @@ import {
   Music,
   Monitor,
   Lightbulb,
-  Wrench,
   X,
   SkipBack,
   SkipForward,
@@ -53,8 +52,6 @@ interface StatusModalProps {
   onResume: () => void;
   onNextStage: () => void;
   onRestart: () => void;
-  onOpenWorkshop?: () => void;
-  onTrackSelect?: () => void;
   onTitle: () => void;
 }
 
@@ -86,8 +83,6 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   onResume,
   onNextStage,
   onRestart,
-  onOpenWorkshop,
-  onTrackSelect,
   onTitle,
 }) => {
   const [showManual, setShowManual] = useState(false);
@@ -113,11 +108,9 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   let statusTag = "APEX '96";
   let title = 'PAUSADO';
   let subtitle = hud.bonusTrackId
-    ? `ESPECIAL · ${hud.stageName}`
-    : hud.mode === 'takedown'
-    ? `PERSEGUIÇÃO ${hud.stageId} · ${hud.rival?.name ?? hud.stageName}`
+    ? `CIRCUITO · ${hud.stageName}`
     : hud.mode === 'endless'
-    ? `FUGA SETOR ${hud.sectorCount} · PROCURADO ★${hud.wantedLevel}`
+    ? `SETOR ${hud.sectorCount} · ${hud.stageName}`
     : `FASE ${hud.stageId} · ${hud.stageName}`;
   let cardBorderClass = 'border-slate-700/80';
   let titleColorClass = 'text-[#F5F7FA]';
@@ -170,8 +163,8 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   } else if (isGameOver) {
     statusTag = 'DERROTA';
     if (hud.endReason === 'rival_escaped') {
-      title = 'RIVAL CHEGOU NA FRENTE';
-      subtitle = `${hud.rival?.name ?? 'O rival'} cruzou a linha de chegada antes`;
+      title = 'CHEGADA NÃO ALCANÇADA';
+      subtitle = 'Tente manter o ritmo nas curvas para melhorar seu tempo';
     } else if (hud.endReason === 'position_missed') {
       if (hud.liveRank !== undefined && hud.rankTarget !== undefined) {
         title = 'META DE RANKING NÃO BATIDA';
@@ -328,19 +321,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             >
               {(() => {
                 const rt = hud.raceTelemetry;
-                const posLabel =
-                  hud.mode === 'takedown'
-                    ? `${rt?.position ?? 1}º/2`
-                    : `${rt?.position ?? 1}º/6`;
-                const nearMissesTotal =
-                  (rt?.cleanNearMisses ?? 0) + (rt?.extremeNearMisses ?? 0);
-                const slipSec = rt ? Math.round(rt.slipstreamSeconds * 10) / 10 : 0;
-                const slingshots = rt?.slingshots ?? 0;
-                const takedowns = rt?.policeTakedowns ?? hud.policeNeutralizedCount;
+                const posLabel = `${rt?.position ?? 1}º`;
                 const cleanJumps = rt?.cleanJumps ?? 0;
                 return (
                   <>
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
                         <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
                           POSIÇÃO
@@ -363,26 +348,10 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                       </div>
                       <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
                         <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                          FINAS
+                          DISTÂNCIA
                         </div>
                         <div className="mt-0.5 font-arcade text-xs font-bold text-[#F5F7FA] tabular-nums">
-                          {nearMissesTotal}
-                        </div>
-                      </div>
-                      <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
-                        <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                          VÁCUO / ESTIL.
-                        </div>
-                        <div className="mt-0.5 font-arcade text-xs font-bold text-[#F5F7FA] tabular-nums">
-                          {slipSec}s · {slingshots}
-                        </div>
-                      </div>
-                      <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
-                        <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                          TAKEDOWNS
-                        </div>
-                        <div className="mt-0.5 font-arcade text-xs font-bold text-[#F5F7FA] tabular-nums">
-                          {takedowns}
+                          {hud.totalDistanceKm.toFixed(1)} km
                         </div>
                       </div>
                       <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
@@ -598,28 +567,20 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               </div>
               <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
                 <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                  {hud.mode === 'endless'
-                    ? 'DISTÂNCIA'
-                    : hud.mode === 'takedown'
-                    ? 'HP RIVAL'
-                    : 'PROGRESSO'}
+                  {hud.mode === 'endless' ? 'DISTÂNCIA' : 'PROGRESSO'}
                 </div>
                 <div className="mt-0.5 font-arcade text-xs sm:text-sm font-bold text-[#F5F7FA] tabular-nums">
                   {hud.mode === 'endless'
                     ? `${hud.totalDistanceKm.toFixed(1)} km`
-                    : hud.mode === 'takedown' && hud.rival
-                    ? `${hud.rival.hp}/${hud.rival.maxHp}`
                     : `${Math.round(hud.progress * 100)}%`}
                 </div>
               </div>
               <div className="rounded border border-slate-800/90 bg-[#11171F] px-2 py-1.5">
                 <div className="font-arcade text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                  {hud.mode === 'endless' ? 'PROCURADO' : 'TEMPO'}
+                  TEMPO
                 </div>
                 <div className="mt-0.5 font-arcade text-xs sm:text-sm font-bold text-[#F5F7FA] tabular-nums">
-                  {hud.mode === 'endless'
-                    ? `${'★'.repeat(hud.wantedLevel)}`
-                    : `${Math.round(hud.stageTimeSec)}s`}
+                  {`${Math.round(hud.stageTimeSec)}s`}
                 </div>
               </div>
             </div>
@@ -658,19 +619,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               });
             }
             if (rb.credits.drivingSkill > 0) {
-              rows.push({ label: 'Manobras (Finas · Vácuo · Saltos)', cr: rb.credits.drivingSkill });
-            }
-            if (rb.scrap.policeTakedowns > 0) {
-              rows.push({
-                label: `Takedowns Policiais (×${rb.details.policeTakedowns})`,
-                scrap: rb.scrap.policeTakedowns,
-              });
-            }
-            if (rb.scrap.highStarsSurvival > 0) {
-              rows.push({
-                label: `Sobrevivência ★${rb.details.maxStarsSurvived}`,
-                scrap: rb.scrap.highStarsSurvival,
-              });
+              rows.push({ label: 'Habilidade de Pilotagem', cr: rb.credits.drivingSkill });
             }
             if (rb.scrap.cleanJumps > 0) {
               rows.push({
@@ -1084,58 +1033,13 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   </button>
                 )}
 
-                {onOpenWorkshop && onTrackSelect ? (
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="status-modal-workshop-btn"
-                      onClick={onOpenWorkshop}
-                      className="cursor-pointer inline-flex items-center justify-center gap-1 rounded border border-[#008B5E]/70 bg-[#0e1b17] py-2 px-1.5 font-arcade text-[11px] font-bold uppercase tracking-wider text-emerald-300 whitespace-nowrap transition-colors hover:bg-[#008B5E] hover:text-white active:scale-[0.99]"
-                    >
-                      <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>OFICINA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onTrackSelect}
-                      className="cursor-pointer rounded border border-slate-700/85 bg-[#161e29] py-2 px-1.5 font-arcade text-[11px] font-bold uppercase tracking-wider text-[#F5F7FA] whitespace-nowrap transition-colors hover:border-[#8A1538]/75 hover:bg-[#1f2a38] active:scale-[0.99]"
-                    >
-                      PISTAS
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onTitle}
-                      className="cursor-pointer rounded border border-slate-700/85 bg-[#161e29] py-2 px-1.5 font-arcade text-[11px] font-bold uppercase tracking-wider text-slate-200 whitespace-nowrap transition-colors hover:bg-[#1f2a38] active:scale-[0.99]"
-                    >
-                      INÍCIO
-                    </button>
-                  </div>
-                ) : onTrackSelect ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={onTrackSelect}
-                      className="cursor-pointer rounded border border-slate-700/85 bg-[#161e29] py-2 font-arcade text-xs font-bold uppercase tracking-wider text-[#F5F7FA] transition-colors hover:border-[#8A1538]/75 hover:bg-[#1f2a38] active:scale-[0.99]"
-                    >
-                      PISTAS
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onTitle}
-                      className="cursor-pointer rounded border border-slate-700/85 bg-[#161e29] py-2 font-arcade text-xs font-bold uppercase tracking-wider text-slate-200 transition-colors hover:bg-[#1f2a38] active:scale-[0.99]"
-                    >
-                      TELA INICIAL
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onTitle}
-                    className="cursor-pointer w-full rounded border border-slate-700/85 bg-[#161e29] py-2 font-arcade text-xs font-bold uppercase tracking-wider text-slate-200 transition-colors hover:bg-[#1f2a38] active:scale-[0.99]"
-                  >
-                    TELA INICIAL
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={onTitle}
+                  className="cursor-pointer w-full rounded border border-slate-700/85 bg-[#161e29] py-2 font-arcade text-xs font-bold uppercase tracking-wider text-slate-200 transition-colors hover:bg-[#1f2a38] active:scale-[0.99]"
+                >
+                  TELA INICIAL
+                </button>
               </>
             )}
           </div>

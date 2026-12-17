@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getHorizonSkyPalette } from './artDirection';
-import { ALLOWED_CADU_THEMES } from './cadu';
 import { CAMPAIGN_SECTOR_TARGET_QUOTAS } from './constants';
-import { getRegionalTrafficPool } from './ecosystem';
 import {
   isStageUnlockedForMode,
   loadUnlockedCampaignStage,
@@ -165,7 +163,7 @@ test('TRACK_RAMP_CONFIG sets Act score metas, +8% traffic scaling, and CR multip
   }
 });
 
-test('All Rio circuits (05, 10, 15, 20 + Special 30) are Cadu-compatible and use Rio regional traffic', () => {
+test('All Rio circuits (05, 10, 15, 20 + Special 30) are flagged as non-tunnel Rio tracks', () => {
   const rioTracks = getRioTracks();
   assert.deepEqual(
     rioTracks.map((t) => t.id),
@@ -185,18 +183,7 @@ test('All Rio circuits (05, 10, 15, 20 + Special 30) are Cadu-compatible and use
 
   for (const track of [...rioTracks, BONUS_TRACKS.b5]) {
     assert.equal(track.isRioTrack, true);
-    assert.equal(track.isTunnel, false, `Rio track ${track.id} must not be full tunnel for Cadu`);
-    assert.equal(
-      ALLOWED_CADU_THEMES.has(track.theme),
-      true,
-      `Rio track ${track.id} theme "${track.theme}" must be Cadu-compatible`
-    );
-    const pool = getRegionalTrafficPool(track.id);
-    assert.equal(
-      pool.light.includes('taxi_rio'),
-      true,
-      `Rio track ${track.id} should include taxi_rio in light traffic pool`
-    );
+    assert.equal(track.isTunnel, false, `Rio track ${track.id} must not be full tunnel`);
   }
 });
 

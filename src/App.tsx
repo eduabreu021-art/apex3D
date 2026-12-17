@@ -5,24 +5,16 @@ import {
   RadioOnAirToast,
   TouchControlsDeck,
 } from './components/GameHud';
-import { GarageOverlay } from './components/GarageOverlay';
-import { ModeSetupOverlay } from './components/ModeSetupOverlay';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
-import { TrackSelectOverlay } from './components/TrackSelectOverlay';
 import { RadioStateSnapshot } from './game/audio';
 import { RoadFighterEngine } from './game/engine';
 import { GamepadMappedControls, pollFirstConnectedGamepad } from './game/gamepad';
 import {
-  DIFFICULTY_OPTIONS,
-  GAME_MODE_OPTIONS,
-  getFirstSelectableStage,
-  isStageUnlockedForMode,
   loadStageRecords,
   loadUnlockedCampaignStage,
 } from './game/menuState';
 import { loadHighScore, loadUnlockedTakedownStage } from './game/physics';
-import { ALL_CARS, NEON_OPTIONS, STAGE_ORDER, STAGES } from './game/stages';
 import {
   SteerSensitivity,
   cycleSteerSensitivity,
@@ -49,9 +41,8 @@ import {
   loadEconomyState,
   resetEconomyState,
   runEconomySaveMigration,
-  saveEconomyState,
 } from './game/economy';
-import { BonusTrackId, EconomyState, GameSettings, HudSnapshot, MenuStep, StageId } from './game/types';
+import { EconomyState, GameSettings, HudSnapshot } from './game/types';
 import { isBonusTrackUnlocked, isCarUnlocked, loadUnlockState } from './game/unlocks';
 
 // Execute one-time safe save migrations (v3: 30 tracks, v4: tactical campaign mastery, v5: The Run #100->#1 rank, economy: CR$ & Scrap) before reading persisted state
@@ -118,7 +109,6 @@ const INITIAL_HUD: HudSnapshot = {
   neonColor: 'green',
   sectorCount: 1,
   totalDistanceKm: 0,
-  wantedLevel: 0,
   unlockedTakedownStage: loadUnlockedTakedownStage(),
   unlockedCampaignStage: loadUnlockedCampaignStage(),
   stageRecords: loadStageRecords(),
@@ -126,9 +116,6 @@ const INITIAL_HUD: HudSnapshot = {
   unlockedBonusTracks: INITIAL_UNLOCKS.unlockedBonusTracks,
   newlyUnlockedCars: [],
   newlyUnlockedBonusTracks: [],
-  rival: null,
-  nemesisHud: null,
-  hudStaticActive: false,
   speedKmh: 0,
   rpm: 0.1,
   gear: 'LO',
@@ -142,17 +129,11 @@ const INITIAL_HUD: HudSnapshot = {
   skidDir: 0,
   lowTorqueWarning: false,
   lowFuelWarning: false,
-  policePursuitActive: false,
   narrowRoadActive: false,
   isRaining: false,
   stageTimeSec: 0,
   crashesInStage: 0,
-  policeNeutralizedCount: 0,
   endReason: null,
-  jammerReady: false,
-  jammerCharge: 0,
-  jammerCooldownSec: 0,
-  jammerActive: false,
   bannerText: null,
   tutorialEnabled: true,
   credits: INITIAL_ECONOMY.credits,
@@ -229,9 +210,6 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [economy, setEconomy] = useState<EconomyState>(INITIAL_ECONOMY);
-  const [garageStartInWorkshop, setGarageStartInWorkshop] = useState<boolean>(false);
-  const [menuStep, setMenuStep] = useState<MenuStep>('title');
-  const [modeSection, setModeSection] = useState<number>(0);
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
   const [bgmMuted, setBgmMuted] = useState<boolean>(initialPrefs.bgmMuted);
   const [sfxMuted, setSfxMuted] = useState<boolean>(initialPrefs.sfxMuted);
@@ -269,10 +247,6 @@ export default function App() {
   const selectedVehicleIdRef = useRef<PlayableVehicleId>(selectedVehicleId);
   selectedVehicleIdRef.current = selectedVehicleId;
 
-  const menuStepRef = useRef<MenuStep>(menuStep);
-  menuStepRef.current = menuStep;
-  const modeSectionRef = useRef<number>(modeSection);
-  modeSectionRef.current = modeSection;
   const settingsRef = useRef<GameSettings>(settings);
   settingsRef.current = settings;
   const hudRef = useRef<HudSnapshot>(hud);
@@ -543,21 +517,6 @@ export default function App() {
     engineRef.current?.setShowroomDragging(dragging);
   }, []);
 
-  const handlePressStartFromTitle = useCallback(() => {
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.startTitleTheme();
-    engineRef.current?.audio.playUiStart();
-    setModeSection(0);
-    setMenuStep('mode');
-  }, []);
-
-  const handleGoToTitle = useCallback(() => {
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.playUiToggle();
-    engineRef.current?.returnToTitle();
-    setMenuStep('title');
-  }, []);
-
   // Keep React economy state synced whenever the engine credits post-race CR$ / Sucata
   useEffect(() => {
     setEconomy((prev) => {
@@ -571,62 +530,10 @@ export default function App() {
     });
   }, [hud.credits, hud.scrap]);
 
-  const handleUpdateEconomy = useCallback((next: EconomyState) => {
-    const saved = saveEconomyState(next);
-    setEconomy(saved);
-    setHud((prev) => ({
-      ...prev,
-      credits: saved.credits,
-      scrap: saved.scrap,
-    }));
-  }, []);
-
-  const handleGarageUiSound = useCallback((kind: 'toggle' | 'confirm') => {
-    if (kind === 'confirm') {
-      engineRef.current?.audio.playUiStart();
-    } else {
-      engineRef.current?.audio.playUiToggle();
-    }
-  }, []);
-
   const handleResetCareerStats = useCallback(() => {
     const resetEcon = resetEconomyState();
     setEconomy(resetEcon);
     engineRef.current?.reloadCareerStats();
-  }, []);
-
-  const handleOpenGarage = useCallback(() => {
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.startTitleTheme();
-    engineRef.current?.audio.playUiToggle();
-    setGarageStartInWorkshop(false);
-    setEconomy(loadEconomyState());
-    engineRef.current?.openGarage();
-    setMenuStep('garage');
-  }, []);
-
-  const handleBackToMode = useCallback(() => {
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.playUiToggle();
-    setMenuStep('mode');
-  }, []);
-
-  const handleOpenTrackSelect = useCallback(() => {
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.playUiToggle();
-    setSettings((prev) => {
-      const validStage = getFirstSelectableStage(
-        prev.selectedStage,
-        prev.mode,
-        hudRef.current.unlockedCampaignStage,
-        hudRef.current.unlockedTakedownStage
-      );
-      if (validStage === prev.selectedStage) return prev;
-      const next = { ...prev, selectedStage: validStage, takedownStartStage: validStage };
-      engineRef.current?.updateSettings(next);
-      return next;
-    });
-    setMenuStep('track');
   }, []);
 
   const handleStart = useCallback(() => {
@@ -648,47 +555,6 @@ export default function App() {
     engine.startNewGame();
   }, []);
 
-  const handleChangeSettings = useCallback((partial: Partial<GameSettings>) => {
-    if (partial.carId) {
-      engineRef.current?.audio.playCarSelect(partial.carId);
-    } else {
-      engineRef.current?.audio.playUiToggle();
-    }
-    setSettings((prev) => {
-      const merged = { ...prev, ...partial };
-      if (partial.mode) {
-        const valid = getFirstSelectableStage(
-          merged.selectedStage,
-          partial.mode,
-          hudRef.current.unlockedCampaignStage,
-          hudRef.current.unlockedTakedownStage
-        );
-        merged.selectedStage = valid;
-        merged.takedownStartStage = valid;
-        merged.bonusTrackId = null;
-      }
-      if (partial.selectedStage) {
-        merged.takedownStartStage = partial.selectedStage;
-      }
-      engineRef.current?.updateSettings(merged);
-      return merged;
-    });
-  }, []);
-
-  const handleSelectStage = useCallback(
-    (stageId: StageId) => {
-      handleChangeSettings({ selectedStage: stageId, takedownStartStage: stageId, bonusTrackId: null });
-    },
-    [handleChangeSettings]
-  );
-
-  const handleSelectBonusTrack = useCallback(
-    (bonusId: BonusTrackId) => {
-      handleChangeSettings({ bonusTrackId: bonusId });
-    },
-    [handleChangeSettings]
-  );
-
   const handleNextStage = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     engineRef.current?.audio.playUiStart();
@@ -709,23 +575,6 @@ export default function App() {
     (document.activeElement as HTMLElement | null)?.blur?.();
     engineRef.current?.audio.playUiToggle();
     engineRef.current?.returnToTitle();
-    setMenuStep('title');
-  }, []);
-
-  const handleReturnToTracksFromModal = useCallback(() => {
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.playUiToggle();
-    engineRef.current?.returnToTitle();
-    setMenuStep('track');
-  }, []);
-
-  const handleReturnToWorkshopFromModal = useCallback(() => {
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    engineRef.current?.audio.playUiToggle();
-    setEconomy(loadEconomyState());
-    setGarageStartInWorkshop(true);
-    engineRef.current?.openGarage();
-    setMenuStep('garage');
   }, []);
 
   const handleToggleBgm = useCallback(() => {
@@ -839,21 +688,6 @@ export default function App() {
     });
   }, []);
 
-  const handleChangeBrightness = useCallback((pct: number) => {
-    engineRef.current?.audio.playUiToggle();
-    setBrightnessPct(pct);
-  }, []);
-
-  const handleToggleVividColors = useCallback(() => {
-    engineRef.current?.audio.playUiToggle();
-    setVividColors((prev) => !prev);
-  }, []);
-
-  const handleToggleVibration = useCallback(() => {
-    engineRef.current?.audio.playUiToggle();
-    setVibrationEnabled((prev) => !prev);
-  }, []);
-
   const handleCycleSteerSensitivity = useCallback(() => {
     engineRef.current?.audio.playUiToggle();
     setSteerSensitivity((prev) => {
@@ -915,74 +749,6 @@ export default function App() {
     engineRef.current?.setTopHudInset(Math.max(0, Math.round(topPx)), h);
   }, []);
 
-  // Helper to cycle car, neon, mode options, or track via keyboard / gamepad
-  const cycleCar = useCallback(
-    (delta: -1 | 1) => {
-      const unlockedList = ALL_CARS.filter((c) =>
-        isCarUnlocked(c.id, hudRef.current.unlockedCars ?? [])
-      );
-      if (unlockedList.length === 0) return;
-      const idx = Math.max(0, unlockedList.findIndex((c) => c.id === settingsRef.current.carId));
-      const nextCar = unlockedList[(idx + delta + unlockedList.length) % unlockedList.length];
-      handleChangeSettings({ carId: nextCar.id });
-    },
-    [handleChangeSettings]
-  );
-
-  const cycleNeon = useCallback(
-    (delta: -1 | 1) => {
-      const idx = Math.max(0, NEON_OPTIONS.findIndex((n) => n.id === settingsRef.current.neonColor));
-      const nextNeon = NEON_OPTIONS[(idx + delta + NEON_OPTIONS.length) % NEON_OPTIONS.length];
-      handleChangeSettings({ neonColor: nextNeon.id });
-    },
-    [handleChangeSettings]
-  );
-
-  const cycleTrack = useCallback(
-    (delta: number) => {
-      const curr = settingsRef.current;
-      const curHud = hudRef.current;
-      const unlocked = STAGE_ORDER.filter((sid) =>
-        isStageUnlockedForMode(
-          sid,
-          curr.mode,
-          curHud.unlockedCampaignStage,
-          curHud.unlockedTakedownStage
-        )
-      );
-      if (unlocked.length === 0) return;
-      const idx = Math.max(0, unlocked.indexOf(curr.selectedStage));
-      const nextSid = unlocked[(idx + delta + unlocked.length) % unlocked.length];
-      handleSelectStage(nextSid);
-    },
-    [handleSelectStage]
-  );
-
-  const cycleModeSectionOption = useCallback(
-    (delta: -1 | 1) => {
-      const sec = modeSectionRef.current;
-      const curr = settingsRef.current;
-      if (sec === 0) {
-        const idx = Math.max(0, GAME_MODE_OPTIONS.findIndex((m) => m.id === curr.mode));
-        const nextMode = GAME_MODE_OPTIONS[(idx + delta + GAME_MODE_OPTIONS.length) % GAME_MODE_OPTIONS.length];
-        handleChangeSettings({ mode: nextMode.id });
-      } else if (sec === 1) {
-        const idx = Math.max(
-          0,
-          DIFFICULTY_OPTIONS.findIndex((d) => d.id === curr.standardDifficulty)
-        );
-        const nextDiff =
-          DIFFICULTY_OPTIONS[(idx + delta + DIFFICULTY_OPTIONS.length) % DIFFICULTY_OPTIONS.length];
-        handleChangeSettings({ difficultySystem: 'standard', standardDifficulty: nextDiff.id });
-      } else {
-        handleChangeSettings({
-          transmission: curr.transmission === 'MANUAL' ? 'AUTO' : 'MANUAL',
-        });
-      }
-    },
-    [handleChangeSettings]
-  );
-
   // Continuous Web Gamepad API polling (GameSir Galileo / Xbox / Backbone / Standard)
   useEffect(() => {
     let rafId = 0;
@@ -1033,43 +799,13 @@ export default function App() {
         }
 
         if (phase === 'title' || phase === 'garage') {
-          const step = menuStepRef.current;
-          if (step === 'title') {
-            if (gp.left && !prev.left) {
-              handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, -1));
-            }
-            if (gp.right && !prev.right) {
-              handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, 1));
-            }
-            if (gp.confirm && !prev.confirm) handleStart();
-          } else if (step === 'mode') {
-            if (gp.up && !prev.up) {
-              engine.audio.playUiToggle();
-              setModeSection((s) => (s + 2) % 3);
-            }
-            if (gp.down && !prev.down) {
-              engine.audio.playUiToggle();
-              setModeSection((s) => (s + 1) % 3);
-            }
-            if (gp.left && !prev.left) cycleModeSectionOption(-1);
-            if (gp.right && !prev.right) cycleModeSectionOption(1);
-            if (gp.confirm && !prev.confirm) handleOpenGarage();
-            else if (gp.back && !prev.back) handleGoToTitle();
-          } else if (step === 'garage') {
-            if (gp.left && !prev.left) cycleCar(-1);
-            if (gp.right && !prev.right) cycleCar(1);
-            if (gp.up && !prev.up) cycleNeon(-1);
-            if (gp.down && !prev.down) cycleNeon(1);
-            if (gp.confirm && !prev.confirm) handleOpenTrackSelect();
-            else if (gp.back && !prev.back) handleBackToMode();
-          } else if (step === 'track') {
-            if (gp.left && !prev.left) cycleTrack(-1);
-            if (gp.right && !prev.right) cycleTrack(1);
-            if (gp.up && !prev.up) cycleTrack(-2);
-            if (gp.down && !prev.down) cycleTrack(2);
-            if (gp.confirm && !prev.confirm) handleStart();
-            else if (gp.back && !prev.back) handleOpenGarage();
+          if (gp.left && !prev.left) {
+            handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, -1));
           }
+          if (gp.right && !prev.right) {
+            handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, 1));
+          }
+          if (gp.confirm && !prev.confirm) handleStart();
         } else if (phase === 'stage_clear' && gp.confirm && !prev.confirm) {
           handleNextStage();
         } else if ((phase === 'gameover' || phase === 'victory') && gp.confirm && !prev.confirm) {
@@ -1105,21 +841,7 @@ export default function App() {
       window.removeEventListener('gamepadconnected', onGamepadChange);
       window.removeEventListener('gamepaddisconnected', onGamepadChange);
     };
-  }, [
-    cycleCar,
-    cycleModeSectionOption,
-    cycleNeon,
-    cycleTrack,
-    handleBackToMode,
-    handleGoToTitle,
-    handleNextStage,
-    handleOpenGarage,
-    handleOpenTrackSelect,
-    handlePressStartFromTitle,
-    handleResume,
-    handleSelectVehicle,
-    handleStart,
-  ]);
+  }, [handleNextStage, handleResume, handleSelectVehicle, handleStart]);
 
   // Global keyboard listeners + window blur hygiene
   useEffect(() => {
@@ -1144,136 +866,23 @@ export default function App() {
         return;
       }
 
-      // Pre-race 4-step menu keyboard navigation
+      // 3D Showroom pre-race keyboard navigation
       if (phase === 'title' || phase === 'garage') {
-        const step = menuStepRef.current;
-        if (step === 'title') {
-          if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-            e.preventDefault();
-            handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, -1));
-            return;
-          }
-          if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-            e.preventDefault();
-            handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, 1));
-            return;
-          }
-          if (e.code === 'Enter' || e.code === 'Space') {
-            e.preventDefault();
-            handleStart();
-          }
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+          e.preventDefault();
+          handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, -1));
           return;
         }
-
-        if (step === 'mode') {
-          if (e.code === 'ArrowUp' || e.code === 'KeyW') {
-            e.preventDefault();
-            engine.audio.playUiToggle();
-            setModeSection((s) => (s + 2) % 3);
-            return;
-          }
-          if (e.code === 'ArrowDown' || e.code === 'KeyS') {
-            e.preventDefault();
-            engine.audio.playUiToggle();
-            setModeSection((s) => (s + 1) % 3);
-            return;
-          }
-          if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-            e.preventDefault();
-            cycleModeSectionOption(-1);
-            return;
-          }
-          if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-            e.preventDefault();
-            cycleModeSectionOption(1);
-            return;
-          }
-          if (e.code === 'Enter') {
-            const activeEl = document.activeElement as HTMLElement | null;
-            if (activeEl?.dataset?.menuBack === 'true') return;
-            e.preventDefault();
-            handleOpenGarage();
-            return;
-          }
-          if (e.code === 'Escape') {
-            e.preventDefault();
-            handleGoToTitle();
-            return;
-          }
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+          e.preventDefault();
+          handleSelectVehicle(cyclePlayableVehicleId(selectedVehicleIdRef.current, 1));
           return;
         }
-
-        if (step === 'garage') {
-          if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-            e.preventDefault();
-            cycleCar(-1);
-            return;
-          }
-          if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-            e.preventDefault();
-            cycleCar(1);
-            return;
-          }
-          if (e.code === 'ArrowUp' || e.code === 'KeyW') {
-            e.preventDefault();
-            cycleNeon(-1);
-            return;
-          }
-          if (e.code === 'ArrowDown' || e.code === 'KeyS') {
-            e.preventDefault();
-            cycleNeon(1);
-            return;
-          }
-          if (e.code === 'Enter' || e.code === 'Space') {
-            const activeEl = document.activeElement as HTMLElement | null;
-            if (activeEl?.dataset?.menuBack === 'true') return;
-            e.preventDefault();
-            handleOpenTrackSelect();
-            return;
-          }
-          if (e.code === 'Escape') {
-            e.preventDefault();
-            handleBackToMode();
-            return;
-          }
-          return;
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          handleStart();
         }
-
-        if (step === 'track') {
-          if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-            e.preventDefault();
-            cycleTrack(-1);
-            return;
-          }
-          if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-            e.preventDefault();
-            cycleTrack(1);
-            return;
-          }
-          if (e.code === 'ArrowUp' || e.code === 'KeyW') {
-            e.preventDefault();
-            cycleTrack(-2);
-            return;
-          }
-          if (e.code === 'ArrowDown' || e.code === 'KeyS') {
-            e.preventDefault();
-            cycleTrack(2);
-            return;
-          }
-          if (e.code === 'Enter' || e.code === 'Space') {
-            const activeEl = document.activeElement as HTMLElement | null;
-            if (activeEl?.dataset?.menuBack === 'true') return;
-            e.preventDefault();
-            handleStart();
-            return;
-          }
-          if (e.code === 'Escape') {
-            e.preventDefault();
-            handleOpenGarage();
-            return;
-          }
-          return;
-        }
+        return;
       }
 
       if (phase === 'stage_clear' && (e.code === 'Enter' || e.code === 'Space')) {
@@ -1369,21 +978,7 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [
-    cycleCar,
-    cycleModeSectionOption,
-    cycleNeon,
-    cycleTrack,
-    handleBackToMode,
-    handleGoToTitle,
-    handleNextStage,
-    handleOpenGarage,
-    handleOpenTrackSelect,
-    handlePressStartFromTitle,
-    handleSelectVehicle,
-    handleStart,
-    handleToggleBgm,
-  ]);
+  }, [handleNextStage, handleSelectVehicle, handleStart, handleToggleBgm]);
 
   const inPreRaceMenu = hud.phase === 'title' || hud.phase === 'garage';
   const inActiveRun = !inPreRaceMenu;
@@ -1398,7 +993,7 @@ export default function App() {
     <main
       data-orientation={isLandscape ? 'landscape' : 'portrait'}
       data-gamepad={gamepadActive ? 'active' : 'none'}
-      data-menu-step={inPreRaceMenu ? menuStep : 'race'}
+      data-menu-step={inPreRaceMenu ? 'title' : 'race'}
       onContextMenu={(e) => e.preventDefault()}
       className="flex h-[100dvh] w-full items-center justify-center overflow-hidden bg-[#07090f] select-none"
     >
@@ -1427,7 +1022,7 @@ export default function App() {
           {crtEnabled && <div className="crt-scanlines pointer-events-none absolute inset-0 z-10" />}
 
           {/* Tela 1: Exclusive 3D Garage Showroom Menu (Landscape) */}
-          {inPreRaceMenu && menuStep === 'title' && (
+          {inPreRaceMenu && (
             <TitleOverlay
               highScore={hud.highScore}
               credits={economy.credits}
@@ -1440,7 +1035,7 @@ export default function App() {
               selectedVehicleId={selectedVehicleId}
               onSelectVehicle={handleSelectVehicle}
               onQuickRace={handleStart}
-              onPressStart={handlePressStartFromTitle}
+              onPressStart={handleStart}
               onToggleBgm={handleToggleBgm}
               onToggleFullscreen={handleToggleFullscreen}
               onToggleTutorial={handleToggleTutorial}
@@ -1448,69 +1043,6 @@ export default function App() {
               onResetCareerStats={handleResetCareerStats}
               onRotateShowroom={handleRotateShowroom}
               onShowroomDraggingChange={handleShowroomDraggingChange}
-            />
-          )}
-
-          {/* Telas 2, 3, 4: Mode, Garage, Track Select */}
-          {inPreRaceMenu && menuStep === 'mode' && (
-            <ModeSetupOverlay
-              settings={settings}
-              bgmMuted={bgmMuted}
-              sfxMuted={sfxMuted}
-              crtEnabled={crtEnabled}
-              autoGas={autoGas}
-              brightnessPct={brightnessPct}
-              vividColors={vividColors}
-              vibrationEnabled={vibrationEnabled}
-              steerSensitivity={steerSensitivity}
-              tutorialEnabled={tutorialEnabled}
-              isLandscape={isLandscape}
-              activeSection={modeSection}
-              onChangeSettings={handleChangeSettings}
-              onToggleBgm={handleToggleBgm}
-              onToggleSfx={handleToggleSfx}
-              onToggleCrt={handleToggleCrt}
-              onToggleAutoGas={handleToggleAutoGas}
-              onChangeBrightness={handleChangeBrightness}
-              onToggleVividColors={handleToggleVividColors}
-              onToggleVibration={handleToggleVibration}
-              onCycleSteerSensitivity={handleCycleSteerSensitivity}
-              onToggleTutorial={handleToggleTutorial}
-              onBack={handleGoToTitle}
-              onNextGarage={handleOpenGarage}
-            />
-          )}
-
-          {inPreRaceMenu && menuStep === 'garage' && (
-            <GarageOverlay
-              settings={settings}
-              unlockedCars={hud.unlockedCars ?? []}
-              economy={economy}
-              initialWorkshopOpen={garageStartInWorkshop}
-              isLandscape={isLandscape}
-              onChangeSettings={handleChangeSettings}
-              onUpdateEconomy={handleUpdateEconomy}
-              onUiSound={handleGarageUiSound}
-              onBack={handleBackToMode}
-              onNextTrackSelect={handleOpenTrackSelect}
-            />
-          )}
-
-          {inPreRaceMenu && menuStep === 'track' && (
-            <TrackSelectOverlay
-              settings={settings}
-              unlockedCampaignStage={hud.unlockedCampaignStage}
-              unlockedTakedownStage={hud.unlockedTakedownStage}
-              unlockedBonusTracks={hud.unlockedBonusTracks ?? []}
-              stageRecords={hud.stageRecords}
-              tutorialEnabled={tutorialEnabled}
-              isLandscape={isLandscape}
-              onSelectStage={handleSelectStage}
-              onSelectBonusTrack={handleSelectBonusTrack}
-              onToggleTutorial={handleToggleTutorial}
-              onUiToggleSound={handleUiToggleSound}
-              onBack={handleOpenGarage}
-              onStartRace={handleStart}
             />
           )}
 
@@ -1622,8 +1154,6 @@ export default function App() {
         onResume={handleResume}
         onNextStage={handleNextStage}
         onRestart={handleStart}
-        onOpenWorkshop={handleReturnToWorkshopFromModal}
-        onTrackSelect={handleReturnToTracksFromModal}
         onTitle={handleTitle}
       />
 

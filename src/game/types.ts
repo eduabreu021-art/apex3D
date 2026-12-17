@@ -197,7 +197,6 @@ export interface PlayerState {
   taPenaltyCooldown?: number; // cooldown between Time Attack time penalties
   scrapeCooldown: number;
   shiftFlameTimer?: number;
-  oilSlipTimer?: number;
   recoilVx?: number;
   recoilTimer?: number;
   hp?: number;
@@ -214,9 +213,6 @@ export interface PlayerState {
   stuntFlipActive?: boolean;
   stuntFlipRewarded?: boolean;
   airborneOverflyAwarded?: boolean;
-  tirePunctureTimer?: number; // 3.0s grip reduction from 3★ spike strips
-  empTimer?: number; // 3.5s electrical failure from 5★ helicopter EMP
-  bustedTimer?: number; // 0..2.5s continuous low-speed police pin/box-in capture timer
   isBraking: boolean;
   isDecelerating: boolean;
 }
@@ -437,21 +433,6 @@ export interface JetEvent {
   triggeredThisStage: boolean;
 }
 
-export interface EmpHelicopterState {
-  active: boolean;
-  x: number;
-  y: number;
-  rotorAngle: number;
-  empCooldown: number; // 9.0s fair cycle between EMP attacks
-  warningTimer: number; // 2.0s pulsing blue ALERTA EMP countdown on asphalt
-  targetX: number;
-  targetY: number;
-  targetRoadOffsetX: number;
-  dischargeFlashTimer: number;
-  beepTick: number;
-  retreating?: boolean;
-}
-
 export interface ShockwaveRing {
   x: number;
   y: number;
@@ -501,21 +482,6 @@ export interface NemesisState {
   isUsingNitro?: boolean;
 }
 
-export interface RivalHudInfo {
-  name: string;
-  hp: number;
-  maxHp: number;
-  gapMeters: number; // positive = rival is ahead
-  progress: number; // 0..1 rival's track progress
-}
-
-export interface NemesisHudInfo {
-  name: string;
-  hp: number;
-  maxHp: number;
-  isBonusBoss?: boolean;
-}
-
 /** Compact 10 Hz Time Attack ghost sample: [tempoSec, roadOffsetX, distanceMeters, steerAngle, nitroFlag(0|1)] */
 export type GhostSample = [number, number, number, number, number];
 
@@ -554,13 +520,9 @@ export interface HudSnapshot {
   neonColor: NeonColor;
   sectorCount: number;
   totalDistanceKm: number;
-  wantedLevel: number; // 1..5 in endless chase
   unlockedTakedownStage: StageId;
   unlockedCampaignStage: StageId;
   stageRecords: Record<StageId, number>;
-  rival: RivalHudInfo | null;
-  nemesisHud?: NemesisHudInfo | null;
-  hudStaticActive?: boolean;
   playerHp?: number;
   playerMaxHp?: number;
   takedownVictoryKind?: 'ko' | 'finish' | null;
@@ -579,7 +541,6 @@ export interface HudSnapshot {
   skidDir: SkidDirection;
   lowTorqueWarning: boolean;
   lowFuelWarning: boolean;
-  policePursuitActive: boolean;
   evadingActive?: boolean;
   evadeProgress?: number;
   evadeRespiteSec?: number;
@@ -587,7 +548,6 @@ export interface HudSnapshot {
   isRaining: boolean;
   stageTimeSec: number;
   crashesInStage: number;
-  policeNeutralizedCount: number;
   endReason:
     | 'fuel'
     | 'wrecked'
@@ -602,12 +562,6 @@ export interface HudSnapshot {
     | null;
   checkpointTimeSec?: number | null;
   checkpointFlashActive?: boolean;
-  empActive?: boolean;
-  tirePunctureActive?: boolean;
-  jammerReady?: boolean;
-  jammerCharge?: number;
-  jammerCooldownSec?: number;
-  jammerActive?: boolean;
   slipstreamActive?: boolean;
   slipstreamCharge?: number;
   timeAttackBestSec?: number | null;
@@ -807,34 +761,4 @@ export interface PoliceCap {
   allowEMP: boolean;
   allowSpikes: boolean;
   allowHeavyBlocks: boolean;
-}
-
-export type PoliceEvadePhase = 'idle' | 'evading' | 'respite';
-
-export interface PoliceEvadeState {
-  phase: PoliceEvadePhase;
-  cleanTimerSec: number;
-  evadeTimerSec: number;
-  evadeProgress: number;
-  respiteTimerSec: number;
-}
-
-export type PoliceChaosEvent =
-  | 'police_ram'
-  | 'police_takedown'
-  | 'rival_takedown'
-  | 'roadblock_smash'
-  | 'traffic_crash'
-  | 'high_speed_prop_smash'
-  | 'extreme_near_miss'
-  | 'nitro_near_police'
-  | 'pit_maneuver';
-
-export interface PoliceChaosHeatState {
-  heat: number;
-  starLevel: WantedLevel;
-  cleanTimeSec: number;
-  zeroHeatCalmSec: number;
-  pursuitCalledOff: boolean;
-  eventCooldowns: Record<string, number>;
 }
