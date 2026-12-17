@@ -1,20 +1,15 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import { Lock, Maximize2, Minimize2, Play, Volume2, VolumeX } from 'lucide-react';
-import { computeCareerRank } from '../game/carDossier';
 import {
   PLAYABLE_VEHICLES,
   PlayableVehicleId,
   PlayableVehicleSpec,
   getPlayableVehicle,
 } from '../game/playableCars';
-import { loadCareerStats } from '../game/stats';
-import { loadUnlockState } from '../game/unlocks';
+import { computeCareerRank, loadCareerStats } from '../game/stats';
 
 interface TitleOverlayProps {
   highScore: number;
-  credits: number;
-  scrap: number;
-  unlockedLegendaryCount: number;
   tutorialEnabled: boolean;
   isLandscape: boolean;
   bgmMuted: boolean;
@@ -300,8 +295,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
   const careerRank = useMemo(() => {
     const stats = loadCareerStats();
-    const unlocks = loadUnlockState();
-    return computeCareerRank(stats, unlocks);
+    return computeCareerRank(stats);
   }, []);
 
   // Horizontal pointer drag on the open center showroom rotates the 3D turntable smoothly

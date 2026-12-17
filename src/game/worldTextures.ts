@@ -197,8 +197,8 @@ function createAsphaltPbrSet(anisotropy: number): WorldPbrMapSet {
   const rData = roughImg.data;
   const bData = bumpImg.data;
 
-  // 3 lanes: centers at u = 1/6, 3/6, 5/6; twin tire tracks offset ±0.068 around each lane center
-  const tireTrackCenters = [0.105, 0.232, 0.432, 0.568, 0.768, 0.895];
+  // 2 lanes per direction separated by center double yellow line (centers around u = 0.175, 0.345, 0.655, 0.825)
+  const tireTrackCenters = [0.132, 0.218, 0.302, 0.388, 0.612, 0.698, 0.782, 0.868];
 
   for (let y = 0; y < h; y++) {
     const v = y / h; // Periodic in [0, 1) -> 100% seamless vertically
@@ -212,44 +212,36 @@ function createAsphaltPbrSet(anisotropy: number): WorldPbrMapSet {
       const fine = hash2D(x, y, 307);
       const microSpeck = hash2D(x >> 1, y >> 1, 419);
 
-      // Tire wear track intensity (6 realistic polished/darkened wheel paths across 3 lanes)
+      // Subtle tire-wear paths across the two-way carriageways (zero wet puddle glare)
       let trackMask = 0;
       for (let t = 0; t < tireTrackCenters.length; t++) {
         const du = Math.abs(u - tireTrackCenters[t]);
-        if (du < 0.065) {
-          const g = Math.exp(-(du * du) / (2 * 0.025 * 0.025));
+        if (du < 0.05) {
+          const g = Math.exp(-(du * du) / (2 * 0.02 * 0.02));
           if (g > trackMask) trackMask = g;
         }
       }
 
-      // Subtle damp sheen patches along the wheel ruts & outer drainage channels
-      const puddleNoise = periodicFbm2D(u, v, 4, 8, 3, 523);
-      const dampPatch = THREE.MathUtils.smoothstep(puddleNoise, 0.52, 0.76);
       const edgeDarken =
         u < 0.045
-          ? 1 - (0.045 - u) / 0.045 * 0.22
+          ? 1 - ((0.045 - u) / 0.045) * 0.18
           : u > 0.955
-            ? 1 - (u - 0.955) / 0.045 * 0.22
+            ? 1 - ((u - 0.955) / 0.045) * 0.18
             : 1.0;
 
-      // Dark graphite-charcoal mineral asphalt diffuse
-      const grit = (fine - 0.5) * 14 + (microSpeck - 0.5) * 9 + (mid - 0.5) * 12 + (macro - 0.5) * 10;
-      const rutDarken = trackMask * 8.5 + dampPatch * 4.5;
-      const baseLum = (42 + grit - rutDarken) * edgeDarken;
+      // Realistic sun-cured dark mineral asphalt (neutral warm-charcoal)
+      const grit = (fine - 0.5) * 15 + (microSpeck - 0.5) * 10 + (mid - 0.5) * 11 + (macro - 0.5) * 9;
+      const rutDarken = trackMask * 6.0;
+      const baseLum = (48 + grit - rutDarken) * edgeDarken;
 
-      dData[idx] = clampByte(baseLum * 0.92);
-      dData[idx + 1] = clampByte(baseLum * 0.98);
-      dData[idx + 2] = clampByte(baseLum * 1.12);
+      dData[idx] = clampByte(baseLum * 0.98);
+      dData[idx + 1] = clampByte(baseLum * 0.99);
+      dData[idx + 2] = clampByte(baseLum * 1.04);
       dData[idx + 3] = 255;
 
-      // Roughness map: dry rough asphalt (~0.84) vs polished tire ruts & damp streaks (~0.24..0.36)
-      const dryRough = 0.84 + (fine - 0.5) * 0.08 + (macro - 0.5) * 0.06;
-      const polishedFactor = Math.min(1, trackMask * 0.78 + dampPatch * (0.34 + trackMask * 0.42));
-      const roughVal = THREE.MathUtils.clamp(
-        dryRough - polishedFactor * 0.54,
-        0.22,
-        0.92
-      );
+      // Dry-satin roughness map: crisp matte aggregate (~0.84), lightly buffed wheel tracks (~0.66), zero wet sheen
+      const dryRough = 0.84 + (fine - 0.5) * 0.07 + (macro - 0.5) * 0.05;
+      const roughVal = THREE.MathUtils.clamp(dryRough - trackMask * 0.18, 0.64, 0.92);
       const rByte = clampByte(roughVal * 255);
       rData[idx] = rByte;
       rData[idx + 1] = rByte;
@@ -262,7 +254,7 @@ function createAsphaltPbrSet(anisotropy: number): WorldPbrMapSet {
         (fine - 0.5) * 76 +
         (microSpeck - 0.5) * 44 +
         (mid - 0.5) * 28 -
-        trackMask * 14;
+        trackMask * 10;
       const bByte = clampByte(bumpVal);
       bData[idx] = bByte;
       bData[idx + 1] = bByte;
@@ -275,155 +267,66 @@ function createAsphaltPbrSet(anisotropy: number): WorldPbrMapSet {
   roughCtx.putImageData(roughImg, 0, 0);
   bumpCtx.putImageData(bumpImg, 0, 0);
 
-  // Rare thin tar repair seams (drawn wrapped vertically so 100% seamless)
-  const drawSeamlessTarCrack = (
-    startX: number,
-    startY: number,
-    steps: number,
-    seed: number
-  ) => {
-    const rng = { s: seed };
-    const pts: Array<[number, number]> = [];
-    let cx = startX;
-    let cy = startY;
-    for (let s = 0; s < steps; s++) {
-      pts.push([cx, cy]);
-      cx += (nextRand(rng) - 0.5) * 14;
-      cy += 9 + nextRand(rng) * 8;
-    }
-    const drawAtOffset = (yOff: number) => {
-      diffCtx.strokeStyle = 'rgba(13, 16, 22, 0.72)';
-      diffCtx.lineWidth = 2.1;
-      diffCtx.lineCap = 'round';
-      diffCtx.beginPath();
-      for (let i = 0; i < pts.length; i++) {
-        const [px, py] = pts[i];
-        if (i === 0) diffCtx.moveTo(px, py + yOff);
-        else diffCtx.lineTo(px, py + yOff);
-      }
-      diffCtx.stroke();
-
-      // Glossy bitumen tar seam in roughnessMap (smoother than dry stone)
-      roughCtx.strokeStyle = 'rgb(64, 64, 64)';
-      roughCtx.lineWidth = 2.6;
-      roughCtx.beginPath();
-      for (let i = 0; i < pts.length; i++) {
-        const [px, py] = pts[i];
-        if (i === 0) roughCtx.moveTo(px, py + yOff);
-        else roughCtx.lineTo(px, py + yOff);
-      }
-      roughCtx.stroke();
-
-      // Slight recessed groove in bumpMap
-      bumpCtx.strokeStyle = 'rgb(52, 52, 52)';
-      bumpCtx.lineWidth = 2.0;
-      bumpCtx.beginPath();
-      for (let i = 0; i < pts.length; i++) {
-        const [px, py] = pts[i];
-        if (i === 0) bumpCtx.moveTo(px, py + yOff);
-        else bumpCtx.lineTo(px, py + yOff);
-      }
-      bumpCtx.stroke();
-    };
-    drawAtOffset(0);
-    drawAtOffset(-h);
-    drawAtOffset(h);
-  };
-  drawSeamlessTarCrack(146, 120, 14, 901);
-  drawSeamlessTarCrack(358, 560, 16, 947);
-  drawSeamlessTarCrack(244, 890, 12, 991);
-
-  // Subtle horizontal asphalt expansion joint (1 per 36m tile, near mid-canvas so zero seam at y=0/h)
+  // Subtle horizontal asphalt expansion joint (1 per 30m tile, mid-canvas so zero seam at y=0/h)
   const jointY = 512;
-  diffCtx.fillStyle = 'rgba(14, 18, 25, 0.55)';
-  diffCtx.fillRect(0, jointY - 1, w, 3);
-  roughCtx.fillStyle = 'rgb(76, 76, 76)';
-  roughCtx.fillRect(0, jointY - 2, w, 4);
-  bumpCtx.fillStyle = 'rgb(44, 44, 44)';
-  bumpCtx.fillRect(0, jointY - 1, w, 3);
+  diffCtx.fillStyle = 'rgba(14, 18, 25, 0.42)';
+  diffCtx.fillRect(0, jointY - 1, w, 2);
+  roughCtx.fillStyle = 'rgb(148, 148, 148)';
+  roughCtx.fillRect(0, jointY - 1, w, 3);
+  bumpCtx.fillStyle = 'rgb(64, 64, 64)';
+  bumpCtx.fillRect(0, jointY - 1, w, 2);
 
-  // Crisp continuous outer road boundary lines (solid off-white with subtle tire wear)
-  const drawWornSolidEdgeLine = (xCenter: number, lineW: number, color: string) => {
+  // Helper for continuous road lines with subtle micro-aggregate wear
+  const drawWornSolidLine = (xCenter: number, lineW: number, color: string) => {
     diffCtx.fillStyle = color;
     diffCtx.fillRect(xCenter - lineW * 0.5, 0, lineW, h);
-    roughCtx.fillStyle = 'rgb(168, 168, 168)';
+    roughCtx.fillStyle = 'rgb(192, 192, 192)';
     roughCtx.fillRect(xCenter - lineW * 0.5, 0, lineW, h);
-    bumpCtx.fillStyle = 'rgb(148, 148, 148)';
+    bumpCtx.fillStyle = 'rgb(146, 146, 146)';
     bumpCtx.fillRect(xCenter - lineW * 0.5, 0, lineW, h);
-    // Subtle micro-chipped wear dots along paint line (periodic vertically)
-    const rng = { s: Math.round(xCenter * 31) };
-    diffCtx.fillStyle = 'rgba(26, 32, 42, 0.42)';
-    for (let i = 0; i < 64; i++) {
+    const rng = { s: Math.round(xCenter * 37) + 19 };
+    diffCtx.fillStyle = 'rgba(34, 38, 44, 0.34)';
+    for (let i = 0; i < 48; i++) {
       const wy = Math.floor(nextRand(rng) * h);
       const wx = xCenter - lineW * 0.5 + nextRand(rng) * lineW;
-      const rw = 1.5 + nextRand(rng) * 3.0;
-      const rh = 2 + nextRand(rng) * 5;
+      const rw = 1.2 + nextRand(rng) * 2.2;
+      const rh = 2 + nextRand(rng) * 4;
       diffCtx.fillRect(wx, wy, rw, rh);
     }
   };
-  drawWornSolidEdgeLine(18, 8, 'rgba(214, 224, 236, 0.86)');
-  drawWornSolidEdgeLine(w - 18, 8, 'rgba(214, 224, 236, 0.86)');
-  // Thin amber-yellow inner shoulder warning stripe inside left coastal line
-  drawWornSolidEdgeLine(30, 3, 'rgba(224, 166, 46, 0.52)');
 
-  // Lightly worn dashed lane dividers separating the 3 lanes (exact integer 4 cycles per 1024px -> 100% seamless)
-  const laneXs = [Math.round(w / 3), Math.round((w * 2) / 3)];
+  // Crisp continuous outer white edge markings
+  drawWornSolidLine(18, 8, 'rgba(232, 238, 244, 0.90)');
+  drawWornSolidLine(w - 18, 8, 'rgba(232, 238, 244, 0.90)');
+
+  // Continuous Carioca double yellow center line (dividing opposing directions)
+  drawWornSolidLine(w * 0.5 - 6, 5.5, 'rgba(234, 179, 8, 0.92)');
+  drawWornSolidLine(w * 0.5 + 6, 5.5, 'rgba(234, 179, 8, 0.92)');
+
+  // Crisp white dashed lane dividers on left & right carriageways (4 seamless cycles per 1024px)
+  const laneXs = [Math.round(w * 0.26), Math.round(w * 0.74)];
   const dashPeriod = h / 4; // 256px exact divisor of 1024
-  const dashLen = 114;
+  const dashLen = 108;
   const wearRng = { s: 4411 };
   for (let l = 0; l < laneXs.length; l++) {
     const lx = laneXs[l];
     for (let d = 0; d < 4; d++) {
-      const dy = d * dashPeriod + 36;
-      diffCtx.fillStyle = 'rgba(212, 222, 234, 0.82)';
-      diffCtx.fillRect(lx - 4, dy, 8, dashLen);
-      roughCtx.fillStyle = 'rgb(160, 160, 160)';
-      roughCtx.fillRect(lx - 4, dy, 8, dashLen);
-      bumpCtx.fillStyle = 'rgb(146, 146, 146)';
-      bumpCtx.fillRect(lx - 4, dy, 8, dashLen);
+      const dy = d * dashPeriod + 38;
+      diffCtx.fillStyle = 'rgba(232, 238, 244, 0.88)';
+      diffCtx.fillRect(lx - 3.5, dy, 7, dashLen);
+      roughCtx.fillStyle = 'rgb(190, 190, 190)';
+      roughCtx.fillRect(lx - 3.5, dy, 7, dashLen);
+      bumpCtx.fillStyle = 'rgb(144, 144, 144)';
+      bumpCtx.fillRect(lx - 3.5, dy, 7, dashLen);
 
-      // Light tire scuff wear speckles across each dash
-      diffCtx.fillStyle = 'rgba(28, 34, 44, 0.45)';
-      for (let s = 0; s < 14; s++) {
-        const sx = lx - 4 + nextRand(wearRng) * 8;
+      diffCtx.fillStyle = 'rgba(34, 38, 44, 0.34)';
+      for (let s = 0; s < 10; s++) {
+        const sx = lx - 3.5 + nextRand(wearRng) * 7;
         const sy = dy + nextRand(wearRng) * dashLen;
-        diffCtx.fillRect(sx, sy, 2 + nextRand(wearRng) * 3, 3 + nextRand(wearRng) * 6);
+        diffCtx.fillRect(sx, sy, 1.5 + nextRand(wearRng) * 2.5, 2 + nextRand(wearRng) * 5);
       }
     }
   }
-
-  // Crisp road surface markings (forward lane arrow & expressway limit legend, once per 36m cycle)
-  const drawLaneForwardArrow = (cx: number, cy: number) => {
-    const drawShape = (ctx: CanvasRenderingContext2D, fill: string) => {
-      ctx.fillStyle = fill;
-      ctx.beginPath();
-      // Road V increases forward along -Z, Canvas Y=0 is top (V=1 with flipY=true), so arrow points UP (-Y)
-      ctx.moveTo(cx, cy - 58);
-      ctx.lineTo(cx + 22, cy - 18);
-      ctx.lineTo(cx + 9, cy - 18);
-      ctx.lineTo(cx + 9, cy + 54);
-      ctx.lineTo(cx - 9, cy + 54);
-      ctx.lineTo(cx - 9, cy - 18);
-      ctx.lineTo(cx - 22, cy - 18);
-      ctx.closePath();
-      ctx.fill();
-    };
-    drawShape(diffCtx, 'rgba(202, 214, 228, 0.48)');
-    drawShape(roughCtx, 'rgb(166, 166, 166)');
-    drawShape(bumpCtx, 'rgb(142, 142, 142)');
-  };
-  drawLaneForwardArrow(Math.round(w * 0.167), 270);
-  drawLaneForwardArrow(Math.round(w * 0.833), 270);
-
-  // Subtle stenciled expressway speed / route marking in center lane
-  diffCtx.save();
-  diffCtx.fillStyle = 'rgba(206, 216, 228, 0.40)';
-  diffCtx.font = '900 44px sans-serif';
-  diffCtx.textAlign = 'center';
-  diffCtx.textBaseline = 'middle';
-  diffCtx.scale(0.86, 1.42);
-  diffCtx.fillText('C1', (w * 0.5) / 0.86, 755 / 1.42);
-  diffCtx.restore();
 
   return {
     map: finalizeTexture(diffCanvas, true, anisotropy),

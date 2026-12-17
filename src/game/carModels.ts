@@ -512,7 +512,7 @@ interface CarMaterialPalette {
   sideMat: THREE.MeshStandardMaterial;
   frontLightMat: THREE.MeshStandardMaterial;
   rearLightMat: THREE.MeshStandardMaterial;
-  solidPaintMat: THREE.MeshStandardMaterial;
+  solidPaintMat: THREE.MeshPhysicalMaterial;
   glassMat: THREE.MeshPhysicalMaterial;
   lensCoverMat: THREE.MeshPhysicalMaterial;
   weathersealMat: THREE.MeshStandardMaterial;

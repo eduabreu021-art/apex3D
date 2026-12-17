@@ -13,12 +13,9 @@ import {
   computeScaledPlayerDamage,
   computeSectorProgression,
   computeStackedFloatingTextY,
-  evaluateCampaignStageFinish,
   FLOATING_TEXT_STACK_SPACING_PX,
-  getCampaignBalanceConfig,
   getEffectiveRoadBounds,
   getEffectiveRoadBoundsAtWorldY,
-  getEffectiveStageDistanceMeters,
   getHpDegradationStage,
   getRoadCenterX,
   getRoadCurveOffset,
@@ -35,31 +32,16 @@ import {
 } from './physics';
 import { mapGamepadToControls } from './gamepad';
 import {
-  AGGRESSION_SPECIAL_HEAL_HP,
-  CAMPAIGN_DISTANCE_MULT,
-  CAMPAIGN_NEMESIS_DUEL_SECONDS,
-  CAMPAIGN_NEMESIS_KO_HEAL_HP,
-  CAMPAIGN_NEMESIS_SCORE_STEAL,
-  CAMPAIGN_NEMESIS_STRIKE_DAMAGE,
-  CAMPAIGN_REPAIR_HEAL_HP,
-  CAMPAIGN_REPAIR_SPAWN_HP_THRESHOLD,
-  CAMPAIGN_REPAIR_SPAWN_INTERVAL_METERS,
-  CAMPAIGN_SPECIAL_HEAL_HP,
   DAMAGE_CIV_SIDE,
-  DAMAGE_NEMESIS_STRIKE,
   DAMAGE_TRUCK_REAR,
-  NEMESIS_DUEL_SECONDS,
   NEMESIS_KO_HEAL_HP,
   NITRO_CHAIN_HEAL_HP,
   NOS_NEAR_MISS_CHARGE,
   PLAYER_MAX_HP,
   REPAIR_HEAL_HP,
-  REPAIR_SPAWN_HP_THRESHOLD,
-  REPAIR_SPAWN_INTERVAL_METERS,
   ROAD_PATTERN_PERIOD,
   SUPER_REPAIR_HEAL_HP,
 } from './constants';
-import { STAGES } from './stages';
 import { PLAYER_Y, ROAD_WIDTH } from './types';
 
 test('LO gear accelerates crisply and caps around 215 km/h', () => {
@@ -497,105 +479,6 @@ test('applyPlayerHeal clamps healing cleanly to PLAYER_MAX_HP (200 HP)', () => {
   const largeHeal = applyPlayerHeal(90, PLAYER_MAX_HP, NEMESIS_KO_HEAL_HP);
   assert.equal(largeHeal.hp, 165);
   assert.equal(largeHeal.healed, 75);
-});
-
-test('Campaign rebalancing extends all 17 sector distances by +35% only in arcade mode', () => {
-  for (const stageId of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] as const) {
-    const base = STAGES[stageId].distanceMeters;
-    assert.equal(
-      getEffectiveStageDistanceMeters(stageId, 'arcade'),
-      Math.round(base * CAMPAIGN_DISTANCE_MULT)
-    );
-    assert.equal(getEffectiveStageDistanceMeters(stageId, 'takedown'), base);
-    assert.equal(getEffectiveStageDistanceMeters(stageId, 'endless'), base);
-  }
-});
-
-test('Campaign finish enforces real race position (1º) on pack tracks and target time on escape tracks', () => {
-  assert.equal(
-    evaluateCampaignStageFinish({
-      mode: 'arcade',
-      stageId: 1,
-      hp: 140,
-      position: 2,
-      raceTimeMs: 120000,
-    }),
-    'position_missed'
-  );
-  assert.equal(
-    evaluateCampaignStageFinish({
-      mode: 'arcade',
-      stageId: 1,
-      hp: 140,
-      position: 1,
-      raceTimeMs: 145000,
-    }),
-    'pass'
-  );
-
-  assert.equal(
-    evaluateCampaignStageFinish({
-      mode: 'arcade',
-      stageId: 3,
-      hp: 140,
-      position: 4,
-      raceTimeMs: 141000,
-    }),
-    'time_missed'
-  );
-  assert.equal(
-    evaluateCampaignStageFinish({
-      mode: 'arcade',
-      stageId: 3,
-      hp: 140,
-      position: 3,
-      raceTimeMs: 139500,
-    }),
-    'pass'
-  );
-
-  assert.equal(
-    evaluateCampaignStageFinish({
-      mode: 'arcade',
-      stageId: 1,
-      hp: 0,
-      position: 1,
-      raceTimeMs: 110000,
-    }),
-    'wrecked'
-  );
-  assert.equal(
-    evaluateCampaignStageFinish({
-      mode: 'takedown',
-      stageId: 1,
-      hp: 80,
-      position: 5,
-      raceTimeMs: 190000,
-    }),
-    'pass'
-  );
-});
-
-test('Campaign balance config thresholds are stricter only in arcade mode', () => {
-  const arcadeCfg = getCampaignBalanceConfig('arcade');
-  assert.equal(arcadeCfg.specialHealHp, CAMPAIGN_SPECIAL_HEAL_HP);
-  assert.equal(arcadeCfg.nemesisKoHealHp, CAMPAIGN_NEMESIS_KO_HEAL_HP);
-  assert.equal(arcadeCfg.repairHealHp, CAMPAIGN_REPAIR_HEAL_HP);
-  assert.equal(arcadeCfg.repairIntervalMeters, CAMPAIGN_REPAIR_SPAWN_INTERVAL_METERS);
-  assert.equal(arcadeCfg.repairHpThreshold, CAMPAIGN_REPAIR_SPAWN_HP_THRESHOLD);
-  assert.equal(arcadeCfg.nemesisDuelSeconds, CAMPAIGN_NEMESIS_DUEL_SECONDS);
-  assert.equal(arcadeCfg.nemesisStrikeDamage, CAMPAIGN_NEMESIS_STRIKE_DAMAGE);
-  assert.equal(arcadeCfg.nemesisScoreSteal, CAMPAIGN_NEMESIS_SCORE_STEAL);
-
-  const takedownCfg = getCampaignBalanceConfig('takedown');
-  assert.equal(takedownCfg.specialHealHp, AGGRESSION_SPECIAL_HEAL_HP);
-  assert.equal(takedownCfg.nemesisKoHealHp, NEMESIS_KO_HEAL_HP);
-  assert.equal(takedownCfg.repairHealHp, REPAIR_HEAL_HP);
-  assert.equal(takedownCfg.repairIntervalMeters, REPAIR_SPAWN_INTERVAL_METERS);
-  assert.equal(takedownCfg.repairHpThreshold, REPAIR_SPAWN_HP_THRESHOLD);
-  assert.equal(takedownCfg.nemesisDuelSeconds, NEMESIS_DUEL_SECONDS);
-  assert.equal(takedownCfg.nemesisStrikeDamage, DAMAGE_NEMESIS_STRIKE);
-  assert.equal(takedownCfg.nemesisScoreSteal, 0);
 });
 
 test('Vehicle Z-order sorts entities cleanly by vertical base Y', () => {

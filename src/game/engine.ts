@@ -3,21 +3,40 @@ import { SteerSensitivity, resolveSteerAxis } from './touchControls';
 import {
   RIO_LAP_LENGTH_METERS,
   RIO_METERS_PER_PX,
+  RIO_PX_PER_METER,
   RIO_TOTAL_LAPS,
   RIO_TOTAL_RACE_METERS,
   RioSectorSample,
-  getRioElevationMeters,
-  getRioRoadHeight,
-  getRioRoadWidthMeters,
-  getRioSlopeGrade,
   isRioCircuitTrack,
   sampleRioSectorInto,
+  wrapRioLapMeters,
 } from './rioCircuit';
+import {
+  type RioLapProgressState,
+  type RioSplineFrame,
+  type RioSurfaceSample,
+  advanceRioLapProgress,
+  createRioLapProgressState,
+  createRioSplineFrame,
+  createRioSurfaceSample,
+  resetRioLapProgressState,
+  sampleRioSplineInto,
+  sampleRioSurfaceAtInto,
+} from './rioSpline3d';
 import {
   RushN64Physics,
   RushN64StepOutput,
   applyRushWallSlideAssist,
 } from './rushN64Physics';
+import {
+  DEFAULT_RUSH_CAR_HANDLING_SPEC,
+  type RushCarHandlingSpec,
+  type RushCarInput3D,
+  type RushCarState3D,
+  createRushCarState3D,
+  resetRushCarState3D,
+  stepRushCarPhysics3D,
+} from './rushCarPhysics3d';
 import {
   BRIDGE_JET_BONUS_POINTS,
   CHECKPOINT_INITIAL_TIME_SEC,
@@ -25,12 +44,12 @@ import {
   CHECKPOINT_MAX_TIME_SEC,
   CHECKPOINT_PASS_BONUS_POINTS,
   CHECKPOINT_TIME_BONUS_SEC,
+  DISTANCE_METERS_PER_KMH_FACTOR,
+  DISTANCE_PACE_TIME_RATIO,
   GEAR_HI_MAX_KMH,
   GEAR_HI_NOS_MAX_KMH,
   JUMP_RAMP_GRAVITY,
   JUMP_RAMP_LAUNCH_VZ,
-  JUMP_RAMP_MAX_SCALE_BONUS,
-  JUMP_RAMP_PEAK_Z,
   PLAYER_MAX_HP,
   PLAYER_TAKEDOWN_MAX_HP,
   SECTOR_PORTAL_HEAL_HP,
@@ -56,10 +75,8 @@ import {
   computeActiveCurveCentrifugalForce,
   computeScaledPlayerDamage,
   createApexExitState,
-  evaluateCampaignStageFinish,
   getCarMaxSpeedKmh,
   getEffectiveRoadBoundsAtWorldY as rawGetEffectiveRoadBoundsAtWorldY,
-  getEffectiveStageDistanceMeters,
   getMaxSteerLateralSpeedAtSpeed,
   getRoadCenterX,
   getRoadLeftEdge,
@@ -68,10 +85,8 @@ import {
   isPlayerWallRecoveryActive,
   laneToRoadOffset,
   loadHighScore,
-  loadUnlockedTakedownStage,
   resetApexExitState,
   saveHighScore,
-  saveUnlockedTakedownStage,
   stepApexExit,
   stepNosState,
   stepPlayerRecoil,
@@ -282,6 +297,11 @@ const CURVE_VISUAL_BEND_GAIN = 240;
 const CURVE_VISUAL_MAX_DEV_PX = 76;
 const ZEBRA_CURB_WIDTH_PX = 6;
 
+// Conversion factor from real 3D spline curvature (rad/m) to Simcade curvature scale
+const RIO_SPLINE_CURV_TO_ARCADE = 250;
+const RIO_CACHE_FRAME_SCRATCH: RioSplineFrame = createRioSplineFrame();
+const RIO_BOUNDS_FRAME_SCRATCH: RioSplineFrame = createRioSplineFrame();
+
 const curveCenterOffsetLut = new Float32Array(CURVE_LUT_LEN);
 const curveCurvatureLut = new Float32Array(CURVE_LUT_LEN);
 const curveApexLut = new Float32Array(CURVE_LUT_LEN);
@@ -293,6 +313,24 @@ const curveSampleScratch: TrackCurveSample = {
   apexFactor: 0,
   kind: 'straight',
 };
+
+function sampleRioCurveFromSplineInto(out: TrackCurveSample, sMeters: number): void {
+  sampleRioSplineInto(RIO_CACHE_FRAME_SCRATCH, sMeters);
+  const k = clamp(RIO_CACHE_FRAME_SCRATCH.curvature * RIO_SPLINE_CURV_TO_ARCADE, -1.55, 1.55);
+  const absK = Math.abs(k);
+  out.curvature = k;
+  out.direction = absK < 0.04 ? 0 : k > 0 ? 1 : -1;
+  out.severity = absK < 0.14 ? 0 : absK < 0.5 ? 1 : absK < 0.9 ? 2 : 3;
+  out.apexFactor = clamp(absK / 1.1, 0, 1);
+  out.kind =
+    absK < 0.08
+      ? 'straight'
+      : absK < 0.45
+        ? 'long_high'
+        : absK < 0.85
+          ? 'medium'
+          : 'tight';
+}
 
 interface CachedRoadBounds {
   left: number;
@@ -416,7 +454,11 @@ function updateActiveRoadCurveFrameCache(
   );
 
   // Sample curvature at the player anchor row (center offset = 0 at player Y)
-  sampleTrackCurveInto(curveSampleScratch, trackId, distanceMeters, mirrorMode);
+  if (isRio) {
+    sampleRioCurveFromSplineInto(curveSampleScratch, distanceMeters);
+  } else {
+    sampleTrackCurveInto(curveSampleScratch, trackId, distanceMeters, mirrorMode);
+  }
   const anchorEnv = isRio
     ? 1
     : computeCurveEnvelopeForProgress(progress, hasBridge, bridgeStart, bridgeEnd);
@@ -438,7 +480,11 @@ function updateActiveRoadCurveFrameCache(
     const aheadPx = playerY - sy;
     const sMeters = distanceMeters + aheadPx * METERS_PER_WORLD_PX;
     const sProg = clamp(progress + (aheadPx * METERS_PER_WORLD_PX) / safeStageDist, 0, 1);
-    sampleTrackCurveInto(curveSampleScratch, trackId, sMeters, mirrorMode);
+    if (isRio) {
+      sampleRioCurveFromSplineInto(curveSampleScratch, sMeters);
+    } else {
+      sampleTrackCurveInto(curveSampleScratch, trackId, sMeters, mirrorMode);
+    }
     const env = isRio
       ? 1
       : computeCurveEnvelopeForProgress(sProg, hasBridge, bridgeStart, bridgeEnd);
@@ -464,7 +510,11 @@ function updateActiveRoadCurveFrameCache(
     const behindPx = sy - playerY;
     const sMeters = Math.max(0, distanceMeters - behindPx * METERS_PER_WORLD_PX);
     const sProg = clamp(progress - (behindPx * METERS_PER_WORLD_PX) / safeStageDist, 0, 1);
-    sampleTrackCurveInto(curveSampleScratch, trackId, sMeters, mirrorMode);
+    if (isRio) {
+      sampleRioCurveFromSplineInto(curveSampleScratch, sMeters);
+    } else {
+      sampleTrackCurveInto(curveSampleScratch, trackId, sMeters, mirrorMode);
+    }
     const env = isRio
       ? 1
       : computeCurveEnvelopeForProgress(sProg, hasBridge, bridgeStart, bridgeEnd);
@@ -511,8 +561,9 @@ function getEffectiveRoadBoundsAtWorldY(
         0,
         activeCurveDistanceMeters + (activeCurvePlayerY - screenY) * METERS_PER_WORLD_PX
       );
+      sampleRioSplineInto(RIO_BOUNDS_FRAME_SCRATCH, sMeters);
       halfWidth = clamp(
-        (getRioRoadWidthMeters(sMeters) * 0.5) / RIO_METERS_PER_PX,
+        RIO_BOUNDS_FRAME_SCRATCH.halfRoadW * RIO_PX_PER_METER,
         MIN_SAFE_HALF_ROAD_WIDTH_PX,
         Math.min(MAX_SAFE_HALF_ROAD_WIDTH_PX, (CANVAS_W - SAFE_CANVAS_ROAD_MARGIN_PX * 2) * 0.5)
       );
@@ -577,52 +628,15 @@ import {
   HORIZON_HEIGHT_PX,
 } from './artDirection';
 import {
-  createEmptyStageRecords,
-  getFirstSelectableStage,
-  loadStageRecords,
-  loadUnlockedCampaignStage,
-  saveStageRecord,
-  saveUnlockedCampaignStage,
-} from './menuState';
-import {
   CAR_SPECS,
-  getActForStage,
-  getCampaignOrder,
   getNextStageId,
   getTrackConfig,
   isBonusTrackId,
-  isFinalCampaignStage,
   NEON_BY_ID,
   STAGE_ORDER,
   STAGES,
 } from './stages';
-import {
-  DISTANCE_METERS_PER_KMH_FACTOR,
-  DISTANCE_PACE_TIME_RATIO,
-  evaluateCampaignPrimaryObjective,
-  evaluateCampaignTacticalGoals,
-  getActChampionshipStatus,
-  getCampaignEffectiveDistanceMeters,
-} from './tacticalCampaign';
-export { DISTANCE_METERS_PER_KMH_FACTOR } from './tacticalCampaign';
-import { getTheRunTelemetrySnapshot } from './theRunRanking';
-import {
-  evaluateUnlocks,
-  loadUnlockState,
-  saveUnlockState,
-  UnlockState,
-} from './unlocks';
-import {
-  applyRaceRewardToEconomy,
-  calculateDuplicateRewardScrap,
-  calculateRaceReward,
-  computeEffectiveCarStats,
-  EffectiveCarStatsResult,
-  getEquippedPartsForCar,
-  loadEconomyState,
-  mergeRewardBreakdowns,
-  saveEconomyState,
-} from './economy';
+export { DISTANCE_METERS_PER_KMH_FACTOR } from './constants';
 import {
   BIOME_CROSSFADE_DURATION_SEC,
   BiomePortalTransitionState,
@@ -647,21 +661,10 @@ import {
   saveTrackGhostIfFaster,
 } from './timeAttack';
 import {
-  createInitialDrivingFlowState,
-  DrivingFlowState,
-  markWallScrapeOrCrash,
-  resetDrivingFlowForStage,
-  stepDrivingVisualEffects,
-  stepJumpFlow,
-  syncRaceTelemetry,
-} from './drivingFlow';
-import {
   AnyTrackId,
-  BonusTrackId,
   CANVAS_H,
   CANVAS_W,
   CarId,
-  EconomyState,
   GameMode,
   GamePhase,
   GameSettings,
@@ -669,17 +672,38 @@ import {
   InputState,
   InterpolatedGhostPose,
   JetEvent,
-  LegendaryCarId,
   PLAYER_WIDTH,
   Particle,
   PlayerState,
   RaceTelemetry,
-  RewardBreakdown,
   ROAD_CENTER_X,
   ROAD_WIDTH,
   StageId,
   TrackGhostRecording,
 } from './types';
+
+interface EffectiveCarStatsResult {
+  physics: (typeof CAR_SPECS)[CarId]['physics'];
+  modifiers: {
+    maxHpMult: number;
+    nosChargeMult: number;
+    cleanLandingNosMult: number;
+    effectiveGripStat: number;
+  };
+  stats: {
+    speed: number;
+    accel: number;
+    grip: number;
+    armor: number;
+    impact: number;
+  };
+}
+
+const JUMP_AIRTIME_NOS_PER_SEC = 22;
+const JUMP_CLEAN_LANDING_WINDOW_SEC = 0.08;
+const JUMP_CLEAN_LANDING_MIN_AIRTIME_SEC = 0.25;
+const JUMP_CLEAN_LANDING_NOS_BONUS = 12;
+const JUMP_CLEAN_LANDING_POINTS = 300;
 
 function isPlayerAirborne(player: Pick<PlayerState, 'z'>): boolean {
   return (player.z ?? 0) > 0.5;
@@ -1202,7 +1226,6 @@ export class RoadFighterEngine {
   private selectedPlayableVehicleId: PlayableVehicleId = loadSavedPlayableVehicleId();
   private cachedEffectiveCarId: CarId | null = null;
   private cachedEffectiveVehicleId: PlayableVehicleId | null = null;
-  private cachedEffectiveEconomy: EconomyState | null = null;
   private cachedEffectiveCarResult: EffectiveCarStatsResult | null = null;
 
   private phase: GamePhase = 'title';
@@ -1245,11 +1268,34 @@ export class RoadFighterEngine {
     roadWidthMeters: 14,
     miranteFactor: 0,
   };
-  private drivingFlowState: DrivingFlowState = createInitialDrivingFlowState();
+  private readonly rioFrameScratch: RioSplineFrame = createRioSplineFrame();
+  private readonly rioAheadFrameScratch: RioSplineFrame = createRioSplineFrame();
+  private readonly rioSlopeFrameScratch: RioSplineFrame = createRioSplineFrame();
+  private readonly rioSurfaceScratch: RioSurfaceSample = createRioSurfaceSample();
+  private readonly rioHeightSurfaceScratch: RioSurfaceSample = createRioSurfaceSample();
+  private readonly rioLapProgress: RioLapProgressState = createRioLapProgressState(0);
+  private readonly rioGetRoadHeight = (roadOffsetPx: number, distanceMeters: number): number => {
+    const lateralM = roadOffsetPx * RIO_METERS_PER_PX;
+    sampleRioSurfaceAtInto(this.rioHeightSurfaceScratch, distanceMeters, lateralM);
+    const surf = this.rioHeightSurfaceScratch;
+    const microUndulation =
+      surf.bumpAmpM > 0
+        ? Math.sin(surf.s * 0.35 + Math.abs(lateralM) * 0.85) * surf.bumpAmpM * 0.45
+        : 0;
+    return surf.worldY + microUndulation;
+  };
+  private readonly rioGetRoadSlope = (distanceMeters: number): number => {
+    sampleRioSplineInto(this.rioSlopeFrameScratch, distanceMeters);
+    return this.rioSlopeFrameScratch.slopeGrade;
+  };
+  private cleanJumpsInRun = 0;
+  private currentJumpAirtimeSec = 0;
+  private currentJumpContaminated = false;
+  private currentJumpHadStuntFlip = false;
+  private pendingCleanLandingTimer = 0;
+  private pendingCleanLandingContaminated = false;
+  private pendingCleanLandingHadStuntFlip = false;
   private apexExitState: ApexExitState = createApexExitState();
-  private unlockedTakedownStage: StageId = 1;
-  private unlockedCampaignStage: StageId = 1;
-  private stageRecords: Record<StageId, number> = createEmptyStageRecords();
   private playerDestroyedInDuel = false;
   private lastLossByCrash = false;
   private isRunValid = true;
@@ -1261,11 +1307,6 @@ export class RoadFighterEngine {
   private bannerText: string | null = null;
   private bannerTimer = 0;
   private careerStats: CareerStats = loadCareerStats();
-  private unlockState: UnlockState = loadUnlockState();
-  private economyState = loadEconomyState();
-  private lastRewardBreakdown: RewardBreakdown | null = null;
-  private newlyUnlockedCars: LegendaryCarId[] = [];
-  private newlyUnlockedBonusTracks: BonusTrackId[] = [];
   private lightningFlashAlpha = 0;
   private lightningCooldown = 4.5;
   private checkpointPositions: number[] = [];
@@ -1311,12 +1352,7 @@ export class RoadFighterEngine {
   };
   private pendingStatsDistanceKm = 0;
   private pendingStatsMaxSpeedKmh = 0;
-  private pendingStatsRivalsDefeated = 0;
-  private pendingStatsNemesesDefeated = 0;
-  private pendingStatsTakedowns = 0;
-  private pendingStatsNearMisses = 0;
   private pendingStatsPerfectStuntFlips = 0;
-  private pendingStatsPolice5StarEscapes = 0;
   private statsFlushTimer = 0;
 
   private ghostRecorder: GhostRecorderState = createGhostRecorder();
@@ -1357,6 +1393,19 @@ export class RoadFighterEngine {
   private activeTrackProfile: TrackProfile = DEFAULT_TRACK_PROFILE;
   private readonly rushPhysics = new RushN64Physics();
   private rushLastOutput: RushN64StepOutput | null = null;
+  private readonly rushCar3d: RushCarState3D = createRushCarState3D();
+  private readonly rushInput3d: RushCarInput3D = {
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    nitroActive: false,
+    tcsEnabled: true,
+    handbrakeOrDrift: false,
+  };
+  private readonly rushHandlingSpecScratch: RushCarHandlingSpec = {
+    ...DEFAULT_RUSH_CAR_HANDLING_SPEC,
+  };
+  private lastRushWallImpactSeq = 0;
   private lastFrameDt = 1 / 60;
   private steerSensitivity: SteerSensitivity = 'standard';
   public readonly input: InputState = directEngineInput;
@@ -1405,9 +1454,6 @@ export class RoadFighterEngine {
     this.audio.setEngineProfileForCar(this.settings.carId);
     this.onSnapshot = onSnapshot;
     this.highScore = loadHighScore();
-    this.unlockedTakedownStage = loadUnlockedTakedownStage();
-    this.unlockedCampaignStage = loadUnlockedCampaignStage();
-    this.stageRecords = loadStageRecords();
 
     for (let i = 0; i < 160; i++) {
       this.particles.push({
@@ -1542,15 +1588,22 @@ export class RoadFighterEngine {
     if (
       this.cachedEffectiveCarResult &&
       this.cachedEffectiveCarId === carId &&
-      this.cachedEffectiveVehicleId === vehicleId &&
-      this.cachedEffectiveEconomy === this.economyState
+      this.cachedEffectiveVehicleId === vehicleId
     ) {
       return this.cachedEffectiveCarResult;
     }
 
     const baseCar = CAR_SPECS[carId] ?? CAR_SPECS.apex_gt96;
-    const equipped = getEquippedPartsForCar(this.economyState, baseCar.id);
-    const result = computeEffectiveCarStats(baseCar, equipped);
+    const result: EffectiveCarStatsResult = {
+      physics: { ...baseCar.physics },
+      modifiers: {
+        maxHpMult: 1,
+        nosChargeMult: 1,
+        cleanLandingNosMult: 1,
+        effectiveGripStat: baseCar.stats.grip,
+      },
+      stats: { ...baseCar.stats },
+    };
     const vehicle = getPlayableVehicle(vehicleId);
     const vPhys = vehicle.physics;
 
@@ -1600,9 +1653,43 @@ export class RoadFighterEngine {
 
     this.cachedEffectiveCarId = carId;
     this.cachedEffectiveVehicleId = vehicleId;
-    this.cachedEffectiveEconomy = this.economyState;
     this.cachedEffectiveCarResult = result;
     return result;
+  }
+
+  private buildRushCarHandlingSpec(out: RushCarHandlingSpec): RushCarHandlingSpec {
+    const vehicle = getPlayableVehicle(this.selectedPlayableVehicleId);
+    const vStats = vehicle.stats;
+    const vPhys = vehicle.physics;
+
+    out.topSpeedKmh = Math.round(
+      clamp(256 + (vStats.speed - 6) * 9.5 + (vPhys.topSpeedDeltaKmh ?? 0) * 0.08, 258, 296)
+    );
+    out.nitroBoostKmh = Math.round(
+      clamp(28 + (vPhys.nosSpeedBonusKmh ?? 0) * 1.4 + (vStats.speed - 6) * 1.2, 28, 38)
+    );
+    out.accelPower = clamp(
+      0.88 + (vStats.accel - 6) * 0.065 + (vPhys.accelMult - 1) * 0.35,
+      0.9,
+      1.14
+    );
+    out.brakePower = clamp(0.92 + (vStats.handling - 5) * 0.036, 0.92, 1.12);
+    out.gripLevel = clamp(
+      0.93 + (vStats.handling - 5) * 0.034 + (vPhys.gripStatDelta ?? 0) * 0.008,
+      0.94,
+      1.1
+    );
+    out.turnResponse = clamp(
+      0.92 + (vStats.handling - 5) * 0.036 + (vPhys.steerAgilityMult - 1) * 0.12,
+      0.92,
+      1.12
+    );
+    out.chassisRollScale = clamp(
+      1.12 - (vStats.handling - 5) * 0.044 + (vPhys.impactWeightMult - 1) * 0.12,
+      0.88,
+      1.15
+    );
+    return out;
   }
 
   private createInitialPlayer(transmission: 'MANUAL' | 'AUTO'): PlayerState {
@@ -1783,21 +1870,10 @@ export class RoadFighterEngine {
     if (!options?.silentAudio) {
       this.audio.unlock();
     }
-    this.economyState = loadEconomyState();
-    this.lastRewardBreakdown = null;
     this.score = 0;
     this.sectorCount = 1;
     this.totalDistanceMeters = 0;
-    const requestedStage =
-      this.settings.mode === 'takedown' && this.settings.takedownStartStage !== this.settings.selectedStage
-        ? this.settings.selectedStage
-        : this.settings.selectedStage;
-    const initialStage = getFirstSelectableStage(
-      requestedStage,
-      this.settings.mode,
-      this.unlockedCampaignStage,
-      this.unlockedTakedownStage
-    );
+    const initialStage = this.settings.selectedStage;
     this.player.transmission = this.settings.transmission;
     this.audio.setEngineProfileForCar(this.settings.carId);
     this.setupStage(initialStage, true);
@@ -1830,16 +1906,9 @@ export class RoadFighterEngine {
 
   public reloadCareerStats(): void {
     this.careerStats = loadCareerStats();
-    this.unlockState = loadUnlockState();
-    this.economyState = loadEconomyState();
     this.pendingStatsDistanceKm = 0;
     this.pendingStatsMaxSpeedKmh = 0;
-    this.pendingStatsRivalsDefeated = 0;
-    this.pendingStatsNemesesDefeated = 0;
-    this.pendingStatsTakedowns = 0;
-    this.pendingStatsNearMisses = 0;
     this.pendingStatsPerfectStuntFlips = 0;
-    this.pendingStatsPolice5StarEscapes = 0;
     this.statsFlushTimer = 0;
     this.emitSnapshot(true);
   }
@@ -1848,16 +1917,11 @@ export class RoadFighterEngine {
     if (isRioCircuitTrack(trackId)) {
       return RIO_TOTAL_RACE_METERS;
     }
-    if (this.settings.mode === 'arcade' && !isBonusTrackId(trackId)) {
-      return getCampaignEffectiveDistanceMeters(trackId);
-    }
-    return getEffectiveStageDistanceMeters(trackId, this.settings.mode);
+    return getTrackConfig(trackId).distanceMeters;
   }
 
   private invalidateRun(): void {
     this.isRunValid = false;
-    this.newlyUnlockedCars = [];
-    this.newlyUnlockedBonusTracks = [];
   }
 
   private isCurrentRunEligibleForCompletion(): boolean {
@@ -1878,54 +1942,6 @@ export class RoadFighterEngine {
     return true;
   }
 
-  private evaluateAndPersistUnlocks(options?: {
-    clearedStageId?: StageId;
-    clearedBonusTrackId?: BonusTrackId;
-    defeatedSpecialBossTrackId?: BonusTrackId;
-    timeAttackGhostBeatenDelta?: number;
-  }): void {
-    if (!this.isCurrentRunEligibleForCompletion()) {
-      return;
-    }
-    const res = evaluateUnlocks(this.unlockState, {
-      stats: this.careerStats,
-      isRunValid: this.isRunValid,
-      clearedStageId: options?.clearedStageId,
-      clearedBonusTrackId: options?.clearedBonusTrackId,
-      defeatedSpecialBossTrackId: options?.defeatedSpecialBossTrackId,
-      maxSpeedKmh: Math.round(this.player.speedKmh),
-      escapedPolice3Stars: false,
-      survivedPolice5Stars60s: false,
-      timeAttackGhostBeatenDelta: options?.timeAttackGhostBeatenDelta,
-    });
-    this.unlockState = saveUnlockState(res.state);
-    if (res.newlyUnlockedCars.length > 0 || res.newlyUnlockedBonusTracks.length > 0) {
-      for (const cid of res.newlyUnlockedCars) {
-        if (!this.newlyUnlockedCars.includes(cid)) {
-          this.newlyUnlockedCars.push(cid);
-        }
-      }
-      for (const bid of res.newlyUnlockedBonusTracks) {
-        if (!this.newlyUnlockedBonusTracks.includes(bid)) {
-          this.newlyUnlockedBonusTracks.push(bid);
-        }
-      }
-      this.audio.playUnlockFanfare();
-      if (this.phase === 'playing') {
-        const firstCar = res.newlyUnlockedCars[0];
-        const firstTrack = res.newlyUnlockedBonusTracks[0];
-        const unlockLabel = firstCar
-          ? `CARRO LENDÁRIO: ${CAR_SPECS[firstCar].name}!`
-          : firstTrack
-            ? `PISTA ESPECIAL: ${getTrackConfig(firstTrack).name}!`
-            : 'NOVO DESBLOQUEIO!';
-        this.bannerText = null;
-        this.bannerTimer = 0;
-        this.addFloatingText(this.player.x, this.player.y - 52, unlockLabel, '#fde047');
-      }
-    }
-  }
-
   private flushCareerStats(
     force = false,
     stageCleared?: { stageId: StageId; timeSec: number },
@@ -1933,29 +1949,16 @@ export class RoadFighterEngine {
       timeAttackCleared?: { trackId: AnyTrackId; timeSec: number };
       trackScoreCleared?: { trackId: AnyTrackId; score: number };
       winsDelta?: number;
-      campaignStageResult?: {
-        stageId: StageId;
-        won: boolean;
-        completedGoalIds: string[];
-        position?: number;
-        timeSec?: number;
-      };
     }
   ): void {
     if (this.isRunValid !== true) {
       return;
     }
     const hasPendingEvents =
-      this.pendingStatsRivalsDefeated > 0 ||
-      this.pendingStatsNemesesDefeated > 0 ||
-      this.pendingStatsTakedowns > 0 ||
-      this.pendingStatsNearMisses > 0 ||
       this.pendingStatsPerfectStuntFlips > 0 ||
-      this.pendingStatsPolice5StarEscapes > 0 ||
       stageCleared !== undefined ||
       extra?.timeAttackCleared !== undefined ||
       extra?.trackScoreCleared !== undefined ||
-      extra?.campaignStageResult !== undefined ||
       (extra?.winsDelta ?? 0) > 0;
     if (!force && !hasPendingEvents && this.statsFlushTimer < 1.5) {
       return;
@@ -1965,29 +1968,17 @@ export class RoadFighterEngine {
       score: Math.floor(this.score),
       speedKmh: this.pendingStatsMaxSpeedKmh,
       distanceKmDelta: this.pendingStatsDistanceKm,
-      rivalsDefeatedDelta: this.pendingStatsRivalsDefeated,
-      nemesesDefeatedDelta: this.pendingStatsNemesesDefeated,
-      takedownsAndPileupsDelta: this.pendingStatsTakedowns,
-      nearMissesDelta: this.pendingStatsNearMisses,
-      police5StarEscapesDelta: this.pendingStatsPolice5StarEscapes,
       perfectStuntFlipsDelta: this.pendingStatsPerfectStuntFlips,
       carId: this.settings.carId,
       winsDelta: extra?.winsDelta,
       stageCleared,
-      campaignStageResult: extra?.campaignStageResult,
       timeAttackCleared: extra?.timeAttackCleared,
       trackScoreCleared: extra?.trackScoreCleared,
     });
     this.careerStats = saveCareerStats(updated);
     this.pendingStatsDistanceKm = 0;
     this.pendingStatsMaxSpeedKmh = 0;
-    this.pendingStatsRivalsDefeated = 0;
-    this.pendingStatsNemesesDefeated = 0;
-    this.pendingStatsTakedowns = 0;
-    this.pendingStatsNearMisses = 0;
     this.pendingStatsPerfectStuntFlips = 0;
-    this.pendingStatsPolice5StarEscapes = 0;
-    this.evaluateAndPersistUnlocks();
   }
 
   public pauseGame(): void {
@@ -2131,7 +2122,12 @@ export class RoadFighterEngine {
     this.rioBestLapTimeSec = null;
     this.rioLastLapTimeSec = null;
     if (isRioCircuitTrack(trackId)) {
-      this.rushPhysics.reset(getRioElevationMeters(0), getRioSlopeGrade(0));
+      resetRioLapProgressState(this.rioLapProgress, 0);
+      resetRushCarState3D(this.rushCar3d, 0, 0);
+      this.buildRushCarHandlingSpec(this.rushHandlingSpecScratch);
+      this.lastRushWallImpactSeq = 0;
+      sampleRioSplineInto(this.rioFrameScratch, 0);
+      this.rushPhysics.reset(this.rioFrameScratch.posY, this.rioFrameScratch.slopeGrade);
     } else {
       this.rushPhysics.reset(0, 0);
     }
@@ -2180,9 +2176,6 @@ export class RoadFighterEngine {
     this.jet = { active: false, x: 0, y: 0, triggeredThisStage: false };
     this.airborneTutorialCooldown = 0;
     this.airborneTutorialWasAir = false;
-    if (!preserveMomentum) {
-      this.lastRewardBreakdown = null;
-    }
 
     if (!preserveMomentum) {
       this.paletteTransition = null;
@@ -2251,16 +2244,16 @@ export class RoadFighterEngine {
       this.totalDistanceMeters = 0;
       this.sectorCount = 1;
       this.trackDistance = 0;
-      this.newlyUnlockedCars = [];
-      this.newlyUnlockedBonusTracks = [];
     }
-    resetDrivingFlowForStage(
-      this.drivingFlowState,
-      this.player.x,
-      this.player.y,
-      0,
-      this.score
-    );
+    if (!preserveMomentum) {
+      this.cleanJumpsInRun = 0;
+      this.currentJumpAirtimeSec = 0;
+      this.currentJumpContaminated = false;
+      this.currentJumpHadStuntFlip = false;
+      this.pendingCleanLandingTimer = 0;
+      this.pendingCleanLandingContaminated = false;
+      this.pendingCleanLandingHadStuntFlip = false;
+    }
     if (!preserveMomentum) {
       this.currentCurve = 0;
       this.currentRoadSlope = 0;
@@ -2420,7 +2413,8 @@ export class RoadFighterEngine {
     this.player.isDecelerating = false;
     this.input.nosJustPressed = false;
     this.input.shiftJustPressed = false;
-    markWallScrapeOrCrash(this.drivingFlowState, true);
+    this.currentJumpContaminated = true;
+    this.pendingCleanLandingTimer = 0;
     resetApexExitState(this.apexExitState);
     const effPhys = this.getEffectiveCarResult().physics;
     this.player.fuel = 100;
@@ -2615,6 +2609,11 @@ export class RoadFighterEngine {
 
     this.stageTimeSec += dt;
 
+    if (isRioCircuitTrack(trackId)) {
+      this.updateRioFreeWorld(dt, nowMs, trackId, stage);
+      return;
+    }
+
     if (this.paletteTransition) {
       const tr = stepPaletteTransition(this.paletteTransition, dt);
       this.paletteTransition = tr.next;
@@ -2716,33 +2715,72 @@ export class RoadFighterEngine {
     }
     this.airborneTutorialWasAir = jumpArc.airborne;
 
-    const jumpFlow = stepJumpFlow(this.drivingFlowState, {
-      airborne: jumpArc.airborne,
-      justLanded: jumpArc.justLanded,
-      completedStuntFlip: jumpArc.completedStuntFlip,
-      crashed: this.player.crashTimer > 0,
-      dt,
-    });
+    let airtimeNosDelta = 0;
+    if (jumpArc.airborne) {
+      this.currentJumpAirtimeSec += dt;
+      airtimeNosDelta = JUMP_AIRTIME_NOS_PER_SEC * dt;
+      if (jumpArc.completedStuntFlip) {
+        this.currentJumpHadStuntFlip = true;
+      }
+      if (this.player.crashTimer > 0) {
+        this.currentJumpContaminated = true;
+      }
+    }
+    if (jumpArc.justLanded) {
+      if (
+        this.currentJumpAirtimeSec >= JUMP_CLEAN_LANDING_MIN_AIRTIME_SEC &&
+        !this.currentJumpContaminated &&
+        this.player.crashTimer <= 0
+      ) {
+        this.pendingCleanLandingTimer = JUMP_CLEAN_LANDING_WINDOW_SEC;
+        this.pendingCleanLandingContaminated = false;
+        this.pendingCleanLandingHadStuntFlip =
+          jumpArc.completedStuntFlip || this.currentJumpHadStuntFlip;
+      }
+      this.currentJumpAirtimeSec = 0;
+      this.currentJumpContaminated = false;
+      this.currentJumpHadStuntFlip = false;
+    }
+
+    let cleanLandingTriggered = false;
+    let showLandingBanner = false;
+    if (this.pendingCleanLandingTimer > 0) {
+      if (this.player.crashTimer > 0) {
+        this.pendingCleanLandingContaminated = true;
+        this.pendingCleanLandingTimer = 0;
+      } else {
+        this.pendingCleanLandingTimer -= dt;
+        if (this.pendingCleanLandingTimer <= 0) {
+          this.pendingCleanLandingTimer = 0;
+          if (!this.pendingCleanLandingContaminated) {
+            cleanLandingTriggered = true;
+            this.cleanJumpsInRun += 1;
+            showLandingBanner = !this.pendingCleanLandingHadStuntFlip;
+          }
+        }
+      }
+    }
+
     const effCarResult = this.getEffectiveCarResult();
     const carProfile = effCarResult.physics;
     const carMods = effCarResult.modifiers;
 
-    if (jumpFlow.airtimeNosDelta > 0) {
+    if (airtimeNosDelta > 0) {
       this.player.nos = clamp(
-        this.player.nos + jumpFlow.airtimeNosDelta * carMods.nosChargeMult,
+        this.player.nos + airtimeNosDelta * carMods.nosChargeMult,
         0,
         100
       );
     }
-    if (jumpFlow.cleanLandingTriggered) {
+    if (cleanLandingTriggered) {
       this.player.nos = clamp(
-        this.player.nos + Math.round(jumpFlow.landingNosBonus * carMods.cleanLandingNosMult),
+        this.player.nos + Math.round(JUMP_CLEAN_LANDING_NOS_BONUS * carMods.cleanLandingNosMult),
         0,
         100
       );
-      this.score += jumpFlow.landingPoints;
+      this.score += JUMP_CLEAN_LANDING_POINTS;
       this.highScore = Math.max(this.highScore, Math.floor(this.score));
-      if (jumpFlow.showLandingBanner) {
+      if (showLandingBanner) {
         this.addFloatingText(this.player.x, this.player.y - 46, 'POUSO LIMPO! +NOS', '#34d399');
       }
     }
@@ -2920,7 +2958,17 @@ export class RoadFighterEngine {
     const baseNormalMaxSpeed =
       Math.round(rawBaseNormalMaxSpeed * profileSpeedCapMult) + rioTopSpeedDeltaKmh;
     const profileSpeedCapDeltaKmh = baseNormalMaxSpeed - rawBaseNormalMaxSpeed;
-    const rawSlopeHere = getRoadSlopeAtDistance(this.distanceMeters, trackId);
+    let rawSlopeHere: number;
+    let rawSlopeAheadCrest: number;
+    if (isRioTrack) {
+      sampleRioSplineInto(this.rioSlopeFrameScratch, this.distanceMeters);
+      rawSlopeHere = this.rioSlopeFrameScratch.slopeGrade;
+      sampleRioSplineInto(this.rioSlopeFrameScratch, this.distanceMeters + 45);
+      rawSlopeAheadCrest = this.rioSlopeFrameScratch.slopeGrade;
+    } else {
+      rawSlopeHere = getRoadSlopeAtDistance(this.distanceMeters, trackId);
+      rawSlopeAheadCrest = getRoadSlopeAtDistance(this.distanceMeters + 45, trackId);
+    }
     const slopeEase = 1 - Math.exp(-Math.max(0, dt) / 0.22);
     this.currentRoadSlope += (rawSlopeHere - this.currentRoadSlope) * slopeEase;
     const roadSlopeGrade = clamp(this.currentRoadSlope / SLOPE_MAX_GRADE, -1, 1);
@@ -2931,7 +2979,6 @@ export class RoadFighterEngine {
     if (this.crestUnloadCooldown > 0) {
       this.crestUnloadCooldown = Math.max(0, this.crestUnloadCooldown - dt);
     }
-    const rawSlopeAheadCrest = getRoadSlopeAtDistance(this.distanceMeters + 45, trackId);
     const crossedCrestPeak =
       this.prevRawRoadSlope > SLOPE_MAX_GRADE * 0.14 &&
       rawSlopeHere <= SLOPE_MAX_GRADE * 0.14 &&
@@ -3017,12 +3064,34 @@ export class RoadFighterEngine {
           bridgeStartNow,
           bridgeEndNow
         );
-    const hereCurvature =
-      getTrackCurvatureAtDistance(trackId, this.distanceMeters, this.settings.mirrorMode) *
-      curveEnvNow;
-    const aheadCurvature =
-      getTrackCurvatureAtDistance(trackId, this.distanceMeters + 18, this.settings.mirrorMode) *
-      curveEnvNow;
+    let hereCurvature: number;
+    let aheadCurvature: number;
+    if (isRioTrack) {
+      sampleRioSplineInto(this.rioFrameScratch, this.distanceMeters);
+      sampleRioSplineInto(this.rioAheadFrameScratch, this.distanceMeters + 22);
+      sampleRioSurfaceAtInto(
+        this.rioSurfaceScratch,
+        this.distanceMeters,
+        playerRoadOffset * RIO_METERS_PER_PX
+      );
+      hereCurvature = clamp(
+        this.rioFrameScratch.curvature * RIO_SPLINE_CURV_TO_ARCADE,
+        -1.55,
+        1.55
+      );
+      aheadCurvature = clamp(
+        this.rioAheadFrameScratch.curvature * RIO_SPLINE_CURV_TO_ARCADE,
+        -1.55,
+        1.55
+      );
+    } else {
+      hereCurvature =
+        getTrackCurvatureAtDistance(trackId, this.distanceMeters, this.settings.mirrorMode) *
+        curveEnvNow;
+      aheadCurvature =
+        getTrackCurvatureAtDistance(trackId, this.distanceMeters + 18, this.settings.mirrorMode) *
+        curveEnvNow;
+    }
     const targetCurve = clamp(hereCurvature * 0.72 + aheadCurvature * 0.28, -2.85, 2.85);
     const curveEase = 1 - Math.exp(-Math.max(0, dt) / CURVE_FILTER_TAU);
     this.currentCurve += (targetCurve - this.currentCurve) * curveEase;
@@ -3040,8 +3109,15 @@ export class RoadFighterEngine {
     const curbAllowancePx = isRioTrack ? 0 : ZEBRA_CURB_WIDTH_PX;
     const preLeftEdge = getRoadLeftEdge(boundsAtPlayer, PLAYER_WIDTH);
     const preRightEdge = getRoadRightEdge(boundsAtPlayer, PLAYER_WIDTH);
-    const preWallLeftEdge = preLeftEdge - curbAllowancePx;
-    const preWallRightEdge = preRightEdge + curbAllowancePx;
+    const preRioWallLimitPx = isRioTrack
+      ? Math.max(12, (this.rioSurfaceScratch.wallHalfW - 0.95) * RIO_PX_PER_METER)
+      : 0;
+    const preWallLeftEdge = isRioTrack
+      ? boundsAtPlayer.center - preRioWallLimitPx
+      : preLeftEdge - curbAllowancePx;
+    const preWallRightEdge = isRioTrack
+      ? boundsAtPlayer.center + preRioWallLimitPx
+      : preRightEdge + curbAllowancePx;
 
     const skidRes = stepSkidAndSteer(
       this.player,
@@ -3056,6 +3132,9 @@ export class RoadFighterEngine {
     this.player.skidRecoveryProgress = skidRes.skidRecoveryProgress;
 
     const currentDriveMode: 'DRIVE' | 'SPORT' = this.player.gear === 'HI' ? 'SPORT' : 'DRIVE';
+    const effectiveSurfaceGripStat = isRioTrack
+      ? clamp(carMods.effectiveGripStat * (0.42 + 0.58 * this.rioSurfaceScratch.gripMult), 3.5, 10)
+      : carMods.effectiveGripStat;
 
     // Simcade quadratic centrifugal force: (speedKmh / maxSpeed)^2 * currentCurvature
     const baseCurveDifficultyScale =
@@ -3065,9 +3144,9 @@ export class RoadFighterEngine {
           ? 1.18
           : 1.04;
     const curveDifficultyScale = isRioTrack
-      ? baseCurveDifficultyScale * (getRioRoadWidthMeters(this.distanceMeters) < 12.5 ? 1.24 : 1.08)
+      ? baseCurveDifficultyScale * (this.rioFrameScratch.halfRoadW * 2 < 12.5 ? 1.24 : 1.08)
       : baseCurveDifficultyScale;
-    const rawCentrifugalTarget =
+    let rawCentrifugalTarget =
       this.player.skidDir === 0 && !carProfile.zeroCurveSpeedLoss
         ? computeActiveCurveCentrifugalForce(
             this.player.speedKmh,
@@ -3075,7 +3154,7 @@ export class RoadFighterEngine {
             curveRatio,
             this.settings.carId,
             curveDifficultyScale,
-            carMods.effectiveGripStat,
+            effectiveSurfaceGripStat,
             carProfile,
             this.tcsEnabled,
             currentDriveMode,
@@ -3083,6 +3162,19 @@ export class RoadFighterEngine {
             this.currentCurve
           )
         : 0;
+    if (
+      isRioTrack &&
+      this.player.skidDir === 0 &&
+      Math.abs(this.rioFrameScratch.bankRad) > 1e-4
+    ) {
+      const bankSpeedRatio = clamp(
+        this.player.speedKmh / Math.max(120, normalMaxSpeed),
+        0,
+        1.15
+      );
+      rawCentrifugalTarget +=
+        Math.sin(this.rioFrameScratch.bankRad) * bankSpeedRatio * bankSpeedRatio * 240;
+    }
 
     const maxSteerLatSpeed = getMaxSteerLateralSpeedAtSpeed(
       this.player.speedKmh,
@@ -3132,7 +3224,7 @@ export class RoadFighterEngine {
       dt,
       this.settings.carId,
       carProfile,
-      carMods.effectiveGripStat,
+      effectiveSurfaceGripStat,
       this.weightDriftOptsScratch
     );
     this.player.steerMomentumVx = driftRes.steerMomentumVx;
@@ -3267,11 +3359,11 @@ export class RoadFighterEngine {
         nosActive: this.player.nosActive,
         curvature: this.currentCurve,
         yawAngleRad: rushYawRad,
-        getRoadHeight: getRioRoadHeight,
-        getRoadSlope: getRioSlopeGrade,
+        getRoadHeight: this.rioGetRoadHeight,
+        getRoadSlope: this.rioGetRoadSlope,
       });
       this.rushLastOutput = rushOut;
-      this.currentRoadSlope = getRioSlopeGrade(this.distanceMeters);
+      this.currentRoadSlope = this.rioGetRoadSlope(this.distanceMeters);
       rushLateralMult = rushOut.lateralControlMult;
       rushIsGrounded = rushOut.isGrounded;
 
@@ -3340,7 +3432,11 @@ export class RoadFighterEngine {
       this.rushLastOutput = null;
     }
 
-    const appliedLateralVel = effectiveLateralVel * rushLateralMult;
+    const rioSurfaceSteerScale =
+      isRioTrack && rushIsGrounded
+        ? clamp(0.76 + this.rioSurfaceScratch.gripMult * 0.24, 0.84, 1.0)
+        : 1.0;
+    const appliedLateralVel = effectiveLateralVel * rushLateralMult * rioSurfaceSteerScale;
     const appliedCentrifugalPush = rushIsGrounded
       ? centrifugalPush
       : centrifugalPush * rushLateralMult;
@@ -3417,8 +3513,10 @@ export class RoadFighterEngine {
     this.distanceMeters += stepMeters;
     this.totalDistanceMeters += stepMeters;
     if (isRioTrack) {
-      const completedLaps = Math.floor(this.distanceMeters / RIO_LAP_LENGTH_METERS);
-      if (completedLaps >= this.rioCurrentLap && this.rioCurrentLap <= RIO_TOTAL_LAPS) {
+      const wrappedLapMeters = wrapRioLapMeters(this.distanceMeters);
+      const lapJustCompleted = advanceRioLapProgress(this.rioLapProgress, wrappedLapMeters);
+      if (lapJustCompleted && this.rioCurrentLap <= RIO_TOTAL_LAPS) {
+        const completedLaps = this.rioLapProgress.completedLaps;
         const lapTime = Math.max(1, this.stageTimeSec - this.rioLapStartTimeSec);
         this.rioLastLapTimeSec = lapTime;
         const isNewBest = this.rioBestLapTimeSec === null || lapTime < this.rioBestLapTimeSec;
@@ -3500,9 +3598,23 @@ export class RoadFighterEngine {
     this.player.x = bounds.center + playerRoadOffset;
     const leftEdge = getRoadLeftEdge(bounds, PLAYER_WIDTH);
     const rightEdge = getRoadRightEdge(bounds, PLAYER_WIDTH);
-    // Outer zebra curb sits outside the driving lanes: drivable with light grip scrub & rumble, zero wall damage
-    const wallLeftEdge = leftEdge - curbAllowancePx;
-    const wallRightEdge = rightEdge + curbAllowancePx;
+    if (isRioTrack) {
+      sampleRioSurfaceAtInto(
+        this.rioSurfaceScratch,
+        this.distanceMeters,
+        playerRoadOffset * RIO_METERS_PER_PX
+      );
+    }
+    const rioWallLimitPx = isRioTrack
+      ? Math.max(12, (this.rioSurfaceScratch.wallHalfW - 0.95) * RIO_PX_PER_METER)
+      : 0;
+    // Rio unlocks driving across curbs, promenade, sand, dirt, bike lane & grass up to ±(wallHalfW - 0.95m)
+    const wallLeftEdge = isRioTrack
+      ? bounds.center - rioWallLimitPx
+      : leftEdge - curbAllowancePx;
+    const wallRightEdge = isRioTrack
+      ? bounds.center + rioWallLimitPx
+      : rightEdge + curbAllowancePx;
 
     if (this.player.x <= wallLeftEdge || this.player.x >= wallRightEdge) {
       const hitLeft = this.player.x <= wallLeftEdge;
@@ -3544,7 +3656,7 @@ export class RoadFighterEngine {
           triggerHaptic(10);
           for (let i = 0; i < 6; i++) {
             this.spawnParticle(
-              hitLeft ? bounds.left - 2 : bounds.right + 2,
+              hitLeft ? wallLeftEdge : wallRightEdge,
               this.player.y + (Math.random() - 0.5) * 20,
               (hitLeft ? 1 : -1) * (42 + Math.random() * 64),
               48 + Math.random() * 72,
@@ -3563,7 +3675,12 @@ export class RoadFighterEngine {
         const pressingIntoWall =
           (hitLeft && (steerAxisNow < -0.1 || centrifugalPush < -15)) ||
           (!hitLeft && (steerAxisNow > 0.1 || centrifugalPush > 15));
-        markWallScrapeOrCrash(this.drivingFlowState, false);
+        if (this.currentJumpAirtimeSec > 0) {
+          this.currentJumpContaminated = true;
+        }
+        if (this.pendingCleanLandingTimer > 0) {
+          this.pendingCleanLandingContaminated = true;
+        }
         this.wallImpactCtxScratch.lateralApproachSpeedPx = this.player.vx;
         this.wallImpactCtxScratch.steerAngle = this.player.steerAngle;
         this.wallImpactCtxScratch.inCurve = Math.abs(this.currentCurve) > 0.08;
@@ -3640,7 +3757,48 @@ export class RoadFighterEngine {
       }
       }
     } else {
-      if (this.player.x < leftEdge || this.player.x > rightEdge) {
+      if (isRioTrack) {
+        const surf = this.rioSurfaceScratch;
+        if (rushIsGrounded && this.player.crashTimer <= 0 && surf.surfaceKind !== 'asphalt') {
+          if (surf.rollingDragMult > 1.01) {
+            const dragExcess = surf.rollingDragMult - 1.0;
+            const nosShield = this.player.nosActive ? 0.35 : 1.0;
+            const speedFracDrag = clamp(
+              this.player.speedKmh / Math.max(120, normalMaxSpeed),
+              0.15,
+              1.15
+            );
+            const dragDecelKmhPerSec = dragExcess * (24 + speedFracDrag * 58) * nosShield;
+            const dragMinSpeed = Math.min(
+              this.player.speedKmh,
+              Math.max(55, 115 - dragExcess * 45)
+            );
+            if (this.player.speedKmh > dragMinSpeed) {
+              this.player.speedKmh = Math.max(
+                dragMinSpeed,
+                this.player.speedKmh - dragDecelKmhPerSec * dt
+              );
+            }
+          }
+          if (this.player.speedKmh > 45) {
+            const rumbleFreq = Math.max(12, surf.bumpFreqHz);
+            const rumbleAmp = surf.bumpAmpM * 420;
+            const surfRumble = Math.sin(this.animTime * rumbleFreq * 2.1) * rumbleAmp * dt;
+            this.player.steerMomentumVx =
+              (this.player.steerMomentumVx ?? 0) *
+                (1 - clamp(dt * (surf.offroad ? 2.4 : 1.5), 0, 0.28)) +
+              surfRumble;
+            const surfTrauma = clamp(
+              (surf.bumpAmpM / 0.032) *
+                clamp((this.player.speedKmh - 45) / 220, 0.2, 1) *
+                0.11,
+              0,
+              0.12
+            );
+            this.shakeTrauma = Math.max(this.shakeTrauma, surfTrauma);
+          }
+        }
+      } else if (this.player.x < leftEdge || this.player.x > rightEdge) {
         // Zebra / outer curb: zero wall collision and zero HP damage — only mild grip scrub & visual rumble
         if (!this.player.nosActive && this.player.speedKmh > 75) {
           this.player.speedKmh = Math.max(75, this.player.speedKmh - 26 * dt);
@@ -3772,7 +3930,6 @@ export class RoadFighterEngine {
 
     this.updateParticles(dt);
     stepExplosionShake(this.explosionShake, dt);
-    stepDrivingVisualEffects(this.drivingFlowState, dt);
 
     // 12. Audio Engine Update (continuous NOS turbine + clean solo BGM context)
     const lowFuel = false;
@@ -3807,32 +3964,12 @@ export class RoadFighterEngine {
       return;
     }
 
-    if (this.settings.mode === 'time_attack' && progress >= 1) {
+    const rioRaceCompleted =
+      !isRioTrack || this.rioLapProgress.completedLaps >= RIO_TOTAL_LAPS;
+    if (this.settings.mode === 'time_attack' && progress >= 1 && rioRaceCompleted) {
       this.finishTimeAttackRun();
       return;
-    } else if (progress >= 1) {
-      if (this.settings.mode === 'arcade' && !isBonusTrackId(trackId)) {
-        const finishTelemetry = this.syncTelemetrySnapshot();
-        const verdict = evaluateCampaignStageFinish({
-          mode: this.settings.mode,
-          stageId: this.stageId,
-          hp: this.player.hp ?? PLAYER_MAX_HP,
-          position: finishTelemetry.position,
-          raceTimeMs: finishTelemetry.raceTimeMs,
-        });
-        if (verdict === 'wrecked') {
-          this.invalidateRun();
-          this.playerDestroyedInDuel = true;
-          this.lastLossByCrash = true;
-          this.finishGameOver();
-          return;
-        }
-        if (verdict === 'position_missed' || verdict === 'time_missed') {
-          this.invalidateRun();
-          this.finishCampaignObjectiveMissed(verdict);
-          return;
-        }
-      }
+    } else if (progress >= 1 && rioRaceCompleted) {
       if (!this.isCurrentRunEligibleForCompletion()) {
         this.lastLossByCrash = (this.player.hp ?? 0) <= 0 || this.playerDestroyedInDuel;
         this.finishGameOver();
@@ -3842,6 +3979,317 @@ export class RoadFighterEngine {
       return;
     }
 
+    this.stepVisualRotations(dt);
+    this.syncTelemetrySnapshot();
+    this.flushCareerStats(false);
+    this.emitSnapshot(false, nowMs);
+  }
+
+  private updateRioFreeWorld(
+    dt: number,
+    nowMs: number,
+    trackId: AnyTrackId,
+    stage: ReturnType<typeof getTrackConfig>
+  ): void {
+    if (this.paletteTransition) {
+      const tr = stepPaletteTransition(this.paletteTransition, dt);
+      this.paletteTransition = tr.next;
+      if (tr.palette) {
+        this.activePalette = resolveS05TropicalSunsetPalette(
+          trackId,
+          this.activeTrackProfile.id,
+          tr.palette
+        );
+      }
+      if (tr.nightAlpha !== null) {
+        this.activeNightAlpha = isS05ZonaSulTrack(trackId, this.activeTrackProfile.id)
+          ? 0
+          : tr.nightAlpha;
+      }
+    }
+    if (!this.biomePortalTransition && this.horizonFadeAlpha < 1) {
+      this.horizonFadeAlpha = Math.min(1, this.horizonFadeAlpha + dt * 0.5);
+    }
+    if (this.downshiftBrakeTimer > 0) {
+      this.downshiftBrakeTimer = Math.max(0, this.downshiftBrakeTimer - dt);
+    }
+    if (this.checkpointFlashTimer > 0) {
+      this.checkpointFlashTimer = Math.max(0, this.checkpointFlashTimer - dt);
+    }
+    if (this.lightningFlashAlpha > 0) {
+      this.lightningFlashAlpha = Math.max(0, this.lightningFlashAlpha - dt * 2.8);
+    }
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= dt;
+      if (this.bannerTimer <= 0) {
+        this.bannerText = null;
+      }
+    }
+    if (this.player.invulnTimer > 0) {
+      this.player.invulnTimer = Math.max(0, this.player.invulnTimer - dt);
+    }
+    if (this.player.scrapeCooldown > 0) {
+      this.player.scrapeCooldown = Math.max(0, this.player.scrapeCooldown - dt);
+    }
+    if ((this.player.taPenaltyCooldown ?? 0) > 0) {
+      this.player.taPenaltyCooldown = Math.max(0, (this.player.taPenaltyCooldown ?? 0) - dt);
+    }
+    if ((this.player.shiftFlameTimer ?? 0) > 0) {
+      this.player.shiftFlameTimer = Math.max(0, (this.player.shiftFlameTimer ?? 0) - dt);
+    }
+
+    const effCarResult = this.getEffectiveCarResult();
+    const carProfile = effCarResult.physics;
+
+    // 1. Nitro (NOS) State
+    const nosRes = stepNosState(
+      this.player.nos,
+      this.player.nosActive,
+      this.input.nosJustPressed,
+      this.input.brake,
+      dt,
+      this.settings.carId,
+      carProfile
+    );
+    this.input.nosJustPressed = false;
+    this.player.nos = nosRes.nos;
+    this.player.nosActive = nosRes.nosActive;
+    if (!this.player.nosActive) {
+      this.player.nitroChainCount = 0;
+    }
+    if (nosRes.justActivated) {
+      this.audio.playNitroBoost();
+      this.shakeTrauma = Math.max(this.shakeTrauma, 0.35);
+      triggerHaptic(24);
+      this.addFloatingText(this.player.x, this.player.y - 45, 'NITRO NOS!', '#38bdf8');
+    }
+
+    // 2. Step Free-World 3D Rush Car Physics (zero 1D rail coupling)
+    const spec = this.buildRushCarHandlingSpec(this.rushHandlingSpecScratch);
+    const brakePressed = this.input.brake;
+    const throttleHeld =
+      !brakePressed && (this.input.accelerate || this.input.autoGas || this.player.nosActive);
+    const steerAxis = resolveSteerAxis(this.input);
+
+    this.rushInput3d.throttle = throttleHeld ? 1 : 0;
+    this.rushInput3d.brake = brakePressed ? 1 : 0;
+    this.rushInput3d.steer = steerAxis;
+    this.rushInput3d.nitroActive = this.player.nosActive;
+    this.rushInput3d.tcsEnabled = this.tcsEnabled;
+    this.rushInput3d.handbrakeOrDrift =
+      brakePressed && Math.abs(steerAxis) > 0.25 && this.rushCar3d.speedKmh > 65;
+
+    const prevGrounded = this.rushCar3d.isGrounded;
+    stepRushCarPhysics3D(this.rushCar3d, this.rushInput3d, spec, dt);
+    const rc = this.rushCar3d;
+
+    // 3. Sync HUD & audio state from 3D world telemetry
+    this.player.speedKmh = rc.speedKmh;
+    this.player.vx = rc.lateralSpeedMs * RIO_PX_PER_METER;
+    this.player.steerAngle = steerAxis;
+    this.player.driftAngle = clamp(-rc.slipAngleRad, -0.86, 0.86);
+    this.player.isBraking = brakePressed && !rc.isReversing && rc.speedKmh > 2;
+    this.player.isDecelerating = !throttleHeld && rc.speedKmh > 2;
+    this.player.fuel = 100;
+    this.player.skidDir = 0;
+    this.currentRoadSlope = rc.roadSlopeGrade;
+    this.currentCurve = 0;
+    this.curvePushVx = 0;
+    this.cameraOffsetX = clamp(-rc.slipAngleRad * 24, -22, 22);
+
+    const prevGear = this.player.gear;
+    if (this.player.transmission === 'AUTO') {
+      if (rc.isReversing || rc.speedKmh <= 112) {
+        this.player.gear = 'LO';
+      } else if (rc.speedKmh >= 132) {
+        this.player.gear = 'HI';
+      }
+    }
+    if (this.input.shiftJustPressed) {
+      this.input.shiftJustPressed = false;
+      this.player.gear = this.player.gear === 'LO' ? 'HI' : 'LO';
+    }
+    if (this.player.gear !== prevGear) {
+      this.audio.playShift(this.player.gear, this.player.rpm);
+      triggerHaptic(12);
+      if (this.player.gear === 'HI') {
+        this.player.shiftFlameTimer = 0.35;
+      } else {
+        this.downshiftBrakeTimer = 0.35;
+      }
+    }
+
+    let targetRpm: number;
+    if (rc.isReversing) {
+      targetRpm = clamp(0.18 + (rc.speedKmh / 65) * 0.68, 0.14, 0.92);
+    } else if (this.player.gear === 'LO') {
+      targetRpm = clamp(0.14 + (rc.speedKmh / 155) * 0.8, 0.12, 0.98);
+    } else {
+      targetRpm = clamp(
+        0.28 +
+          (Math.max(0, rc.speedKmh - 70) / Math.max(120, spec.topSpeedKmh + 20 - 70)) * 0.68,
+        0.22,
+        0.99
+      );
+    }
+    if (!throttleHeld && rc.speedKmh < 2) {
+      targetRpm = 0.14;
+    }
+    const rpmAlpha = 1 - Math.exp(-12 * dt);
+    this.player.rpm += (targetRpm - this.player.rpm) * rpmAlpha;
+
+    const rioRoadOffsetPx = rc.lateralOffsetM * RIO_PX_PER_METER;
+    this.player.x = ROAD_CENTER_X + rioRoadOffsetPx;
+
+    // 4. Signed Closed-Loop Lap Progress (free driving: never auto-teleports on wrong-way)
+    const lapJustCompleted = advanceRioLapProgress(this.rioLapProgress, rc.trackS);
+    if (lapJustCompleted && this.rioCurrentLap <= RIO_TOTAL_LAPS) {
+      const completedLaps = this.rioLapProgress.completedLaps;
+      const lapTime = Math.max(1, this.stageTimeSec - this.rioLapStartTimeSec);
+      this.rioLastLapTimeSec = lapTime;
+      const isNewBest = this.rioBestLapTimeSec === null || lapTime < this.rioBestLapTimeSec;
+      if (isNewBest) {
+        this.rioBestLapTimeSec = lapTime;
+      }
+      this.rioLapStartTimeSec = this.stageTimeSec;
+      if (completedLaps < RIO_TOTAL_LAPS) {
+        this.rioCurrentLap = completedLaps + 1;
+        this.audio.playCheckpointChime();
+        triggerHaptic(18);
+        const lapLabel =
+          this.rioCurrentLap === RIO_TOTAL_LAPS
+            ? `ÚLTIMA VOLTA! (${this.rioCurrentLap}/${RIO_TOTAL_LAPS})`
+            : isNewBest
+              ? `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS} · MELHOR VOLTA!`
+              : `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS}`;
+        emitHudBannerEvent(lapLabel, 'gain');
+        this.addFloatingText(this.player.x, this.player.y - 46, lapLabel, '#fde047');
+      }
+    }
+
+    this.distanceMeters = Math.max(0, this.rioLapProgress.totalProgressMeters);
+    this.totalDistanceMeters = this.distanceMeters;
+    const stepForwardMeters = Math.max(0, rc.forwardSpeedMs) * dt;
+    this.trackDistance += stepForwardMeters * RIO_PX_PER_METER;
+
+    this.pendingStatsDistanceKm += Math.max(0, rc.speedMs * dt) / 1000;
+    this.pendingStatsMaxSpeedKmh = Math.max(this.pendingStatsMaxSpeedKmh, Math.round(rc.speedKmh));
+    this.statsFlushTimer += dt;
+
+    this.score += Math.max(0, rc.forwardSpeedMs * 3.6) * 0.14 * (carProfile.scoreMult ?? 1) * dt;
+    if (this.score > this.highScore) {
+      this.highScore = Math.floor(this.score);
+    }
+
+    // 5. Wall impact, barrier scrape, crest landing & off-road trauma feedback
+    if (rc.wallImpactSeq !== this.lastRushWallImpactSeq) {
+      this.lastRushWallImpactSeq = rc.wallImpactSeq;
+      const hitDirX = rc.lateralOffsetM >= 0 ? -1 : 1;
+      this.audio.playCarImpact(rc.wallImpactIntensity > 0.65);
+      this.audio.playSpark();
+      this.triggerDirectionalShake(
+        hitDirX,
+        0,
+        clamp(0.18 + rc.wallImpactIntensity * 0.42, 0.18, 0.6)
+      );
+      triggerHaptic(rc.wallImpactIntensity > 0.6 ? [28, 14, 24] : 12);
+      this.player.wallGrindTimer = Math.max(this.player.wallGrindTimer ?? 0, 0.18);
+      if (this.settings.mode === 'time_attack' && rc.wallImpactIntensity > 0.45) {
+        this.applyTimeAttackPenalty(0.4, 'MURETA');
+      }
+    } else if (rc.wallGrindSide !== 0 && rc.speedKmh > 55) {
+      this.player.wallGrindTimer = Math.max(this.player.wallGrindTimer ?? 0, 0.14);
+      if (this.player.scrapeCooldown <= 0) {
+        this.player.scrapeCooldown = 0.12;
+        this.audio.playSpark();
+        this.triggerDirectionalShake(-rc.wallGrindSide, 0, 0.14);
+        triggerHaptic(10);
+      }
+    } else if ((this.player.wallGrindTimer ?? 0) > 0) {
+      this.player.wallGrindTimer = Math.max(0, (this.player.wallGrindTimer ?? 0) - dt * 3.5);
+    }
+
+    if (!prevGrounded && rc.isGrounded) {
+      const comp = rc.landingCompression;
+      this.shakeTrauma = Math.max(this.shakeTrauma, clamp(comp * 0.48, 0.08, 0.46));
+      this.shakeDirX = 0;
+      this.shakeDirY = 1;
+      if (comp > 0.32) {
+        this.audio.playCarImpact(false);
+        triggerHaptic(comp > 0.68 ? [22, 12, 18] : 12);
+      }
+      if (comp > 0.16) {
+        this.player.nos = clamp(this.player.nos + Math.round(comp * 10), 0, 100);
+      }
+    }
+
+    if (rc.isGrounded && rc.onOffroad && rc.speedKmh > 45) {
+      const offroadTrauma = clamp(
+        ((rc.speedKmh - 45) / 220) * 0.11,
+        0.03,
+        0.12
+      );
+      this.shakeTrauma = Math.max(this.shakeTrauma, offroadTrauma);
+    }
+
+    // 6. Time Attack ghost recording
+    if (this.settings.mode === 'time_attack') {
+      recordGhostSample(
+        this.ghostRecorder,
+        this.stageTimeSec,
+        rioRoadOffsetPx,
+        this.distanceMeters,
+        this.player.steerAngle,
+        this.player.nosActive,
+        false
+      );
+      if (this.activeGhost) {
+        this.activeGhostPose = sampleGhostAtTime(this.activeGhost.samples, this.stageTimeSec);
+        this.timeAttackDeltaSec = computeGhostTimeDelta(
+          this.activeGhost.samples,
+          this.stageTimeSec,
+          this.distanceMeters
+        );
+      }
+    }
+
+    stepWarningQueue(this.warningQueue, dt);
+    this.updateParticles(dt);
+    stepExplosionShake(this.explosionShake, dt);
+
+    // 7. Continuous engine, turbo/NOS and progressive tire squeal audio
+    this.audio.setRaceContext({
+      sector: Math.max(this.sectorCount, this.stageId),
+      wantedLevel: 0,
+      policeActive: false,
+    });
+    this.audio.updateEngine(
+      this.player.rpm,
+      rc.speedKmh,
+      false,
+      false,
+      nowMs,
+      this.player.gear,
+      this.player.nosActive,
+      rc.tireSquealIntensity,
+      throttleHeld
+    );
+
+    if (this.rioLapProgress.completedLaps >= RIO_TOTAL_LAPS) {
+      if (!this.isCurrentRunEligibleForCompletion()) {
+        this.lastLossByCrash = (this.player.hp ?? 0) <= 0 || this.playerDestroyedInDuel;
+        this.finishGameOver();
+        return;
+      }
+      if (this.settings.mode === 'time_attack') {
+        this.finishTimeAttackRun();
+      } else {
+        this.handleStageClear();
+      }
+      return;
+    }
+
+    void stage;
     this.stepVisualRotations(dt);
     this.syncTelemetrySnapshot();
     this.flushCareerStats(false);
@@ -3861,43 +4309,6 @@ export class RoadFighterEngine {
     }
   }
 
-  private creditRaceEconomyRewards(params: {
-    telemetry: RaceTelemetry;
-    didFinish: boolean;
-    didWin: boolean;
-    newlyCompletedGoalIds?: readonly string[];
-    repeatedGoalIds?: readonly string[];
-    actChampionshipJustCompleted?: boolean;
-    actChampionshipJustCompletedId?: import('./types').CampaignActId;
-    isNewTimeAttackRecord?: boolean;
-    beatTimeAttackGhost?: boolean;
-    duplicateUnlockScrap?: number;
-    accumulateSector?: boolean;
-  }): RewardBreakdown {
-    const track = getTrackConfig(this.activeTrackId);
-    const breakdown = calculateRaceReward(params.telemetry, track, {
-      mode: this.settings.mode,
-      didFinish: params.didFinish,
-      didWin: params.didWin,
-      newlyCompletedGoalIds: params.newlyCompletedGoalIds,
-      repeatedGoalIds: params.repeatedGoalIds,
-      actChampionshipJustCompleted: params.actChampionshipJustCompleted,
-      isNewTimeAttackRecord: params.isNewTimeAttackRecord,
-      beatTimeAttackGhost: params.beatTimeAttackGhost,
-      duplicateUnlockScrap: params.duplicateUnlockScrap,
-    });
-    this.economyState = saveEconomyState(
-      applyRaceRewardToEconomy(this.economyState, breakdown, {
-        newlyAwardedGoalIds: params.newlyCompletedGoalIds,
-        actChampionshipJustCompletedId: params.actChampionshipJustCompletedId,
-      })
-    );
-    this.lastRewardBreakdown = params.accumulateSector
-      ? mergeRewardBreakdowns(this.lastRewardBreakdown, breakdown)
-      : breakdown;
-    return breakdown;
-  }
-
   private handleStageClear(): void {
     if (!this.isCurrentRunEligibleForCompletion()) {
       const isBonusTrack = this.settings.bonusTrackId !== null;
@@ -3912,34 +4323,8 @@ export class RoadFighterEngine {
 
     const isBonus = this.settings.bonusTrackId !== null;
     const isEndless = !isBonus && this.settings.mode === 'endless';
-    const isFinalCampaign = !isBonus && isFinalCampaignStage(this.stageId);
+    const isFinalCampaign = !isBonus && this.stageId === STAGE_ORDER[STAGE_ORDER.length - 1];
     const isContinuousCampaign = !isBonus && this.settings.mode === 'arcade' && !isFinalCampaign;
-
-    const finishTelemetry = this.syncTelemetrySnapshot();
-    const isCampaignArcade = !isBonus && this.settings.mode === 'arcade';
-    const prevMasteryGoals = isCampaignArcade
-      ? this.careerStats.campaignMastery?.[this.stageId]?.completedGoalIds ?? []
-      : [];
-    const evaluatedGoals = isCampaignArcade
-      ? evaluateCampaignTacticalGoals(this.stageId, finishTelemetry, prevMasteryGoals, this.isRunValid)
-      : [];
-    const completedGoalIds = evaluatedGoals.filter((g) => g.completed).map((g) => g.id);
-    const newlyCompletedGoalIds = evaluatedGoals
-      .filter((g) => g.completed && g.newlyCompleted)
-      .map((g) => g.id);
-    const repeatedGoalIds = evaluatedGoals
-      .filter((g) => g.completed && !g.newlyCompleted)
-      .map((g) => g.id);
-    const currentActId = !isBonus ? getActForStage(this.stageId).id : undefined;
-    const wasActChampComplete =
-      isCampaignArcade && currentActId
-        ? getActChampionshipStatus(currentActId, this.careerStats.campaignMastery).completed ||
-          this.economyState.awardedActChampionships.includes(currentActId)
-        : false;
-    const wasSpecialAlreadyCleared =
-      isBonus && this.settings.bonusTrackId
-        ? this.unlockState.clearedBonusTracks.includes(this.settings.bonusTrackId)
-        : false;
 
     if (isEndless || isContinuousCampaign) {
       const fromPal = this.activePalette;
@@ -3959,50 +4344,15 @@ export class RoadFighterEngine {
       const stageBonus = isEndless ? 1000 : Math.round(500 + curHpRatio * 1000);
       this.score += stageBonus;
       this.highScore = saveHighScore(this.score);
-      this.stageRecords = saveStageRecord(this.stageId, this.score);
       this.flushCareerStats(true, { stageId: this.stageId, timeSec: this.stageTimeSec }, {
         trackScoreCleared: { trackId: this.stageId, score: Math.floor(this.score) },
         winsDelta: 1,
-        campaignStageResult: isCampaignArcade
-          ? {
-              stageId: this.stageId,
-              won: true,
-              completedGoalIds,
-              position: finishTelemetry.position,
-              timeSec: this.stageTimeSec,
-            }
-          : undefined,
       });
-      this.evaluateAndPersistUnlocks({ clearedStageId: this.stageId });
-      const isActChampNow =
-        isCampaignArcade && currentActId
-          ? getActChampionshipStatus(currentActId, this.careerStats.campaignMastery).completed
-          : false;
-      const actJustCompleted = isCampaignArcade && !wasActChampComplete && isActChampNow;
-      this.creditRaceEconomyRewards({
-        telemetry: finishTelemetry,
-        didFinish: true,
-        didWin: true,
-        newlyCompletedGoalIds,
-        repeatedGoalIds,
-        actChampionshipJustCompleted: actJustCompleted,
-        actChampionshipJustCompletedId: actJustCompleted ? currentActId : undefined,
-        accumulateSector: true,
-      });
-      if (this.settings.mode === 'arcade' && !isFinalCampaign) {
-        const nextRank = Math.min(STAGE_ORDER.length, getCampaignOrder(nextStageId)) as StageId;
-        this.unlockedCampaignStage = saveUnlockedCampaignStage(nextRank);
-      }
 
       const fromSkyTop = this.activeSkyTopOverride ?? getHorizonSkyPalette(this.activeTrackId).top;
-      const curCampaignOrder = getCampaignOrder(this.stageId);
       this.crossingPortalY = null;
       this.crossingPortalLabel = '';
 
-      const goalsBadge =
-        isCampaignArcade && completedGoalIds.length > 0
-          ? ` · METAS ${completedGoalIds.length}/2`
-          : '';
       const portalHealText = Math.max(
         Math.round(SECTOR_PORTAL_HEAL_HP * 1.35),
         Math.round((this.player.maxHp ?? PLAYER_MAX_HP) * 0.28)
@@ -4012,7 +4362,7 @@ export class RoadFighterEngine {
         this.player.y - 26,
         isEndless
           ? `SETOR +1000 · +${portalHealText} HP`
-          : `SETOR ${String(curCampaignOrder).padStart(2, '0')} OK! +${stageBonus}${goalsBadge} · +${portalHealText} HP`,
+          : `SETOR OK! +${stageBonus} · +${portalHealText} HP`,
         '#38bdf8'
       );
 
@@ -4054,60 +4404,15 @@ export class RoadFighterEngine {
     this.score += integrityBonus;
     this.highScore = saveHighScore(this.score);
     if (!isBonus) {
-      this.stageRecords = saveStageRecord(this.stageId, this.score);
       this.flushCareerStats(true, { stageId: this.stageId, timeSec: this.stageTimeSec }, {
         trackScoreCleared: { trackId: this.stageId, score: Math.floor(this.score) },
         winsDelta: 1,
-        campaignStageResult: isCampaignArcade
-          ? {
-              stageId: this.stageId,
-              won: true,
-              completedGoalIds,
-              position: finishTelemetry.position,
-              timeSec: this.stageTimeSec,
-            }
-          : undefined,
       });
     } else {
       this.flushCareerStats(true, undefined, {
         trackScoreCleared: { trackId: this.activeTrackId, score: Math.floor(this.score) },
         winsDelta: 1,
       });
-    }
-
-    this.evaluateAndPersistUnlocks({
-      clearedStageId: !isBonus ? this.stageId : undefined,
-      clearedBonusTrackId: this.settings.bonusTrackId ?? undefined,
-      timeAttackGhostBeatenDelta: !isBonus && this.settings.mode === 'arcade' ? 1 : 0,
-    });
-
-    const isActChampNow =
-      isCampaignArcade && currentActId
-        ? getActChampionshipStatus(currentActId, this.careerStats.campaignMastery).completed
-        : false;
-    const actJustCompleted = isCampaignArcade && !wasActChampComplete && isActChampNow;
-    this.creditRaceEconomyRewards({
-      telemetry: finishTelemetry,
-      didFinish: true,
-      didWin: true,
-      newlyCompletedGoalIds,
-      repeatedGoalIds,
-      actChampionshipJustCompleted: actJustCompleted,
-      actChampionshipJustCompletedId: actJustCompleted ? currentActId : undefined,
-      duplicateUnlockScrap: wasSpecialAlreadyCleared
-        ? calculateDuplicateRewardScrap('special')
-        : 0,
-      accumulateSector: this.sectorCount > 1,
-    });
-
-    const nextStageInOrder = !isBonus ? getNextStageId(this.stageId) : null;
-    if (!isBonus && this.settings.mode === 'takedown' && nextStageInOrder !== null) {
-      const nextUnlock = getCampaignOrder(nextStageInOrder) as StageId;
-      this.unlockedTakedownStage = saveUnlockedTakedownStage(nextUnlock);
-    }
-    if (!isBonus && this.settings.mode === 'arcade' && nextStageInOrder !== null) {
-      const nextUnlock = getCampaignOrder(nextStageInOrder) as StageId;
-      this.unlockedCampaignStage = saveUnlockedCampaignStage(nextUnlock);
     }
 
     if (isBonus || isFinalCampaign) {
@@ -4128,17 +4433,20 @@ export class RoadFighterEngine {
     }
 
     const trackId = this.activeTrackId;
-    const bounds = getEffectiveRoadBoundsAtWorldY(
-      trackId,
-      this.trackDistance,
-      1,
-      this.settings.mirrorMode,
-      this.effectiveSectorLevel
-    );
+    const finalRoadOffset = isRioCircuitTrack(trackId)
+      ? this.rushCar3d.lateralOffsetM * RIO_PX_PER_METER
+      : this.player.x -
+        getEffectiveRoadBoundsAtWorldY(
+          trackId,
+          this.trackDistance,
+          1,
+          this.settings.mirrorMode,
+          this.effectiveSectorLevel
+        ).center;
     recordGhostSample(
       this.ghostRecorder,
       this.stageTimeSec,
-      this.player.x - bounds.center,
+      finalRoadOffset,
       this.getEffectiveStageDistance(),
       this.player.steerAngle,
       this.player.nosActive,
@@ -4168,24 +4476,10 @@ export class RoadFighterEngine {
     this.audio.playVictoryFanfare();
 
     this.highScore = saveHighScore(this.score);
-    if (!isBonusTrackId(trackId)) {
-      this.stageRecords = saveStageRecord(this.stageId, this.score);
-    }
     this.flushCareerStats(true, undefined, {
       timeAttackCleared: { trackId, timeSec: this.stageTimeSec },
       trackScoreCleared: { trackId, score: Math.floor(this.score) },
       winsDelta: saveRes.isNewRecord ? 1 : 0,
-    });
-    this.evaluateAndPersistUnlocks({
-      timeAttackGhostBeatenDelta: saveRes.beatPreviousGhost ? 1 : 0,
-    });
-    const taTelemetry = this.syncTelemetrySnapshot();
-    this.creditRaceEconomyRewards({
-      telemetry: taTelemetry,
-      didFinish: true,
-      didWin: saveRes.isNewRecord || saveRes.beatPreviousGhost,
-      isNewTimeAttackRecord: saveRes.isNewRecord,
-      beatTimeAttackGhost: saveRes.beatPreviousGhost,
     });
 
     this.bannerText = saveRes.beatPreviousGhost
@@ -4199,29 +4493,11 @@ export class RoadFighterEngine {
     this.emitSnapshot(true);
   }
 
-  private finishCampaignObjectiveMissed(reason: 'position_missed' | 'time_missed'): void {
-    this.invalidateRun();
-    this.clearHeldInputs();
-    this.audio.pauseGameplayAudio();
-    this.audio.playCarImpact(false);
-    const telemetry = this.syncTelemetrySnapshot();
-    this.lastRewardBreakdown = null;
-    this.bannerText =
-      reason === 'time_missed'
-        ? 'TEMPO ALVO NÃO BATIDO!'
-        : `CHEGOU EM ${telemetry.position}º! VENÇA EM 1º LUGAR`;
-    this.bannerTimer = 3.2;
-    this.phase = 'gameover';
-    this.endReason = reason;
-    this.emitSnapshot(true);
-  }
-
   private finishTimeout(): void {
     this.invalidateRun();
     this.clearHeldInputs();
     this.audio.pauseGameplayAudio();
     this.audio.playCarImpact(false);
-    this.lastRewardBreakdown = null;
     this.bannerText = 'TEMPO ESGOTADO!';
     this.bannerTimer = 3.0;
     this.phase = 'gameover';
@@ -4233,7 +4509,6 @@ export class RoadFighterEngine {
     this.invalidateRun();
     this.clearHeldInputs();
     this.audio.pauseGameplayAudio();
-    this.lastRewardBreakdown = null;
     this.phase = 'gameover';
     this.endReason = this.playerDestroyedInDuel
       ? 'player_destroyed'
@@ -4242,31 +4517,18 @@ export class RoadFighterEngine {
   }
 
   private syncTelemetrySnapshot(): RaceTelemetry {
-    const isBonus = isBonusTrackId(this.activeTrackId);
-    const baseTelemetry = syncRaceTelemetry(this.drivingFlowState, {
-      mode: this.settings.mode,
-      distanceMeters: this.distanceMeters,
-      stageTimeSec: this.stageTimeSec,
-      stageDistanceMeters: this.getEffectiveStageDistance(),
-      rival: null,
-      traffic: [],
-      playerY: this.player.y,
-      policeNeutralizedCount: 0,
-      currentStarLevel: 0,
-      score: this.score,
-      actId: isBonus ? undefined : getActForStage(this.stageId).id,
-    });
-    const theRunSnap = getTheRunTelemetrySnapshot(null, this.careerStats.campaignRank);
     return {
-      ...baseTelemetry,
-      campaignRank: theRunSnap.campaignRank,
+      position: 1,
+      raceTimeMs: Math.max(0, Math.round(this.stageTimeSec * 1000)),
+      cleanJumps: this.cleanJumpsInRun,
+      score: Math.max(0, Math.floor(this.score)),
     };
   }
 
   private emitSnapshot(force: boolean, nowMs = performance.now()): void {
     if (!force && nowMs - this.lastHudEmitMs < 65) return;
     this.lastHudEmitMs = nowMs;
-    const raceTelemetry = { ...this.syncTelemetrySnapshot() };
+    const raceTelemetry = this.syncTelemetrySnapshot();
     const trackId = this.activeTrackId;
     const stage = getTrackConfig(trackId);
     const isBonus = isBonusTrackId(trackId);
@@ -4296,14 +4558,17 @@ export class RoadFighterEngine {
             ? 'timeout'
             : 'wrecked'
         : this.endReason;
-    const theRunSnapshot = getTheRunTelemetrySnapshot(null, this.careerStats.campaignRank);
     const hudDistanceMeters =
       this.settings.mode === 'endless' && !isBonus
         ? this.totalDistanceMeters
         : this.distanceMeters;
     const isRioSnap = isRioCircuitTrack(trackId);
     if (isRioSnap) {
-      sampleRioSectorInto(this.rioSectorScratch, this.distanceMeters);
+      const rioSectorDist =
+        this.phase === 'title' || this.phase === 'garage'
+          ? this.distanceMeters
+          : this.rushCar3d.trackS;
+      sampleRioSectorInto(this.rioSectorScratch, rioSectorDist);
     }
 
     const snapshot: HudSnapshot & {
@@ -4333,16 +4598,8 @@ export class RoadFighterEngine {
       neonColor: this.settings.neonColor,
       sectorCount: this.sectorCount,
       totalDistanceKm: Math.round((hudDistanceMeters / 1000) * 10) / 10,
-      unlockedTakedownStage: this.unlockedTakedownStage,
-      unlockedCampaignStage: this.unlockedCampaignStage,
-      unlockedCars: this.unlockState.unlockedCars,
-      unlockedBonusTracks: this.unlockState.unlockedBonusTracks,
-      newlyUnlockedCars: runValid ? this.newlyUnlockedCars : [],
-      newlyUnlockedBonusTracks: runValid ? this.newlyUnlockedBonusTracks : [],
-      stageRecords: this.stageRecords,
       playerHp: Math.max(0, Math.round(this.player.hp ?? PLAYER_MAX_HP)),
       playerMaxHp: this.player.maxHp ?? PLAYER_MAX_HP,
-      takedownVictoryKind: null,
       speedKmh: Math.round(this.player.speedKmh),
       rpm: this.player.rpm,
       gear: this.player.gear,
@@ -4356,18 +4613,11 @@ export class RoadFighterEngine {
       skidDir: this.player.skidDir,
       lowTorqueWarning: false,
       lowFuelWarning: false,
-      evadingActive: false,
-      evadeProgress: 0,
-      evadeRespiteSec: 0,
       narrowRoadActive: bounds.narrowed,
       isRaining: stage.hasRain,
       stageTimeSec: this.stageTimeSec,
       crashesInStage: this.crashesInStage,
       endReason: effectiveEndReason,
-      checkpointTimeSec: null,
-      checkpointFlashActive: false,
-      slipstreamActive: false,
-      slipstreamCharge: 0,
       timeAttackBestSec: this.timeAttackBestSec,
       timeAttackDeltaSec: this.timeAttackDeltaSec,
       timeAttackHasGhost: this.activeGhost !== null,
@@ -4375,35 +4625,7 @@ export class RoadFighterEngine {
       timeAttackBeatGhost: runValid ? this.timeAttackBeatGhost : false,
       bannerText: this.bannerText,
       raceTelemetry,
-      campaignObjective:
-        !isBonus && this.settings.mode === 'arcade'
-          ? evaluateCampaignPrimaryObjective(this.stageId, raceTelemetry, runValid)
-          : undefined,
-      campaignGoalResults:
-        !isBonus && this.settings.mode === 'arcade'
-          ? evaluateCampaignTacticalGoals(
-              this.stageId,
-              raceTelemetry,
-              this.careerStats.campaignMastery?.[this.stageId]?.completedGoalIds ?? [],
-              runValid
-            )
-          : undefined,
-      campaignActChampionshipComplete:
-        !isBonus && this.settings.mode === 'arcade'
-          ? runValid &&
-            getActChampionshipStatus(
-              getActForStage(this.stageId).id,
-              this.careerStats.campaignMastery
-            ).completed
-          : undefined,
       tutorialEnabled: this.tutorialEnabled,
-      credits: this.economyState.credits,
-      scrap: this.economyState.scrap,
-      lastRewardBreakdown: runValid ? this.lastRewardBreakdown : null,
-      repairBayAheadMeters: null,
-      repairBayUrgent: false,
-      repairBayActive: false,
-      ...theRunSnapshot,
     };
 
     this.onSnapshot(snapshot);
@@ -4419,7 +4641,9 @@ export class RoadFighterEngine {
     const curveDistForRender =
       this.phase === 'title' || this.phase === 'garage'
         ? this.trackDistance * METERS_PER_WORLD_PX
-        : this.distanceMeters;
+        : isRioCircuitTrack(trackId)
+          ? this.rushCar3d.trackS
+          : this.distanceMeters;
     this.syncRoadCurveFrameCache(
       trackId,
       curveDistForRender,
@@ -4457,7 +4681,13 @@ export class RoadFighterEngine {
       this.phase === 'title' || this.phase === 'garage'
     );
 
-    const slopeAheadForCrestView = getRoadSlopeAtDistance(this.distanceMeters + 78, trackId);
+    let slopeAheadForCrestView: number;
+    if (isRioCircuitTrack(trackId)) {
+      sampleRioSplineInto(this.rioSlopeFrameScratch, this.distanceMeters + 78);
+      slopeAheadForCrestView = this.rioSlopeFrameScratch.slopeGrade;
+    } else {
+      slopeAheadForCrestView = getRoadSlopeAtDistance(this.distanceMeters + 78, trackId);
+    }
     const crestDropAhead = this.currentRoadSlope - slopeAheadForCrestView;
     this.activeCrestOcclusionFactor =
       this.phase === 'playing' &&
@@ -4515,12 +4745,11 @@ export class RoadFighterEngine {
     }
     f.biomeKind = this.cachedBiomeKind;
 
-    // Jammer EMP shockwave ring removed
-    f.jammerWaveActive = false;
-    f.jammerWaveProgress = 0;
-    f.jammerWaveRadiusMeters = 0;
+    const isRioFrame = isRioCircuitTrack(trackId);
+    const isShowroom = this.phase === 'title' || this.phase === 'garage';
+    const useRioFreeWorld = isRioFrame && !isShowroom;
 
-    // Player road-relative position & kinematics (zero allocation)
+    // Player road-relative & free-world 3D kinematics (zero allocation)
     const playerBounds = getEffectiveRoadBoundsAtWorldY(
       trackId,
       this.trackDistance,
@@ -4529,7 +4758,9 @@ export class RoadFighterEngine {
       this.effectiveSectorLevel
     );
     f.roadWidthMult = clamp((playerBounds.right - playerBounds.left) / ROAD_WIDTH, 0.82, 1.18);
-    const playerRoadOffsetX = this.player.x - playerBounds.center;
+    const playerRoadOffsetX = useRioFreeWorld
+      ? this.rushCar3d.lateralOffsetM * RIO_PX_PER_METER
+      : this.player.x - playerBounds.center;
     const playerHalfRoadPx = Math.max(40, (playerBounds.right - playerBounds.left) * 0.5);
     const onCurb = Math.abs(playerRoadOffsetX) >= playerHalfRoadPx - 14;
     const carMeta = CAR_SPECS[this.settings.carId] ?? CAR_SPECS.apex_gt96;
@@ -4554,23 +4785,65 @@ export class RoadFighterEngine {
     pOut.neonHex = neonMeta.hex;
     pOut.rpm = this.player.rpm;
     pOut.gear = this.player.gear === 'HI' ? 2 : 1;
-    const rushOutFrame = this.rushLastOutput;
-    if (rushOutFrame && isRioCircuitTrack(trackId)) {
+
+    if (useRioFreeWorld) {
+      const rc = this.rushCar3d;
+      pOut.freeWorldActive = true;
+      pOut.worldX = rc.worldX;
+      pOut.worldY = rc.worldY;
+      pOut.worldZ = rc.worldZ;
+      pOut.roadHeightY = rc.roadHeightY;
+      pOut.headingYaw = rc.headingYaw;
+      pOut.velX = rc.vx;
+      pOut.velZ = rc.vz;
+      pOut.roadUpX = rc.roadUpX;
+      pOut.roadUpY = rc.roadUpY;
+      pOut.roadUpZ = rc.roadUpZ;
+      pOut.steerAngleRad = rc.steerAngleRad;
+      pOut.tireSquealIntensity = rc.tireSquealIntensity;
+      pOut.surfaceKind = rc.surfaceKind;
+      pOut.isReversing = rc.isReversing;
       pOut.rushActive = true;
-      pOut.rushAltitudeM = rushOutFrame.altitude;
-      pOut.rushIsGrounded = rushOutFrame.isGrounded;
-      pOut.rushSuspensionOffsetY = rushOutFrame.suspensionOffsetY;
-      pOut.rushVisualPitch = rushOutFrame.visualPitch;
-      pOut.rushVisualRoll = rushOutFrame.visualRoll;
-      pOut.rushDriftSlip = rushOutFrame.driftSlip;
+      pOut.rushAltitudeM = rc.altitudeM;
+      pOut.rushIsGrounded = rc.isGrounded;
+      pOut.rushSuspensionOffsetY = rc.suspensionOffsetY;
+      pOut.rushVisualPitch = rc.visualPitch;
+      pOut.rushVisualRoll = rc.visualRoll;
+      pOut.rushDriftSlip = rc.slipAngleRad;
     } else {
-      pOut.rushActive = false;
-      pOut.rushAltitudeM = 0;
-      pOut.rushIsGrounded = true;
-      pOut.rushSuspensionOffsetY = 0;
-      pOut.rushVisualPitch = 0;
-      pOut.rushVisualRoll = 0;
-      pOut.rushDriftSlip = 0;
+      pOut.freeWorldActive = false;
+      pOut.worldX = 0;
+      pOut.worldY = 0;
+      pOut.worldZ = 0;
+      pOut.roadHeightY = 0;
+      pOut.headingYaw = 0;
+      pOut.velX = 0;
+      pOut.velZ = 0;
+      pOut.roadUpX = 0;
+      pOut.roadUpY = 1;
+      pOut.roadUpZ = 0;
+      pOut.steerAngleRad = 0;
+      pOut.tireSquealIntensity = 0;
+      pOut.surfaceKind = 'asphalt';
+      pOut.isReversing = false;
+      const rushOutFrame = this.rushLastOutput;
+      if (rushOutFrame && isRioFrame) {
+        pOut.rushActive = true;
+        pOut.rushAltitudeM = rushOutFrame.altitude;
+        pOut.rushIsGrounded = rushOutFrame.isGrounded;
+        pOut.rushSuspensionOffsetY = rushOutFrame.suspensionOffsetY;
+        pOut.rushVisualPitch = rushOutFrame.visualPitch;
+        pOut.rushVisualRoll = rushOutFrame.visualRoll;
+        pOut.rushDriftSlip = rushOutFrame.driftSlip;
+      } else {
+        pOut.rushActive = false;
+        pOut.rushAltitudeM = 0;
+        pOut.rushIsGrounded = true;
+        pOut.rushSuspensionOffsetY = 0;
+        pOut.rushVisualPitch = 0;
+        pOut.rushVisualRoll = 0;
+        pOut.rushDriftSlip = 0;
+      }
     }
 
     const cOut = f.camera;
@@ -4581,37 +4854,41 @@ export class RoadFighterEngine {
     cOut.explosionShakeY = expShake.y;
     cOut.zoomScale = this.cameraZoomScale;
     cOut.currentRoadSlope = this.currentRoadSlope;
-    cOut.currentCurvature = sampleCurveCurvatureLut(this.player.y);
-    cOut.onCurb = onCurb;
+    cOut.currentCurvature = useRioFreeWorld ? 0 : sampleCurveCurvatureLut(this.player.y);
+    cOut.onCurb = useRioFreeWorld
+      ? (this.rushCar3d.onCurb || this.rushCar3d.onOffroad) && this.rushCar3d.isGrounded
+      : isRioFrame
+        ? (!pOut.rushActive || pOut.rushIsGrounded) &&
+          this.rioSurfaceScratch.surfaceKind !== 'asphalt'
+        : onCurb;
 
     const vfxOut = f.vfx;
-    vfxOut.isDrifting =
-      this.player.crashTimer <= 0 &&
-      (this.player.z ?? 0) <= 1 &&
-      (!pOut.rushActive || pOut.rushIsGrounded) &&
-      (this.player.skidDir !== 0 || Math.abs(this.player.driftAngle ?? 0) > 0.14);
-    vfxOut.skidDir = this.player.skidDir;
-    vfxOut.wallGrindSide =
-      (this.player.wallGrindTimer ?? 0) > 0.01 ||
-      (onCurb && Math.abs(playerRoadOffsetX) >= playerHalfRoadPx - 6 && this.player.speedKmh > 60)
-        ? playerRoadOffsetX >= 0
-          ? 1
-          : -1
-        : 0;
-    vfxOut.nearMissSeq = 0;
-    vfxOut.nearMissSide = 1;
-    vfxOut.nearMissExtreme = false;
-    vfxOut.impactSeq = 0;
-    vfxOut.impactSide = 0;
-    vfxOut.pulseSeq = 0;
-    vfxOut.slipstreamActive = false;
-    vfxOut.slipstreamIntensity = 0;
-    vfxOut.repairParticlesActive = false;
-
-    // Solo mode: zero traffic, police, rivals, Nemesis, hazards, or repair bays on track
-    f.vehicleCount = 0;
-    f.hazardCount = 0;
-    f.repairBayCount = 0;
+    if (useRioFreeWorld) {
+      vfxOut.isDrifting =
+        this.rushCar3d.isDrifting || this.rushCar3d.tireSquealIntensity > 0.55;
+      vfxOut.skidDir = 0;
+      vfxOut.wallGrindSide = this.rushCar3d.wallGrindSide;
+    } else {
+      vfxOut.isDrifting =
+        this.player.crashTimer <= 0 &&
+        (this.player.z ?? 0) <= 1 &&
+        (!pOut.rushActive || pOut.rushIsGrounded) &&
+        (this.player.skidDir !== 0 || Math.abs(this.player.driftAngle ?? 0) > 0.14);
+      vfxOut.skidDir = this.player.skidDir;
+      const rioWallLimitForVfxPx = isRioFrame
+        ? Math.max(12, (this.rioSurfaceScratch.wallHalfW - 0.95) * RIO_PX_PER_METER)
+        : playerHalfRoadPx;
+      const touchingBarrierForVfx = isRioFrame
+        ? Math.abs(playerRoadOffsetX) >= rioWallLimitForVfxPx - 3
+        : onCurb && Math.abs(playerRoadOffsetX) >= playerHalfRoadPx - 6;
+      vfxOut.wallGrindSide =
+        (this.player.wallGrindTimer ?? 0) > 0.01 ||
+        (touchingBarrierForVfx && this.player.speedKmh > 60)
+          ? playerRoadOffsetX >= 0
+            ? 1
+            : -1
+          : 0;
+    }
 
     // Render 3D Auto Modellista cel-shaded scene on WebGL canvas
     this.renderer3d.render(f);

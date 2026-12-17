@@ -1,8 +1,6 @@
 import React, { useMemo } from 'react';
-import { computeCareerRank } from '../game/carDossier';
-import { ALL_CARS } from '../game/stages';
-import { loadCareerStats } from '../game/stats';
-import { loadUnlockState } from '../game/unlocks';
+import { PLAYABLE_VEHICLES } from '../game/playableCars';
+import { computeCareerRank, loadCareerStats } from '../game/stats';
 
 interface ArcadeHeaderProps {
   title: string;
@@ -56,11 +54,10 @@ export const PixelHelmetIcon: React.FC<{ className?: string }> = ({
 export const PilotBadgeCard: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { rank, totalCars } = useMemo(() => {
     const stats = loadCareerStats();
-    const unlocks = loadUnlockState();
-    const rp = computeCareerRank(stats, unlocks);
+    const rp = computeCareerRank(stats);
     return {
       rank: rp.rank,
-      totalCars: 6 + unlocks.unlockedCars.length,
+      totalCars: PLAYABLE_VEHICLES.filter((v) => v.unlocked).length,
     };
   }, []);
 
@@ -76,7 +73,7 @@ export const PilotBadgeCard: React.FC<{ compact?: boolean }> = ({ compact = fals
             {rank}
           </span>
           <span className="font-arcade text-[10.5px] font-bold text-[#F5F7FA] tabular-nums whitespace-nowrap">
-            {totalCars}/{ALL_CARS.length} CARROS
+            {totalCars}/{PLAYABLE_VEHICLES.length} CARROS
           </span>
         </div>
       </div>
@@ -107,7 +104,7 @@ export const PilotBadgeCard: React.FC<{ compact?: boolean }> = ({ compact = fals
             <div className="mt-1 flex items-center justify-between border-t border-slate-800 pt-1">
               <span className="font-arcade text-[9px] font-bold text-slate-400">GARAGEM</span>
               <span className="font-arcade text-[11px] font-bold text-emerald-300 tabular-nums">
-                {totalCars}/{ALL_CARS.length}
+                {totalCars}/{PLAYABLE_VEHICLES.length}
               </span>
             </div>
           </div>

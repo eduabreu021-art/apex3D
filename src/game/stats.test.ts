@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyCareerStatsDelta,
+  computeCareerRank,
   createEmptyCareerStats,
   formatCareerTime,
   formatPtNumber,
-  LEGENDARY_CAR_TOTAL,
   loadCareerStats,
   resetCareerStats,
+  sanitizeCareerStats,
   saveCareerStats,
   StorageLike,
   summarizeTimeAttackRecords,
@@ -31,16 +32,15 @@ test('Career stats persist and load under exact apex96_stats key', () => {
   const store = createMemoryStorage();
   let stats = loadCareerStats(store);
   assert.equal(stats.highScore, 0);
-  assert.equal(stats.legendaryCarsUnlocked, 0);
+  assert.equal(computeCareerRank(stats).rank, 'NOVATO');
 
   stats = applyCareerStatsDelta(stats, {
     score: 24500,
     speedKmh: 432,
     distanceKmDelta: 12.4,
-    rivalsDefeatedDelta: 2,
-    nemesesDefeatedDelta: 1,
-    takedownsAndPileupsDelta: 8,
-    nearMissesDelta: 19,
+    perfectStuntFlipsDelta: 2,
+    carId: 'torino_turbo',
+    winsDelta: 1,
     stageCleared: { stageId: 1, timeSec: 158.4 },
   });
   saveCareerStats(stats, store);
@@ -52,12 +52,29 @@ test('Career stats persist and load under exact apex96_stats key', () => {
   assert.equal(reloaded.highScore, 24500);
   assert.equal(reloaded.maxSpeedKmh, 432);
   assert.equal(reloaded.totalDistanceKm, 12.4);
-  assert.equal(reloaded.rivalsDefeated, 2);
-  assert.equal(reloaded.nemesesDefeated, 1);
-  assert.equal(reloaded.takedownsAndPileups, 8);
-  assert.equal(reloaded.nearMisses, 19);
+  assert.equal(reloaded.perfectStuntFlips, 2);
   assert.equal(reloaded.timeAttackBestTimes[1], 158.4);
-  assert.ok(reloaded.legendaryCarsUnlocked >= 3 && reloaded.legendaryCarsUnlocked <= LEGENDARY_CAR_TOTAL);
+  assert.equal(reloaded.carMastery.torino_turbo?.distanceKm, 12.4);
+  assert.equal(reloaded.carMastery.torino_turbo?.wins, 1);
+  assert.notEqual(computeCareerRank(reloaded).rank, 'NOVATO');
+});
+
+test('sanitizeCareerStats ignores legacy combat/campaign JSON fields cleanly', () => {
+  const sanitized = sanitizeCareerStats({
+    highScore: 15000,
+    maxSpeedKmh: 340,
+    totalDistanceKm: 18.25,
+    rivalsDefeated: 9,
+    nemesesDefeated: 4,
+    takedownsAndPileups: 70,
+    campaignRank: 12,
+  } as unknown as Partial<ReturnType<typeof createEmptyCareerStats>>);
+
+  assert.equal(sanitized.highScore, 15000);
+  assert.equal(sanitized.maxSpeedKmh, 340);
+  assert.equal(sanitized.totalDistanceKm, 18.25);
+  assert.equal('rivalsDefeated' in sanitized, false);
+  assert.equal('campaignRank' in sanitized, false);
 });
 
 test('resetCareerStats writes zeroed stats under apex96_stats', () => {
@@ -66,20 +83,16 @@ test('resetCareerStats writes zeroed stats under apex96_stats', () => {
     score: 50000,
     speedKmh: 455,
     distanceKmDelta: 30,
-    rivalsDefeatedDelta: 4,
-    nemesesDefeatedDelta: 2,
   });
   saveCareerStats(filled, store);
   const cleared = resetCareerStats(store);
   assert.equal(cleared.highScore, 0);
   assert.equal(cleared.maxSpeedKmh, 0);
   assert.equal(cleared.totalDistanceKm, 0);
-  assert.equal(cleared.legendaryCarsUnlocked, 0);
 
   const reloaded = loadCareerStats(store);
   assert.equal(reloaded.highScore, 0);
-  assert.equal(reloaded.rivalsDefeated, 0);
-  assert.equal(reloaded.nemesesDefeated, 0);
+  assert.equal(reloaded.maxSpeedKmh, 0);
 });
 
 test('formatPtNumber and summarizeTimeAttackRecords format cleanly', () => {

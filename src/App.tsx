@@ -10,11 +10,7 @@ import { TitleOverlay } from './components/TitleOverlay';
 import { RadioStateSnapshot } from './game/audio';
 import { RoadFighterEngine } from './game/engine';
 import { GamepadMappedControls, pollFirstConnectedGamepad } from './game/gamepad';
-import {
-  loadStageRecords,
-  loadUnlockedCampaignStage,
-} from './game/menuState';
-import { loadHighScore, loadUnlockedTakedownStage } from './game/physics';
+import { loadHighScore } from './game/physics';
 import {
   SteerSensitivity,
   cycleSteerSensitivity,
@@ -32,24 +28,12 @@ import {
   cycleWeatherOverrideMode,
   isValidWeatherOverrideMode,
 } from './game/renderer3d';
-import {
-  runSaveMigrationV3,
-  runSaveMigrationV4,
-  runSaveMigrationV5TheRun,
-} from './game/saveMigration';
-import {
-  loadEconomyState,
-  resetEconomyState,
-  runEconomySaveMigration,
-} from './game/economy';
-import { EconomyState, GameSettings, HudSnapshot } from './game/types';
-import { isBonusTrackUnlocked, isCarUnlocked, loadUnlockState } from './game/unlocks';
+import { runSaveMigrationV3 } from './game/saveMigration';
+import { resetCareerStats } from './game/stats';
+import { GameSettings, HudSnapshot } from './game/types';
 
-// Execute one-time safe save migrations (v3: 30 tracks, v4: tactical campaign mastery, v5: The Run #100->#1 rank, economy: CR$ & Scrap) before reading persisted state
+// Execute one-time safe save migration (v3: 30 tracks) before reading persisted state
 runSaveMigrationV3();
-runSaveMigrationV4();
-runSaveMigrationV5TheRun();
-runEconomySaveMigration();
 
 const INITIAL_VEHICLE_ID: PlayableVehicleId = loadSavedPlayableVehicleId();
 
@@ -71,9 +55,6 @@ function readFullscreenActive(): boolean {
   const doc = document as Document & { webkitFullscreenElement?: Element | null };
   return Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
 }
-
-const INITIAL_UNLOCKS = loadUnlockState();
-const INITIAL_ECONOMY = loadEconomyState();
 
 const INITIAL_SETTINGS: GameSettings = {
   mode: 'arcade',
@@ -109,13 +90,6 @@ const INITIAL_HUD: HudSnapshot = {
   neonColor: 'green',
   sectorCount: 1,
   totalDistanceKm: 0,
-  unlockedTakedownStage: loadUnlockedTakedownStage(),
-  unlockedCampaignStage: loadUnlockedCampaignStage(),
-  stageRecords: loadStageRecords(),
-  unlockedCars: INITIAL_UNLOCKS.unlockedCars,
-  unlockedBonusTracks: INITIAL_UNLOCKS.unlockedBonusTracks,
-  newlyUnlockedCars: [],
-  newlyUnlockedBonusTracks: [],
   speedKmh: 0,
   rpm: 0.1,
   gear: 'LO',
@@ -136,9 +110,6 @@ const INITIAL_HUD: HudSnapshot = {
   endReason: null,
   bannerText: null,
   tutorialEnabled: true,
-  credits: INITIAL_ECONOMY.credits,
-  scrap: INITIAL_ECONOMY.scrap,
-  lastRewardBreakdown: null,
 };
 
 interface UserPreferences {
@@ -209,7 +180,6 @@ export default function App() {
   const initialPrefs = useRef<UserPreferences>(loadUserPreferences()).current;
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [economy, setEconomy] = useState<EconomyState>(INITIAL_ECONOMY);
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
   const [bgmMuted, setBgmMuted] = useState<boolean>(initialPrefs.bgmMuted);
   const [sfxMuted, setSfxMuted] = useState<boolean>(initialPrefs.sfxMuted);
@@ -340,8 +310,6 @@ export default function App() {
         prevExt.driveMode !== nextExt.driveMode ||
         prevExt.tcsEnabled !== nextExt.tcsEnabled ||
         prev.nosActive !== snapshot.nosActive ||
-        prev.splitFlashActive !== snapshot.splitFlashActive ||
-        prev.rankPassEvent !== snapshot.rankPassEvent ||
         prev.endReason !== snapshot.endReason;
 
       if (immediate || now - lastHudCommitMs >= HUD_THROTTLE_MS) {
@@ -517,37 +485,13 @@ export default function App() {
     engineRef.current?.setShowroomDragging(dragging);
   }, []);
 
-  // Keep React economy state synced whenever the engine credits post-race CR$ / Sucata
-  useEffect(() => {
-    setEconomy((prev) => {
-      if (
-        (hud.credits === undefined || hud.credits === prev.credits) &&
-        (hud.scrap === undefined || hud.scrap === prev.scrap)
-      ) {
-        return prev;
-      }
-      return loadEconomyState();
-    });
-  }, [hud.credits, hud.scrap]);
-
   const handleResetCareerStats = useCallback(() => {
-    const resetEcon = resetEconomyState();
-    setEconomy(resetEcon);
+    resetCareerStats();
     engineRef.current?.reloadCareerStats();
   }, []);
 
   const handleStart = useCallback(() => {
-    const curr = settingsRef.current;
-    const curHud = hudRef.current;
     if (!getPlayableVehicle(selectedVehicleIdRef.current).unlocked) return;
-    if (!isCarUnlocked(curr.carId, curHud.unlockedCars ?? [])) return;
-    if (
-      curr.mode !== 'time_attack' &&
-      curr.bonusTrackId &&
-      !isBonusTrackUnlocked(curr.bonusTrackId, curHud.unlockedBonusTracks ?? [])
-    ) {
-      return;
-    }
     const engine = engineRef.current;
     if (!engine) return;
     (document.activeElement as HTMLElement | null)?.blur?.();
@@ -1025,9 +969,6 @@ export default function App() {
           {inPreRaceMenu && (
             <TitleOverlay
               highScore={hud.highScore}
-              credits={economy.credits}
-              scrap={economy.scrap}
-              unlockedLegendaryCount={hud.unlockedCars?.length ?? 0}
               tutorialEnabled={tutorialEnabled}
               isLandscape={isLandscape}
               bgmMuted={bgmMuted}

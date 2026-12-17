@@ -531,82 +531,103 @@ function mix3(a: number, b: number, c: number, w1: number, w2: number, w3: numbe
 /**
  * Smoothly interpolates sky gradient, fog, directional sun, hemisphere fill, exposure,
  * headlight intensity, and asphalt sheen across:
- * - Sector 1 (Zona Sul): Golden late afternoon (#fb923c -> #38bdf8, light fog #bae6fd)
- * - Sector 2 (Floresta da Tijuca): Dense forest shade (greenish fog #0f2e22, low ambient, vivid headlights)
- * - Sector 3 (Barra da Tijuca): Vibrant sunset (#f97316 -> #ec4899 -> #1e1b4b, soft fog #fed7aa, warm reflections)
+ * - Sector 1 (Zona Sul): Clear saturated tropical afternoon (azure sky, soft warm horizon, balanced 1.04 exposure)
+ * - Sector 2 (Floresta da Tijuca): Dense tropical rainforest under dappled afternoon light (readable canopy volume, airy mountain mist)
+ * - Sector 3 (Barra da Tijuca): Warm Carioca golden-hour sunset smoothly wrapping back into Sector 1 across 7500m -> 0m
  */
 export function sampleRioAtmosphereInto(out: RioAtmosphereSample, distanceMeters: number): void {
   sampleRioSectorInto(ATMOS_SECTOR_SCRATCH, distanceMeters);
-  const { w1, w2, w3, miranteFactor } = ATMOS_SECTOR_SCRATCH;
+  const m = ATMOS_SECTOR_SCRATCH.lapMeters;
+  const { miranteFactor } = ATMOS_SECTOR_SCRATCH;
 
-  // At the panoramic Mirante inside Sector 2, slightly open light & golden ocean haze
-  const mirLift = miranteFactor * 0.34;
+  // Align visual sky/fog/sun transitions with covered tunnels and lagoon bridge:
+  // - S1 -> S2 blends inside Tunnel 1 (2470..2730 m)
+  // - S2 -> S3 blends descending across the Lagoon Bridge (5110..5390 m)
+  // - S3 -> S1 blends inside Tunnel 2 (6940..7200 m) before bursting out onto sunlit Copacabana
+  let w1 = 0;
+  let w2 = 0;
+  let w3 = 0;
+  if (m >= 6940) {
+    const t31 = smoothstep(6940, 7200, m);
+    w1 = t31;
+    w3 = 1 - t31;
+  } else if (m < 2470) {
+    w1 = 1;
+  } else {
+    const t12 = smoothstep(2470, 2730, m);
+    const t23 = smoothstep(5110, 5390, m);
+    w1 = 1 - t12;
+    w2 = t12 * (1 - t23);
+    w3 = t23;
+  }
+
+  // At the panoramic Mirante inside Sector 2, gently open sky & warm coastal mist
+  const mirLift = miranteFactor * 0.28;
   const ew1 = w1 + w2 * mirLift;
   const ew2 = w2 * (1 - mirLift);
   const ew3 = w3;
 
-  // Sky zenith: S1 #38bdf8 (0.22,0.74,0.97) | S2 #0c261c (0.05,0.15,0.11) | S3 #1e1b4b (0.12,0.11,0.29)
-  out.skyTopR = mix3(0.220, 0.048, 0.118, ew1, ew2, ew3);
-  out.skyTopG = mix3(0.741, 0.150, 0.106, ew1, ew2, ew3);
-  out.skyTopB = mix3(0.973, 0.112, 0.294, ew1, ew2, ew3);
+  // Sky zenith: S1 deep azure | S2 clear mountain blue-teal | S3 warm twilight blue-indigo
+  out.skyTopR = mix3(0.055, 0.140, 0.140, ew1, ew2, ew3);
+  out.skyTopG = mix3(0.520, 0.460, 0.280, ew1, ew2, ew3);
+  out.skyTopB = mix3(0.910, 0.620, 0.560, ew1, ew2, ew3);
 
-  // Sky mid: S1 #7dd3fc (0.49,0.83,0.99) | S2 #143d2c (0.08,0.24,0.17) | S3 #ec4899 (0.93,0.28,0.60)
-  out.skyMidR = mix3(0.490, 0.080, 0.925, ew1, ew2, ew3);
-  out.skyMidG = mix3(0.827, 0.240, 0.282, ew1, ew2, ew3);
-  out.skyMidB = mix3(0.988, 0.175, 0.600, ew1, ew2, ew3);
+  // Sky mid: S1 vibrant sky-blue | S2 misty forest teal | S3 warm coral-rose sunset
+  out.skyMidR = mix3(0.240, 0.340, 0.860, ew1, ew2, ew3);
+  out.skyMidG = mix3(0.690, 0.640, 0.440, ew1, ew2, ew3);
+  out.skyMidB = mix3(0.945, 0.660, 0.420, ew1, ew2, ew3);
 
-  // Sky horizon: S1 #fb923c (0.98,0.57,0.24) | S2 #1c4d39 (0.11,0.30,0.22) | S3 #f97316 (0.98,0.45,0.09)
-  out.skyHorR = mix3(0.984, 0.110, 0.976, ew1, ew2, ew3);
-  out.skyHorG = mix3(0.573, 0.302, 0.451, ew1, ew2, ew3);
-  out.skyHorB = mix3(0.235, 0.224, 0.086, ew1, ew2, ew3);
+  // Sky horizon: S1 soft golden horizon (prevents white blowout) | S2 sunlit humid serra mist | S3 warm amber sunset
+  out.skyHorR = mix3(0.940, 0.580, 0.970, ew1, ew2, ew3);
+  out.skyHorG = mix3(0.650, 0.780, 0.560, ew1, ew2, ew3);
+  out.skyHorB = mix3(0.360, 0.720, 0.200, ew1, ew2, ew3);
 
-  // Fog color: S1 #bae6fd (0.73,0.90,0.99) | S2 #0f2e22 (0.06,0.18,0.13) | S3 #fed7aa (1.0,0.84,0.67)
-  out.fogR = mix3(0.729, 0.059, 0.996, ew1, ew2, ew3);
-  out.fogG = mix3(0.902, 0.180, 0.843, ew1, ew2, ew3);
-  out.fogB = mix3(0.992, 0.133, 0.667, ew1, ew2, ew3);
+  // Fog color: S1 clear coastal blue haze | S2 light humid blue-green mountain mist | S3 warm golden sunset haze
+  out.fogR = mix3(0.620, 0.500, 0.945, ew1, ew2, ew3);
+  out.fogG = mix3(0.815, 0.710, 0.765, ew1, ew2, ew3);
+  out.fogB = mix3(0.955, 0.670, 0.580, ew1, ew2, ew3);
 
-  // Fog distances: S1 light coastal haze, S2 denser forest canopy fog, S3 soft sunset horizon
-  out.fogNear = mix3(115, 28, 92, ew1, ew2, ew3);
-  out.fogFar = mix3(440, 152, 370, ew1, ew2, ew3);
+  // Fog distances: clear curve visibility >180m in all 3 sectors (fog.density = 1.25 / fogFar)
+  out.fogNear = mix3(125, 78, 112, ew1, ew2, ew3);
+  out.fogFar = mix3(460, 275, 410, ew1, ew2, ew3);
 
-  // Directional Sun Light (drives car clearcoat specular highlights & metallic volume)
-  // S1 warm golden sunlight | S2 cool filtered canopy light | S3 vibrant orange-gold sunset sun
-  out.sunR = mix3(1.00, 0.56, 1.00, ew1, ew2, ew3);
-  out.sunG = mix3(0.89, 0.88, 0.62, ew1, ew2, ew3);
-  out.sunB = mix3(0.72, 0.72, 0.36, ew1, ew2, ew3);
-  out.sunIntensity = mix3(2.25, 0.82, 1.95, ew1, ew2, ew3);
+  // Directional Sun Light: crisp tropical sun (S1), dappled afternoon forest sun (S2), warm golden hour (S3)
+  out.sunR = mix3(1.00, 0.84, 1.00, ew1, ew2, ew3);
+  out.sunG = mix3(0.91, 0.96, 0.72, ew1, ew2, ew3);
+  out.sunB = mix3(0.76, 0.82, 0.42, ew1, ew2, ew3);
+  out.sunIntensity = mix3(2.05, 1.65, 1.98, ew1, ew2, ew3);
 
-  out.sunPosX = mix3(32, -16, -42, ew1, ew2, ew3);
-  out.sunPosY = mix3(26, 32, 15, ew1, ew2, ew3);
-  out.sunPosZ = mix3(-48, -22, -62, ew1, ew2, ew3);
+  out.sunPosX = mix3(32, -14, -38, ew1, ew2, ew3);
+  out.sunPosY = mix3(28, 38, 18, ew1, ew2, ew3);
+  out.sunPosZ = mix3(-48, -28, -58, ew1, ew2, ew3);
 
-  // Hemisphere fill (ambient reduced in Tijuca shade so headlights & taillights pop)
-  out.hemiSkyR = mix3(0.72, 0.14, 0.92, ew1, ew2, ew3);
-  out.hemiSkyG = mix3(0.88, 0.34, 0.44, ew1, ew2, ew3);
-  out.hemiSkyB = mix3(0.99, 0.24, 0.64, ew1, ew2, ew3);
+  // Hemisphere fill: strong canopy bounce in S2 so foliage & trunks keep full 3D volume instead of dark silhouettes
+  out.hemiSkyR = mix3(0.60, 0.46, 0.86, ew1, ew2, ew3);
+  out.hemiSkyG = mix3(0.82, 0.76, 0.60, ew1, ew2, ew3);
+  out.hemiSkyB = mix3(0.98, 0.72, 0.54, ew1, ew2, ew3);
 
-  out.hemiGndR = mix3(0.54, 0.06, 0.34, ew1, ew2, ew3);
-  out.hemiGndG = mix3(0.45, 0.14, 0.18, ew1, ew2, ew3);
-  out.hemiGndB = mix3(0.32, 0.09, 0.24, ew1, ew2, ew3);
+  out.hemiGndR = mix3(0.48, 0.28, 0.42, ew1, ew2, ew3);
+  out.hemiGndG = mix3(0.42, 0.36, 0.28, ew1, ew2, ew3);
+  out.hemiGndB = mix3(0.32, 0.22, 0.22, ew1, ew2, ew3);
 
-  out.hemiIntensity = mix3(1.32, 0.54, 0.98, ew1, ew2, ew3);
+  out.hemiIntensity = mix3(1.18, 1.22, 1.08, ew1, ew2, ew3);
 
-  // Subtle rim reflection tint for car clearcoat readability across sectors
-  out.rimR = mix3(1.00, 0.28, 1.00, ew1, ew2, ew3);
-  out.rimG = mix3(0.78, 0.78, 0.48, ew1, ew2, ew3);
-  out.rimB = mix3(0.48, 0.56, 0.36, ew1, ew2, ew3);
-  out.rimStrength = mix3(0.18, 0.22, 0.26, ew1, ew2, ew3);
+  // Rim reflection tint for car clearcoat readability across sectors
+  out.rimR = mix3(1.00, 0.55, 1.00, ew1, ew2, ew3);
+  out.rimG = mix3(0.82, 0.90, 0.68, ew1, ew2, ew3);
+  out.rimB = mix3(0.56, 0.78, 0.36, ew1, ew2, ew3);
+  out.rimStrength = mix3(0.16, 0.20, 0.24, ew1, ew2, ew3);
 
-  out.exposure = mix3(1.12, 0.92, 1.08, ew1, ew2, ew3);
-  out.headlightOpacity = mix3(0.10, 0.56, 0.28, ew1, ew2, ew3);
-  out.taillightBoost = mix3(1.0, 1.75, 1.35, ew1, ew2, ew3);
+  out.exposure = mix3(1.04, 1.08, 1.06, ew1, ew2, ew3);
+  out.headlightOpacity = mix3(0.08, 0.22, 0.24, ew1, ew2, ew3);
+  out.taillightBoost = mix3(1.0, 1.25, 1.30, ew1, ew2, ew3);
 
-  // Asphalt reflection: crisp dry warm in S1, damp shaded in S2, warm sunset reflection in S3
-  out.asphaltRoughness = mix3(0.70, 0.56, 0.36, ew1, ew2, ew3);
-  out.asphaltReflectTintR = mix3(0.96, 0.74, 1.00, ew1, ew2, ew3);
-  out.asphaltReflectTintG = mix3(0.90, 0.86, 0.80, ew1, ew2, ew3);
-  out.asphaltReflectTintB = mix3(0.84, 0.80, 0.72, ew1, ew2, ew3);
+  // Asphalt reflection: crisp dry warm in S1, damp dappled in S2, warm sunset reflection in S3
+  out.asphaltRoughness = mix3(0.72, 0.58, 0.42, ew1, ew2, ew3);
+  out.asphaltReflectTintR = mix3(0.94, 0.84, 1.00, ew1, ew2, ew3);
+  out.asphaltReflectTintG = mix3(0.89, 0.92, 0.86, ew1, ew2, ew3);
+  out.asphaltReflectTintB = mix3(0.83, 0.88, 0.76, ew1, ew2, ew3);
 
-  // Stars hidden in golden afternoon & dense forest, faint twilight stars at Barra zenith
-  out.starOpacity = mix3(0.0, 0.0, 0.22, ew1, ew2, ew3);
+  // No night stars in afternoon/canopy; faint twilight hint at Barra zenith
+  out.starOpacity = mix3(0.0, 0.0, 0.06, ew1, ew2, ew3);
 }

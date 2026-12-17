@@ -2,38 +2,17 @@ import {
   CAR_SPECS,
   CarPhysicsProfile,
   STAGES,
-  STAGE_ORDER,
   getTrackConfig,
   isBonusTrackId,
-  migrateLegacyUnlockRank,
 } from './stages';
-import {
-  DISTANCE_METERS_PER_KMH_FACTOR,
-  evaluateCampaignRaceOutcome,
-  getCampaignEffectiveDistanceMeters,
-} from './tacticalCampaign';
 import { SteerSensitivity, getSteerSensitivityMultiplier, resolveSteerAxis } from './touchControls';
 import {
-  AGGRESSION_SPECIAL_HEAL_HP,
   BLUE_CAR_LANE_GLIDE_DURATION_SEC,
   BLUE_CAR_SIGNAL_DURATION_SEC,
-  CAMPAIGN_NEMESIS_DUEL_SECONDS,
-  CAMPAIGN_NEMESIS_KO_HEAL_HP,
-  CAMPAIGN_NEMESIS_SCORE_STEAL,
-  CAMPAIGN_NEMESIS_STRIKE_DAMAGE,
-  CAMPAIGN_REPAIR_HEAL_HP,
-  CAMPAIGN_REPAIR_SPAWN_HP_THRESHOLD,
-  CAMPAIGN_REPAIR_SPAWN_INTERVAL_METERS,
-  CAMPAIGN_SECTOR_TARGET_QUOTAS,
-  CAMPAIGN_SPECIAL_HEAL_HP,
-  DAMAGE_NEMESIS_STRIKE,
+  DISTANCE_METERS_PER_KMH_FACTOR,
   GEAR_HI_LUG_THRESHOLD_KMH,
   GEAR_HI_MAX_KMH,
   GEAR_HI_NOS_MAX_KMH,
-  NEMESIS_DUEL_SECONDS,
-  NEMESIS_KO_HEAL_HP,
-  NEMESIS_MAX_HP,
-  NEMESIS_SIDE_RAM_INTERVAL_SEC,
   NITRO_CHAIN_HEAL_HP,
   NOS_DRAIN_PER_SEC,
   NOS_MIN_ACTIVATION,
@@ -41,9 +20,6 @@ import {
   NOS_NEAR_MISS_POINTS,
   PLAYER_PIT_FISHTAIL_DURATION_SEC,
   PLAYER_PIT_FISHTAIL_FREQ_RAD,
-  REPAIR_HEAL_HP,
-  REPAIR_SPAWN_HP_THRESHOLD,
-  REPAIR_SPAWN_INTERVAL_METERS,
   TRUCK_OVERTAKE_RATIO,
   WORLD_SCROLL_PX_PER_KMH,
 } from './constants';
@@ -52,8 +28,6 @@ import {
   CANVAS_H,
   CarId,
   DifficultySystem,
-  FloatingText,
-  GameMode,
   Gear,
   HIGH_SCORE_STORAGE_KEY,
   HpDegradationStage,
@@ -61,21 +35,14 @@ import {
   JetEvent,
   LANE_COUNT,
   LANE_WIDTH,
-  NemesisState,
   PLAYER_WIDTH,
-  PLAYER_Y,
   PlayerState,
-  PoliceCap,
   ROAD_CENTER_X,
   ROAD_WIDTH,
   SkidDirection,
   StageId,
   StandardDifficulty,
-  TAKEDOWN_UNLOCK_STORAGE_KEY,
-  WantedLevel,
 } from './types';
-
-export type { PoliceCap, WantedLevel } from './types';
 
 export const FLOATING_TEXT_STACK_SPACING_PX = 22;
 export const COMBAT_HIT_COOLDOWN_SEC = 0.3; // 0.25s-0.35s cooldown on same target
@@ -557,72 +524,6 @@ export function applyPlayerHeal(
     hp: nextHp,
     healed: Math.max(0, Math.round(nextHp - baseHp)),
   };
-}
-
-export function getEffectiveStageDistanceMeters(trackId: AnyTrackId, mode: GameMode): number {
-  const base = getTrackConfig(trackId).distanceMeters;
-  if (mode === 'arcade' && !isBonusTrackId(trackId)) {
-    return getCampaignEffectiveDistanceMeters(trackId);
-  }
-  return base;
-}
-
-export interface CampaignBalanceConfig {
-  specialHealHp: number;
-  nemesisKoHealHp: number;
-  repairHealHp: number;
-  repairIntervalMeters: number;
-  repairHpThreshold: number;
-  nemesisDuelSeconds: number;
-  nemesisStrikeDamage: number;
-  nemesisScoreSteal: number;
-}
-
-export function getCampaignBalanceConfig(mode: GameMode): CampaignBalanceConfig {
-  if (mode === 'arcade') {
-    return {
-      specialHealHp: CAMPAIGN_SPECIAL_HEAL_HP,
-      nemesisKoHealHp: CAMPAIGN_NEMESIS_KO_HEAL_HP,
-      repairHealHp: CAMPAIGN_REPAIR_HEAL_HP,
-      repairIntervalMeters: CAMPAIGN_REPAIR_SPAWN_INTERVAL_METERS,
-      repairHpThreshold: CAMPAIGN_REPAIR_SPAWN_HP_THRESHOLD,
-      nemesisDuelSeconds: CAMPAIGN_NEMESIS_DUEL_SECONDS,
-      nemesisStrikeDamage: CAMPAIGN_NEMESIS_STRIKE_DAMAGE,
-      nemesisScoreSteal: CAMPAIGN_NEMESIS_SCORE_STEAL,
-    };
-  }
-  return {
-    specialHealHp: AGGRESSION_SPECIAL_HEAL_HP,
-    nemesisKoHealHp: NEMESIS_KO_HEAL_HP,
-    repairHealHp: REPAIR_HEAL_HP,
-    repairIntervalMeters: REPAIR_SPAWN_INTERVAL_METERS,
-    repairHpThreshold: REPAIR_SPAWN_HP_THRESHOLD,
-    nemesisDuelSeconds: NEMESIS_DUEL_SECONDS,
-    nemesisStrikeDamage: DAMAGE_NEMESIS_STRIKE,
-    nemesisScoreSteal: 0,
-  };
-}
-
-export function getCampaignSectorTargetScore(stageId: StageId, sectorStartScore: number): number {
-  return Math.max(0, Math.floor(sectorStartScore)) + CAMPAIGN_SECTOR_TARGET_QUOTAS[stageId];
-}
-
-export function evaluateCampaignStageFinish(params: {
-  mode: GameMode;
-  stageId: StageId;
-  hp: number;
-  position: number;
-  raceTimeMs: number;
-}): 'pass' | 'position_missed' | 'time_missed' | 'wrecked' {
-  return evaluateCampaignRaceOutcome({
-    mode: params.mode,
-    stageId: params.stageId,
-    hp: params.hp,
-    telemetry: {
-      position: params.position,
-      raceTimeMs: params.raceTimeMs,
-    },
-  });
 }
 
 export interface SpeedStepResult {
@@ -1958,150 +1859,10 @@ export function saveHighScore(score: number): number {
   return best;
 }
 
-const TAKEDOWN_UNLOCK_V2_KEY = 'apex96_takedown_unlock_v2';
-
-export function loadUnlockedTakedownStage(): StageId {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return 1;
-    const raw = window.localStorage.getItem(TAKEDOWN_UNLOCK_STORAGE_KEY);
-    const parsed = raw ? parseInt(raw, 10) : 1;
-    if (!Number.isFinite(parsed) || parsed < 1) return 1;
-    const isV2 = window.localStorage.getItem(TAKEDOWN_UNLOCK_V2_KEY) === '1';
-    if (!isV2 && parsed <= 17) {
-      const migrated = migrateLegacyUnlockRank(parsed);
-      window.localStorage.setItem(TAKEDOWN_UNLOCK_STORAGE_KEY, String(migrated));
-      window.localStorage.setItem(TAKEDOWN_UNLOCK_V2_KEY, '1');
-      return migrated;
-    }
-    return clamp(parsed, 1, STAGE_ORDER.length) as StageId;
-  } catch {
-    return 1;
-  }
-}
-
-export function saveUnlockedTakedownStage(stageRank: StageId): StageId {
-  const current = loadUnlockedTakedownStage();
-  const next = clamp(Math.max(current, stageRank), 1, STAGE_ORDER.length) as StageId;
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(TAKEDOWN_UNLOCK_STORAGE_KEY, String(next));
-      window.localStorage.setItem(TAKEDOWN_UNLOCK_V2_KEY, '1');
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
-  return next;
-}
-
-export const POLICE_CAP_CONFIG = {
-  campaignStarsByTrack: [
-    { minTrack: 1, maxTrack: 6, maxStars: 2 as WantedLevel },
-    { minTrack: 7, maxTrack: 12, maxStars: 3 as WantedLevel },
-    { minTrack: 13, maxTrack: 18, maxStars: 4 as WantedLevel },
-    { minTrack: 19, maxTrack: 25, maxStars: 5 as WantedLevel },
-  ],
-  endlessMaxStars: 5 as WantedLevel,
-  rivalMaxStars: 2 as WantedLevel,
-  timeAttackMaxStars: 0 as WantedLevel,
-  campaignMaxActiveSpecialAttacks: 1,
-  campaignSpecialAttackIntervalSec: 8.0,
-  maxHeatByMaxStars: {
-    0: 0,
-    1: 99,
-    2: 199,
-    3: 299,
-    4: 399,
-    5: 500,
-  } as Record<WantedLevel, number>,
-} as const;
-
-export function getPoliceCap(mode: GameMode, trackIndex: number | AnyTrackId): PoliceCap {
-  if (mode === 'time_attack') {
-    return {
-      maxStars: POLICE_CAP_CONFIG.timeAttackMaxStars,
-      allowHeli: false,
-      allowEMP: false,
-      allowSpikes: false,
-      allowHeavyBlocks: false,
-    };
-  }
-
-  if (mode === 'takedown') {
-    return {
-      maxStars: POLICE_CAP_CONFIG.rivalMaxStars,
-      allowHeli: false,
-      allowEMP: false,
-      allowSpikes: false,
-      allowHeavyBlocks: false,
-    };
-  }
-
-  if (mode === 'endless') {
-    return {
-      maxStars: POLICE_CAP_CONFIG.endlessMaxStars,
-      allowHeli: true,
-      allowEMP: true,
-      allowSpikes: true,
-      allowHeavyBlocks: true,
-    };
-  }
-
-  if (isBonusTrackId(trackIndex as AnyTrackId) || (typeof trackIndex === 'number' && trackIndex >= 26)) {
-    return {
-      maxStars: 2,
-      allowHeli: false,
-      allowEMP: false,
-      allowSpikes: false,
-      allowHeavyBlocks: false,
-    };
-  }
-
-  const numericTrack = typeof trackIndex === 'number' ? trackIndex : 1;
-  const safeTrack = clamp(Math.floor(numericTrack || 1), 1, STAGE_ORDER.length) as StageId;
-  const stageMeta = STAGES[safeTrack];
-  const maxStars: WantedLevel = stageMeta?.maxStars ?? 2;
-
-  return {
-    maxStars,
-    allowHeli: maxStars >= 5,
-    allowEMP: maxStars >= 5,
-    allowSpikes: maxStars >= 3,
-    allowHeavyBlocks: maxStars >= 2,
-  };
-}
-
-export function createInitialNemesisState(): NemesisState {
-  return {
-    phase: 'idle',
-    triggeredThisStage: false,
-    streakSeconds: 0,
-    timer: 0,
-    x: ROAD_CENTER_X,
-    roadOffsetX: 0,
-    y: PLAYER_Y + 80,
-    vx: 0,
-    vy: 0,
-    hp: NEMESIS_MAX_HP,
-    maxHp: NEMESIS_MAX_HP,
-    hitCooldown: 0,
-    playerHitCooldown: 0,
-    steerAngle: 0,
-    shoveCooldown: 0,
-    bumpFlashTimer: 0,
-    entrySide: 1,
-    sideRamCooldown: NEMESIS_SIDE_RAM_INTERVAL_SEC,
-    sideRamTelegraphTimer: 0,
-    sideRamLungeTimer: 0,
-    sideRamDir: 1,
-    hitPlayerRecentlyTimer: 0,
-    lastTakedownCause: undefined,
-  };
-}
-
 export function computeStackedFloatingTextY(
   desiredY: number,
   x: number,
-  activeTexts: Pick<FloatingText, 'x' | 'y'>[],
+  activeTexts: Array<{ x: number; y: number }>,
   minY: number,
   reservedZone?: { y: number; clearance: number }
 ): number {

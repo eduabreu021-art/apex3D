@@ -7,8 +7,6 @@ export type GamePhase =
   | 'victory'
   | 'gameover';
 
-export type MenuStep = 'title' | 'mode' | 'garage' | 'track';
-
 export type GameMode = 'arcade' | 'takedown' | 'endless' | 'time_attack';
 export type DifficultySystem = 'gradual' | 'standard';
 export type StandardDifficulty = 'easy' | 'medium' | 'hard';
@@ -102,62 +100,7 @@ export interface GameSettings {
 export type Gear = 'LO' | 'HI';
 export type TransmissionMode = 'MANUAL' | 'AUTO';
 
-export type EnemyKind = 'yellow' | 'blue' | 'truck' | 'fuel_car' | 'police';
-export type TrafficCarKind = EnemyKind;
-export type HazardKind =
-  | 'oil'
-  | 'cone'
-  | 'fuel_can'
-  | 'repair'
-  | 'super_repair'
-  | 'jump_ramp'
-  | 'spike_strip'
-  | 'roadblock'
-  | 'roadside_sign'
-  | 'roadside_barrel'
-  | 'roadside_hydrant';
-
-export type TrafficVariant =
-  // 5 Regional Taxis
-  | 'taxi_rio'
-  | 'taxi_miami'
-  | 'taxi_london'
-  | 'taxi_tokyo'
-  | 'taxi_ny'
-  // 5 Heavy Commercial & Transit
-  | 'bus_articulated'
-  | 'bus_doubledecker'
-  | 'box_truck'
-  | 'delivery_van'
-  | 'tanker_explosive'
-  // 2 Emergency & Utility
-  | 'ambulance'
-  | 'pickup_work'
-  // 10 Everyday Civilians
-  | 'compact_red'
-  | 'compact_mint'
-  | 'compact_silver'
-  | 'sedan_white'
-  | 'sedan_teal'
-  | 'sedan_burgundy'
-  | 'sedan_champagne'
-  | 'pickup_rust'
-  | 'pickup_blue'
-  | 'suv_black'
-  // 3 Rare Fictional Classics & Regional Cameos
-  | 'classic_59_pink'
-  | 'classic_70_gold'
-  | 'kei_van'
-  // 3 Agile Traffic Motorcycles
-  | 'moto_sport'
-  | 'moto_cruiser'
-  | 'moto_courier';
-
-export type PoliceTier = 1 | 2 | 3 | 4;
-
 export type SkidDirection = -1 | 0 | 1;
-
-export type SlipstreamState = 'INACTIVE' | 'CHARGING' | 'READY' | 'RELEASED';
 
 export interface InputState {
   left: boolean;
@@ -217,175 +160,7 @@ export interface PlayerState {
   isDecelerating: boolean;
 }
 
-export interface TrafficCar {
-  id: number;
-  kind: EnemyKind;
-  x: number;
-  roadOffsetX: number;
-  y: number;
-  width: number;
-  height: number;
-  lane: number;
-  targetLane: number;
-  speedKmh: number;
-  signalDir: -1 | 0 | 1;
-  signalTimer: number;
-  changingLane: boolean;
-  hasChangedLane: boolean;
-  nearMissed: boolean;
-  pursuitActive: boolean;
-  flashPhase: number;
-  isBraking?: boolean;
-  lateralVx?: number;
-  spinTimer?: number;
-  spinDir?: SkidDirection;
-  spinAngle?: number;
-  pinballLaunched?: boolean;
-  shovedByPlayerTimer?: number;
-  playerPinballTimer?: number;
-  wrecked?: boolean;
-  crashTimer?: number;
-  hp?: number;
-  maxHp?: number;
-  hitCooldown?: number;
-  hitFlashTimer?: number;
-  reactionTimer?: number;
-  trackedPlayerX?: number;
-  heavyOvertakeEligible?: boolean;
-  laneChangeDuration?: number;
-  variant?: TrafficVariant | (string & {});
-  baseSpeedKmh?: number;
-  shoveTimer?: number;
-  isOversizedTruck?: boolean;
-  policeTier?: PoliceTier;
-  isMotorcycle?: boolean;
-  isTanker?: boolean;
-  isArticulatedBus?: boolean;
-  hasSiren?: boolean;
-  motoWeaveTimer?: number;
-  motoWeaveDir?: -1 | 1;
-  swatSide?: -1 | 1;
-  interceptorPhase?: 'chase' | 'cutoff';
-  pitLungeCooldown?: number;
-  reactedToPlayerApproach?: boolean;
-  durabilityCalibrated?: boolean;
-  combatMass?: number;
-  pendingTrueHp?: number;
-  isStreetRacer?: boolean;
-  damageSeed?: number;
-  isRoadblockCruiser?: boolean;
-  roadblockAngle?: number;
-  roadblockGroupId?: number;
-  retreating?: boolean;
-  laneChangeCooldown?: number;
-  archetype?: BehaviorArchetype;
-  archetypeIntensity?: number; // 0.0 a 1.0
-  archetypeTimer?: number;
-  archetypeActiveMode?: RivalArchetypeActiveMode;
-}
-
-export type BehaviorArchetype =
-  | 'NERVOSO'
-  | 'TEIMOSO'
-  | 'SURPRESA'
-  | 'PATRULHA'
-  | 'INTERCEPTADORA'
-  | 'MOTO_FLANQUEADORA'
-  | 'AGRESSIVO'
-  | 'TECNICO'
-  | 'IMPREVISIVEL'
-  | 'KAITO';
-
-export type RivalArchetypeActiveMode = 'AGRESSIVO' | 'TECNICO';
-
-export interface NpcArchetypeFields {
-  archetype?: BehaviorArchetype;
-  archetypeIntensity?: number;
-  archetypeTimer?: number;
-  archetypeActiveMode?: RivalArchetypeActiveMode;
-  nitroTimer?: number;
-  nitroCooldown?: number;
-  isUsingNitro?: boolean;
-}
-
-export type TakedownFlavor = 'wall' | 'traffic' | 'pit' | 'revenge';
 export type HpDegradationStage = 'clean' | 'steam' | 'smoke' | 'fire';
-
-export interface RivalState {
-  stageId: StageId;
-  name: string;
-  hp: number;
-  maxHp: number;
-  distanceMeters: number;
-  roadOffsetX: number;
-  targetOffsetX: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  speedKmh: number;
-  steerAngle: number;
-  nosActive: boolean;
-  nosTimer: number;
-  nosCooldown: number;
-  nosReactionTimer?: number;
-  recoveryNosActive?: boolean;
-  retreatingToDuelZone?: boolean;
-  trafficSlowTimer?: number;
-  trafficCooldown?: number;
-  yieldBehindTraffic?: boolean;
-  signalDir?: -1 | 0 | 1;
-  hitFlashTimer: number;
-  hitCooldown: number;
-  shoveCooldown: number;
-  doorBangCooldown?: number;
-  doorBangLungeTimer?: number;
-  overtakeSide?: -1 | 1;
-  playerInterventionTimer?: number;
-  comboCooldown?: number;
-  revengeTimer?: number;
-  revengeShuntActive?: boolean;
-  spinTimer?: number;
-  spinDir?: SkidDirection;
-  spinAngle?: number;
-  hitPlayerRecentlyTimer?: number;
-  lastTakedownCause?: TakedownFlavor;
-  aiTimer: number;
-  destroyed: boolean;
-  isNeutralized?: boolean;
-  lateralVx?: number;
-  reactionTimer?: number;
-  trackedPlayerX?: number;
-  archetype?: BehaviorArchetype;
-  archetypeIntensity?: number; // 0.0 a 1.0
-  archetypeTimer?: number;
-  archetypeActiveMode?: RivalArchetypeActiveMode;
-  nitroTimer?: number;
-  nitroCooldown?: number;
-  isUsingNitro?: boolean;
-}
-
-export interface RoadHazard {
-  id: number;
-  kind: HazardKind;
-  x: number;
-  roadOffsetX: number;
-  y: number;
-  width: number;
-  height: number;
-  active?: boolean;
-  triggered: boolean;
-  tossed?: boolean;
-  vx?: number;
-  vy?: number;
-  spinAngle?: number;
-}
-
-export interface SkidMark {
-  roadOffsetX: number;
-  y: number;
-  alpha: number;
-}
 
 export interface Particle {
   active: boolean;
@@ -400,86 +175,11 @@ export interface Particle {
   kind: 'smoke' | 'spark' | 'flame' | 'debris' | 'nos';
 }
 
-export interface FlyingDebris {
-  active: boolean;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  angle: number;
-  spin: number;
-  kind: 'bumper' | 'hood' | 'tire' | 'shard';
-  color: string;
-  life: number;
-  maxLife: number;
-}
-
-export interface FloatingText {
-  id: number;
-  x: number;
-  y: number;
-  text: string;
-  color: string;
-  life: number;
-  maxLife: number;
-}
-
 export interface JetEvent {
   active: boolean;
   x: number;
   y: number;
   triggeredThisStage: boolean;
-}
-
-export interface ShockwaveRing {
-  x: number;
-  y: number;
-  radius: number;
-  maxRadius: number;
-  life: number;
-  maxLife: number;
-  color: string;
-  innerColor: string;
-}
-
-export type NemesisPhase = 'idle' | 'warning' | 'duel' | 'exiting' | 'done';
-
-export interface NemesisState {
-  phase: NemesisPhase;
-  triggeredThisStage: boolean;
-  streakSeconds: number;
-  timer: number;
-  x: number;
-  roadOffsetX: number;
-  y: number;
-  vx: number;
-  vy?: number;
-  hp?: number;
-  maxHp?: number;
-  isNeutralized?: boolean;
-  hitCooldown?: number;
-  playerHitCooldown?: number;
-  steerAngle: number;
-  shoveCooldown: number;
-  bumpFlashTimer: number;
-  entrySide: -1 | 1;
-  sideRamCooldown?: number;
-  sideRamTelegraphTimer?: number;
-  sideRamLungeTimer?: number;
-  sideRamDir?: -1 | 1;
-  hitPlayerRecentlyTimer?: number;
-  lastTakedownCause?: TakedownFlavor;
-  bossName?: string;
-  bossCarId?: CarId;
-  archetype?: BehaviorArchetype;
-  archetypeIntensity?: number; // 0.0 a 1.0
-  archetypeTimer?: number;
-  archetypeActiveMode?: RivalArchetypeActiveMode;
-  nitroTimer?: number;
-  nitroCooldown?: number;
-  isUsingNitro?: boolean;
 }
 
 /** Compact 10 Hz Time Attack ghost sample: [tempoSec, roadOffsetX, distanceMeters, steerAngle, nitroFlag(0|1)] */
@@ -504,7 +204,6 @@ export interface InterpolatedGhostPose {
 export interface CarMasteryStats {
   distanceKm: number;
   wins: number;
-  takedowns: number;
 }
 
 export interface HudSnapshot {
@@ -520,12 +219,8 @@ export interface HudSnapshot {
   neonColor: NeonColor;
   sectorCount: number;
   totalDistanceKm: number;
-  unlockedTakedownStage: StageId;
-  unlockedCampaignStage: StageId;
-  stageRecords: Record<StageId, number>;
   playerHp?: number;
   playerMaxHp?: number;
-  takedownVictoryKind?: 'ko' | 'finish' | null;
   speedKmh: number;
   rpm: number;
   gear: Gear;
@@ -541,9 +236,6 @@ export interface HudSnapshot {
   skidDir: SkidDirection;
   lowTorqueWarning: boolean;
   lowFuelWarning: boolean;
-  evadingActive?: boolean;
-  evadeProgress?: number;
-  evadeRespiteSec?: number;
   narrowRoadActive: boolean;
   isRaining: boolean;
   stageTimeSec: number;
@@ -551,51 +243,19 @@ export interface HudSnapshot {
   endReason:
     | 'fuel'
     | 'wrecked'
-    | 'rival_escaped'
     | 'player_destroyed'
-    | 'target_missed'
-    | 'position_missed'
-    | 'time_missed'
     | 'timeout'
     | 'clear'
     | 'victory'
     | null;
-  checkpointTimeSec?: number | null;
-  checkpointFlashActive?: boolean;
-  slipstreamActive?: boolean;
-  slipstreamCharge?: number;
   timeAttackBestSec?: number | null;
   timeAttackDeltaSec?: number | null;
   timeAttackHasGhost?: boolean;
   timeAttackNewRecord?: boolean;
   timeAttackBeatGhost?: boolean;
   bannerText: string | null;
-  unlockedCars: LegendaryCarId[];
-  unlockedBonusTracks: BonusTrackId[];
-  newlyUnlockedCars: LegendaryCarId[];
-  newlyUnlockedBonusTracks: BonusTrackId[];
   raceTelemetry?: RaceTelemetry;
-  campaignObjective?: CampaignObjectiveSnapshot;
-  campaignGoalResults?: CampaignGoalSnapshot[];
-  campaignActChampionshipComplete?: boolean;
   tutorialEnabled?: boolean;
-  credits?: number;
-  scrap?: number;
-  lastRewardBreakdown?: RewardBreakdown | null;
-  campaignRank?: number;
-  liveRank?: number;
-  rankStart?: number;
-  rankTarget?: number;
-  rivalsOvertaken?: number;
-  rivalsTotal?: number;
-  lastSplit?: CheckpointSplit | null;
-  splitFlashActive?: boolean;
-  checkpointSplits?: CheckpointSplit[];
-  rankPassEvent?: RankPassEvent | null;
-  theRunTargetTimeMs?: number;
-  repairBayAheadMeters?: number | null;
-  repairBayUrgent?: boolean;
-  repairBayActive?: boolean;
   currentLap?: number;
   totalLaps?: number;
   currentLapTimeSec?: number;
@@ -605,124 +265,11 @@ export interface HudSnapshot {
   roadWidthMeters?: number;
 }
 
-export type PartSlot = 'engine' | 'chassis' | 'nitro' | 'armor';
-export type PartFamily = 'apex' | 'drift' | 'interceptor';
-export type PartLevel = 1 | 2 | 3;
-export type PartId = `${PartSlot}_${PartFamily}`;
-
-export interface EquippedPartItem {
-  id: PartId;
-  slot: PartSlot;
-  family: PartFamily;
-  level: PartLevel;
-}
-
-export interface ActiveSetBonus {
-  family: PartFamily;
-  count: number;
-  tier: 0 | 1 | 2;
-  label: string;
-  effectText: string;
-}
-
-export interface RewardBreakdown {
-  credits: {
-    baseCompletion: number;
-    victoryBonus: number;
-    tacticalGoalsFirstTime: number;
-    tacticalGoalsRepeat: number;
-    actChampionship: number;
-    drivingSkill: number;
-    total: number;
-  };
-  scrap: {
-    policeTakedowns: number;
-    highStarsSurvival: number;
-    cleanJumps: number;
-    actChampionship: number;
-    specialBonus: number;
-    total: number;
-  };
-  details: {
-    trackId: AnyTrackId;
-    actId?: CampaignActId;
-    newlyCompletedGoalsCount: number;
-    repeatedGoalsCount: number;
-    actChampionshipJustCompleted: boolean;
-    cleanNearMisses: number;
-    extremeNearMisses: number;
-    slingshots: number;
-    cleanJumps: number;
-    policeTakedowns: number;
-    maxStarsSurvived: WantedLevel;
-    didWin: boolean;
-    didFinish: boolean;
-  };
-}
-
-export interface EconomyState {
-  credits: number;
-  scrap: number;
-  ownedParts: Partial<Record<PartId, PartLevel>>;
-  carLoadouts: Partial<Record<CarId, Partial<Record<PartSlot, PartFamily>>>>;
-  awardedFirstTimeGoals: string[];
-  awardedActChampionships: CampaignActId[];
-  dismantledCount: number;
-  migratedWelcomeGranted: boolean;
-}
-
-export interface CampaignObjectiveSnapshot {
-  kind: 'finish_1st' | 'target_time';
-  label: string;
-  shortLabel: string;
-  targetTimeSec?: number;
-  met: boolean;
-}
-
-export interface CampaignGoalSnapshot {
-  id: string;
-  label: string;
-  shortLabel: string;
-  currentValue: number;
-  targetValue: number;
-  completed: boolean;
-  newlyCompleted?: boolean;
-}
-
-export interface CheckpointSplit {
-  cp: 1 | 2;
-  deltaMs: number;
-  raceTimeMs?: number;
-  expectedTimeMs?: number;
-}
-
-export interface RankPassEvent {
-  id: number;
-  fromRank: number;
-  toRank: number;
-  rivalsOvertaken: number;
-  rivalsTotal: number;
-  raceTimeMs: number;
-}
-
 export interface RaceTelemetry {
   position: number;
   raceTimeMs: number;
-  cleanNearMisses: number;
-  extremeNearMisses: number;
-  slipstreamSeconds: number;
-  slingshots: number;
-  policeTakedowns: number;
   cleanJumps: number;
-  maxStarsSurvived: WantedLevel;
   score: number;
-  liveRank?: number;
-  rankStart?: number;
-  rankTarget?: number;
-  rivalsOvertaken?: number;
-  rivalsTotal?: number;
-  lastSplit?: CheckpointSplit | null;
-  campaignRank?: number;
 }
 
 export const CANVAS_W = 320;
@@ -740,25 +287,10 @@ export const PLAYER_HEIGHT = 54;
 export const PLAYER_Y = 368;
 
 export const HIGH_SCORE_STORAGE_KEY = 'turbo_road_16_high_score';
-export const TAKEDOWN_UNLOCK_STORAGE_KEY = 'turbo_road_16_takedown_unlock';
-export const STAGE_RECORDS_STORAGE_KEY = 'apex_96_stage_records';
-export const CAMPAIGN_UNLOCK_STORAGE_KEY = 'apex_96_campaign_unlock';
 export const CAREER_STATS_STORAGE_KEY = 'apex96_stats';
-export const UNLOCKS_STORAGE_KEY = 'apex96_unlocks';
 export const TIME_ATTACK_GHOSTS_STORAGE_KEY = 'apex96_ta_ghosts';
 export const SAVE_VERSION_STORAGE_KEY = 'apex96_save_version';
-export const SAVE_TACTICAL_V4_KEY = 'apex96_campaign_v4_migrated';
 export const SAVE_BACKUP_PRE_V3_STORAGE_KEY = 'apex96_save_backup_pre_v3';
 export const LEGACY_TRACK_RECORDS_STORAGE_KEY = 'apex96_legacy_track_records_v2';
-export const ECONOMY_STORAGE_KEY = 'apex96_economy_v1';
-export const SAVE_THE_RUN_V5_KEY = 'apex96_the_run_v5_migrated';
 
 export type WantedLevel = 0 | 1 | 2 | 3 | 4 | 5;
-
-export interface PoliceCap {
-  maxStars: WantedLevel;
-  allowHeli: boolean;
-  allowEMP: boolean;
-  allowSpikes: boolean;
-  allowHeavyBlocks: boolean;
-}
