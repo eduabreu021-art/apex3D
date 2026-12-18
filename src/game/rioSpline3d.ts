@@ -23,12 +23,19 @@ export const RIO_SPLINE_LUT_COUNT = 3750;
 export const RIO_SPLINE_LUT_STEP_M = RIO_SPLINE_LENGTH_METERS / RIO_SPLINE_LUT_COUNT; // 2.0 m
 export const RIO_CURB_WIDTH_M = 0.85;
 export const RIO_CURB_STEP_HEIGHT_M = 0.035;
-export const RIO_MAX_BANK_RAD = 0.085;
+export const RIO_MAX_BANK_RAD = 0.125; // ~7.16 deg progressive banking in tight hairpins
 export const RIO_CHECKPOINT_COUNT = 8;
 
-const BANK_CURVATURE_GAIN = 12.5;
+export const RIO_GRASS_CHICANE_RANGE = {
+  startS: 6150,
+  endS: 6650,
+} as const;
+
+export const RIO_CHICANE_EXPANDED_WALL_HALF_W = 23.0; // 21-24m transitável corridor in Barra grass cut
+
+const BANK_CURVATURE_GAIN = 5.4;
 const LOCAL_PROJ_HALF_WINDOW_M = 96;
-const LOCAL_PROJ_FALLBACK_DIST_SQ = 28 * 28;
+const LOCAL_PROJ_FALLBACK_DIST_SQ = 30 * 30;
 const COARSE_LUT_STRIDE = 4;
 
 export type RioSurfaceKind =
@@ -85,10 +92,10 @@ export const RIO_SURFACE_PHYSICS: Record<RioSurfaceKind, RioSurfacePhysicsProps>
     offroad: true,
   },
   grass: {
-    gripMult: 0.58,
-    rollingDragMult: 1.65,
-    bumpAmpM: 0.024,
-    bumpFreqHz: 20,
+    gripMult: 0.72,
+    rollingDragMult: 1.28,
+    bumpAmpM: 0.018,
+    bumpFreqHz: 22,
     offroad: true,
   },
   sand: {
@@ -187,50 +194,54 @@ export interface RioSplineGeometrySummary {
 }
 
 // ============================================================================
-// CLOSED CCW COASTAL CONTROL POLYGON (32 CONTROL POINTS IN +X/+Y/-Z)
+// CLOSED CCW TECHNICAL CONTROL POLYGON (36 CONTROL POINTS IN +X/+Y/-Z)
 // ============================================================================
-// P[31], P[0], P[1] are collinear along (0, 0, -1) centered at (0, 0, 0) so the
+// P[35], P[0], P[1] are collinear along (0, 0, -1) centered at (0, 0, 0) so the
 // periodic C2 cubic B-spline starts at exact (0, 0, 0) with tangent (0, 0, -1)
 // and zero curvature across the start/finish straight.
 
 const RAW_RIO_CONTROL_POINTS: readonly (readonly [number, number, number])[] = [
-  // Sector 1: Zona Sul / Orla (0 -> ~2600 m | 14m asphalt | 0..4 m elevation)
-  [0, 0.0, 0],          // 0: Start/Finish (Copacabana)
-  [0, 0.0, -230],       // 1: Copacabana straight
-  [38, 0.5, -460],      // 2: Posto 6 gentle right coastal sweep
-  [96, 1.2, -690],      // 3: Arpoador coastal point
-  [78, 1.8, -930],      // 4: Left sweep into Ipanema
-  [-28, 2.2, -1160],    // 5: Av. Vieira Souto fast straight
-  [-184, 2.6, -1350],   // 6: Leblon sweeping left
-  [-384, 2.8, -1480],   // 7: Vidigal coastal approach
-  [-562, 3.0, -1630],   // 8: Niemeyer right-hand coastal bend
-  [-652, 3.0, -1850],   // 9: Niemeyer exit
-  [-792, 3.2, -2060],   // 10: Turn-in toward Tijuca climb
+  // Sector 1: Copacabana / Ipanema / Leblon / Niemeyer (0 -> ~2600 m)
+  [0, 0.0, 0],            // 0: Start/Finish (Copacabana)
+  [0, 0.0, -220],         // 1: Copacabana straight (~220m)
+  [22, 0.5, -415],        // 2: Posto 6 coastal sweep entry
+  [160, 1.1, -485],       // 3: Fast rhythmic S-bend entry (right)
+  [150, 1.6, -640],       // 4: Fast rhythmic S-bend apex (left, R ~ 118m)
+  [20, 2.0, -710],        // 5: Fast S-bend exit into Vieira Souto
+  [-215, 2.5, -830],      // 6: Fast Leblon coastal blast
+  [-445, 2.9, -965],      // 7: Braking approach to coastal chicane
+  [-395, 3.0, -1085],     // 8: Niemeyer sweep entry (R ~ 85m)
+  [-505, 3.1, -1170],     // 9: Pre-tunnel medium-tight curve (R ~ 66m)
+  [-695, 3.3, -1315],     // 10: Niemeyer acceleration
+  [-905, 3.7, -1485],     // 11: Niemeyer sweeping straight
+  [-1045, 4.7, -1705],    // 12: Tunnel 1 São Conrado entry (~2440m, R >= 350m)
 
-  // Sector 2: Floresta da Tijuca + Mirante (~2600 -> ~5250 m | 11m asphalt | up to ~43 m + 2 crests)
-  [-1012, 7.5, -2140],  // 11: Technical left climb
-  [-1212, 16.5, -2040], // 12: Tight left switchback climbing
-  [-1292, 25.5, -1820], // 13: Forest climb S-bend 1
-  [-1462, 33.5, -1660], // 14: Forest S-bend 2
-  [-1662, 39.2, -1530], // 15: High ridge (~3520m Crest 1 zone)
-  [-1722, 42.5, -1300], // 16: Mirante Vista Chinesa entry (~3820m)
-  [-1632, 43.0, -1070], // 17: Mirante panoramic curve (~4020m, facing outward ocean)
-  [-1682, 40.5, -840],  // 18: Mirante exit (~4220m)
-  [-1812, 33.0, -640],  // 19: Technical mountain descent
-  [-1792, 23.0, -400],  // 20: Descent transition (~4680m Crest 2 zone)
-  [-1622, 12.0, -210],  // 21: Exiting Tijuca massif
+  // Sector 2: Floresta da Tijuca / Alto da Boa Vista (~2600 -> ~5250 m | Hairpins + 2 Crests + Mirante)
+  [-1130, 8.2, -1910],    // 13: Tunnel 1 interior -> exit (~2620m)
+  [-1185, 13.8, -2030],   // 14: Tunnel 1 sunlit exit climb (~2750m)
+  [-1105, 20.5, -2110],   // 15: Serra entrance S-bend right (R ~ 82m)
+  [-1175, 27.5, -2185],   // 16: Hairpin 1 left switchback (R ~ 51m, R >= 46m)
+  [-1315, 34.0, -2185],   // 17: Switchback exit into high ridge
+  [-1515, 38.8, -2170],   // 18: Ridge climb approach
+  [-1785, 41.5, -2150],   // 19: Crest 1 aligned ridge (~3520m, R > 400m)
+  [-1880, 43.0, -2075],   // 20: Mirante Vista Chinesa entry (~3820m)
+  [-1865, 43.5, -1920],   // 21: Mirante panoramic LEFT curve (~3950m, R ~ 108m, +right faces sea)
+  [-1745, 42.2, -1800],   // 22: Mirante exit (~4120m)
+  [-1665, 35.0, -1715],   // 23: Mountain braking entry
+  [-1735, 27.0, -1635],   // 24: Hairpin 2 right switchback (R ~ 52m, R >= 46m)
+  [-1765, 22.0, -1455],   // 25: Descent alignment
+  [-1790, 14.5, -1180],   // 26: Crest 2 aligned descent (~4680m, R > 500m)
+  [-1770, 4.5, -860],     // 27: Lagoon Bridge entry (~5100m)
 
-  // Sector 3: Barra da Tijuca / Retorno (~5250 -> 7500 m | 16m asphalt | descent to sea level)
-  [-1532, 4.0, 20],     // 22: Barra speedway entry
-  [-1462, 0.8, 260],    // 23: Barra straight
-  [-1342, 0.2, 490],    // 24: Wide fast coastal sweep
-  [-1142, 0.0, 640],    // 25: Wide fast left bend
-  [-902, 0.0, 720],     // 26: High-speed Barra straight
-  [-652, 0.0, 740],     // 27: High-speed chicane right flick
-  [-412, 0.0, 690],     // 28: High-speed chicane left flick
-  [-182, 0.0, 610],     // 29: Sweeping toward final straight
-  [-36, 0.0, 440],      // 30: Final straight entry
-  [0, 0.0, 230],        // 31: Final straight (symmetric to P[1] around P[0])
+  // Sector 3: Bridge S-bend + Barra Speedway + Cuttable Chicane + Tunnel 2 (5100 -> 7500 m)
+  [-1645, 2.5, -790],     // 28: Bridge S-bend left over water (R ~ 115m)
+  [-1615, 1.5, -640],     // 29: Bridge S-bend right past Ilha dos Pescadores (R ~ 110m)
+  [-1510, 0.2, -395],     // 30: Barra straight start (~5600m flat & straight)
+  [-1350, 0.0, -20],      // 31: Barra flat-out speedway (~270-290 km/h)
+  [-1240, 0.0, 90],       // 32: Grass chicane apex 1 right (R ~ 62m, 6150-6650m)
+  [-1130, 0.0, 45],       // 33: Grass chicane apex 2 left (R ~ 65m, cuttable straight)
+  [-615, 0.0, 285],       // 34: Tunnel 2 Joatinga curve (~6930-7210m, R >= 175m)
+  [0, 0.0, 220],          // 35: Final straight (symmetric to P[1] around P[0])
 ];
 
 export const RIO_SPLINE_CONTROL_POINT_COUNT = RAW_RIO_CONTROL_POINTS.length;
@@ -246,6 +257,14 @@ function clamp01(v: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp01((x - edge0) / Math.max(1e-6, edge1 - edge0));
   return t * t * (3 - 2 * t);
+}
+
+export function getRioChicaneGrassExpansion(s: number): number {
+  const m = wrapRioLapMeters(s);
+  if (m < 6100 || m > 6700) return 0;
+  const fadeIn = smoothstep(6100, 6150, m);
+  const fadeOut = 1 - smoothstep(6650, 6700, m);
+  return fadeIn * fadeOut;
 }
 
 function evalGaussianCrest(m: number, center: number, amp: number, sigma: number): number {
@@ -444,7 +463,11 @@ function buildRioSplineLut(): void {
 
     lutHalfRoadW[i] = halfRoadW;
     lutCurbOuterW[i] = curbOuterW;
-    lutWallHalfW[i] = curbOuterW + shoulderMargin;
+    const baseWallHalfW = curbOuterW + shoulderMargin;
+    const chicaneExpansion = getRioChicaneGrassExpansion(s);
+    lutWallHalfW[i] =
+      baseWallHalfW * (1 - chicaneExpansion) +
+      RIO_CHICANE_EXPANDED_WALL_HALF_W * chicaneExpansion;
     lutMirante[i] = sectorScratch.miranteFactor;
     lutSectorId[i] = sectorScratch.sectorId;
   }
@@ -768,7 +791,10 @@ export function sampleRioSurfaceAtInto(
     } else if (frame.sectorId === 2) {
       surfaceKind = 'dirt';
     } else {
-      surfaceKind = lateralOffsetM < 0 ? 'bike_lane' : 'grass';
+      // Sector 3 (Barra): standard 2.8m red bike lane corridor on the left;
+      // everywhere else outside road/curb/bike lane (including right grass and expanded chicane cut) is grass.
+      const isNormalBikeLaneCorridor = lateralOffsetM < 0 && absLat <= curbOuterW + 2.8;
+      surfaceKind = isNormalBikeLaneCorridor ? 'bike_lane' : 'grass';
     }
   }
 

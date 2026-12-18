@@ -542,20 +542,21 @@ export function sampleRioAtmosphereInto(out: RioAtmosphereSample, distanceMeters
 
   // Align visual sky/fog/sun transitions with covered tunnels and lagoon bridge:
   // - S1 -> S2 blends inside Tunnel 1 (2470..2730 m)
-  // - S2 -> S3 blends descending across the Lagoon Bridge (5110..5390 m)
-  // - S3 -> S1 blends inside Tunnel 2 (6940..7200 m) before bursting out onto sunlit Copacabana
+  // - S2 -> S3 blends smoothly from Tijuca descent across the Lagoon Bridge into Barra (4600..5650 m)
+  // - S3 -> S1 blends C1-continuously INSIDE Tunnel da Joatinga (6920..7180 m), reaching 100% Sector 1
+  //   30 m BEFORE the 7210 m exit mouth so f(7500) === f(0) with zero derivative jump
   let w1 = 0;
   let w2 = 0;
   let w3 = 0;
-  if (m >= 6940) {
-    const t31 = smoothstep(6940, 7200, m);
+  if (m >= 6920) {
+    const t31 = smoothstep(6920, 7180, m);
     w1 = t31;
     w3 = 1 - t31;
   } else if (m < 2470) {
     w1 = 1;
   } else {
     const t12 = smoothstep(2470, 2730, m);
-    const t23 = smoothstep(5110, 5390, m);
+    const t23 = smoothstep(4600, 5650, m);
     w1 = 1 - t12;
     w2 = t12 * (1 - t23);
     w3 = t23;
@@ -593,24 +594,24 @@ export function sampleRioAtmosphereInto(out: RioAtmosphereSample, distanceMeters
 
   // Directional Sun Light: crisp tropical sun (S1), dappled afternoon forest sun (S2), warm golden hour (S3)
   out.sunR = mix3(1.00, 0.84, 1.00, ew1, ew2, ew3);
-  out.sunG = mix3(0.91, 0.96, 0.72, ew1, ew2, ew3);
-  out.sunB = mix3(0.76, 0.82, 0.42, ew1, ew2, ew3);
-  out.sunIntensity = mix3(2.05, 1.65, 1.98, ew1, ew2, ew3);
+  out.sunG = mix3(0.91, 0.96, 0.76, ew1, ew2, ew3);
+  out.sunB = mix3(0.76, 0.82, 0.50, ew1, ew2, ew3);
+  out.sunIntensity = mix3(2.05, 1.65, 2.24, ew1, ew2, ew3);
 
   out.sunPosX = mix3(32, -14, -38, ew1, ew2, ew3);
-  out.sunPosY = mix3(28, 38, 18, ew1, ew2, ew3);
+  out.sunPosY = mix3(28, 38, 25, ew1, ew2, ew3);
   out.sunPosZ = mix3(-48, -28, -58, ew1, ew2, ew3);
 
-  // Hemisphere fill: strong canopy bounce in S2 so foliage & trunks keep full 3D volume instead of dark silhouettes
-  out.hemiSkyR = mix3(0.60, 0.46, 0.86, ew1, ew2, ew3);
-  out.hemiSkyG = mix3(0.82, 0.76, 0.60, ew1, ew2, ew3);
-  out.hemiSkyB = mix3(0.98, 0.72, 0.54, ew1, ew2, ew3);
+  // Hemisphere fill: strong canopy bounce in S2; lifted warm sky/ground fill in S3 so Barra asphalt reads as graphite
+  out.hemiSkyR = mix3(0.60, 0.46, 0.92, ew1, ew2, ew3);
+  out.hemiSkyG = mix3(0.82, 0.76, 0.74, ew1, ew2, ew3);
+  out.hemiSkyB = mix3(0.98, 0.72, 0.66, ew1, ew2, ew3);
 
-  out.hemiGndR = mix3(0.48, 0.28, 0.42, ew1, ew2, ew3);
-  out.hemiGndG = mix3(0.42, 0.36, 0.28, ew1, ew2, ew3);
-  out.hemiGndB = mix3(0.32, 0.22, 0.22, ew1, ew2, ew3);
+  out.hemiGndR = mix3(0.48, 0.28, 0.66, ew1, ew2, ew3);
+  out.hemiGndG = mix3(0.42, 0.36, 0.58, ew1, ew2, ew3);
+  out.hemiGndB = mix3(0.32, 0.22, 0.50, ew1, ew2, ew3);
 
-  out.hemiIntensity = mix3(1.18, 1.22, 1.08, ew1, ew2, ew3);
+  out.hemiIntensity = mix3(1.18, 1.22, 1.54, ew1, ew2, ew3);
 
   // Rim reflection tint for car clearcoat readability across sectors
   out.rimR = mix3(1.00, 0.55, 1.00, ew1, ew2, ew3);
@@ -618,15 +619,15 @@ export function sampleRioAtmosphereInto(out: RioAtmosphereSample, distanceMeters
   out.rimB = mix3(0.56, 0.78, 0.36, ew1, ew2, ew3);
   out.rimStrength = mix3(0.16, 0.20, 0.24, ew1, ew2, ew3);
 
-  out.exposure = mix3(1.04, 1.08, 1.06, ew1, ew2, ew3);
+  out.exposure = mix3(1.04, 1.08, 1.12, ew1, ew2, ew3);
   out.headlightOpacity = mix3(0.08, 0.22, 0.24, ew1, ew2, ew3);
   out.taillightBoost = mix3(1.0, 1.25, 1.30, ew1, ew2, ew3);
 
-  // Asphalt reflection: crisp dry warm in S1, damp dappled in S2, warm sunset reflection in S3
-  out.asphaltRoughness = mix3(0.72, 0.58, 0.42, ew1, ew2, ew3);
-  out.asphaltReflectTintR = mix3(0.94, 0.84, 1.00, ew1, ew2, ew3);
-  out.asphaltReflectTintG = mix3(0.89, 0.92, 0.86, ew1, ew2, ew3);
-  out.asphaltReflectTintB = mix3(0.83, 0.88, 0.76, ew1, ew2, ew3);
+  // Physical matte asphalt BRDF: S1 >= 0.80 kills white specular stripe; S3 >= 0.72 + lifted diffuse albedo reads as graphite
+  out.asphaltRoughness = mix3(0.84, 0.66, 0.76, ew1, ew2, ew3);
+  out.asphaltReflectTintR = mix3(0.92, 0.88, 1.26, ew1, ew2, ew3);
+  out.asphaltReflectTintG = mix3(0.90, 0.94, 1.22, ew1, ew2, ew3);
+  out.asphaltReflectTintB = mix3(0.88, 0.92, 1.18, ew1, ew2, ew3);
 
   // No night stars in afternoon/canopy; faint twilight hint at Barra zenith
   out.starOpacity = mix3(0.0, 0.0, 0.06, ew1, ew2, ew3);

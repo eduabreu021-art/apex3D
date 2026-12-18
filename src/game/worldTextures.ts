@@ -229,10 +229,10 @@ function createAsphaltPbrSet(anisotropy: number): WorldPbrMapSet {
             ? 1 - ((u - 0.955) / 0.045) * 0.18
             : 1.0;
 
-      // Realistic sun-cured dark mineral asphalt (neutral warm-charcoal)
+      // Realistic sun-cured dark mineral asphalt (neutral mineral graphite gray ~RGB 68-84)
       const grit = (fine - 0.5) * 15 + (microSpeck - 0.5) * 10 + (mid - 0.5) * 11 + (macro - 0.5) * 9;
       const rutDarken = trackMask * 6.0;
-      const baseLum = (48 + grit - rutDarken) * edgeDarken;
+      const baseLum = (74 + grit - rutDarken) * edgeDarken;
 
       dData[idx] = clampByte(baseLum * 0.98);
       dData[idx + 1] = clampByte(baseLum * 0.99);

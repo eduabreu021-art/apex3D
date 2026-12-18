@@ -1353,9 +1353,11 @@ export class CelShadedRenderer3D {
         roughnessMap: asphaltPbr.roughnessMap,
         bumpMap: asphaltPbr.bumpMap,
         bumpScale: 0.028,
-        roughness: 0.62,
-        metalness: 0.08,
-        envMapIntensity: 0.58,
+        roughness: 0.84,
+        metalness: 0.0,
+        envMapIntensity: 0.22,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
         fog: true,
       })
     );
@@ -1955,7 +1957,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.playerWheelShadowSpecs[i] = { x: wf.x, z: wf.z, w, l };
       mesh.position.set(wf.x, 0.012, wf.z);
       mesh.scale.set(w, 1, l);
-      mesh.visible = true;
+      mesh.visible = false;
     }
 
     // Anchor warm-white headlight beam quad flush at the front bumper (z = b.minZ - 0.04) projecting strictly into -Z
@@ -1991,7 +1993,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.playerBrakeHaloMat.opacity = 0;
     this.playerGlbGroup.visible = true;
     this.playerGlbWheelsGroup.visible = true;
-    this.playerShadowMesh.visible = true;
+    this.playerShadowMesh.visible = false;
     this.playerTailHaloLeft.visible = true;
     this.playerTailHaloRight.visible = true;
     this.hidePlayerLoadingBadge();
@@ -2892,8 +2894,16 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
   private getMaxPixelRatio(): number {
     if (this.isSoftwareGl) return 1;
-    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    return Math.min(rawDpr, 1.5);
+    if (typeof window === 'undefined') return 1;
+    const rawDpr = window.devicePixelRatio || 1;
+    const isCoarsePointer =
+      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    const isTouchOrCompact =
+      isCoarsePointer ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+      Math.min(window.innerWidth, window.innerHeight) <= 920;
+    const cap = isTouchOrCompact ? 1.25 : 1.5;
+    return Math.min(rawDpr, cap);
   }
 
   private clampPixelRatio(value: number, maxDpr: number): number {
@@ -2912,7 +2922,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
   }
 
   private applyRendererResolution(cssWidth: number, cssHeight: number, dpr: number): void {
-    const fixedDpr = Math.min(dpr, 1.5);
+    const fixedDpr = Math.min(dpr, this.getMaxPixelRatio());
     this.renderer.setPixelRatio(fixedDpr);
     this.renderer.setSize(cssWidth, cssHeight, false);
   }
@@ -3020,21 +3030,21 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
       if (tunnelFactor > 0.0005) {
         a.sunIntensity *= 1 - tunnelFactor * 0.9;
-        a.hemiIntensity = a.hemiIntensity + (0.86 - a.hemiIntensity) * tunnelFactor;
-        a.hemiSkyR = a.hemiSkyR + (0.68 - a.hemiSkyR) * tunnelFactor;
-        a.hemiSkyG = a.hemiSkyG + (0.46 - a.hemiSkyG) * tunnelFactor;
-        a.hemiSkyB = a.hemiSkyB + (0.24 - a.hemiSkyB) * tunnelFactor;
-        a.hemiGndR = a.hemiGndR + (0.16 - a.hemiGndR) * tunnelFactor;
-        a.hemiGndG = a.hemiGndG + (0.14 - a.hemiGndG) * tunnelFactor;
-        a.hemiGndB = a.hemiGndB + (0.13 - a.hemiGndB) * tunnelFactor;
-        a.fogR = a.fogR + (0.11 - a.fogR) * tunnelFactor;
-        a.fogG = a.fogG + (0.095 - a.fogG) * tunnelFactor;
-        a.fogB = a.fogB + (0.085 - a.fogB) * tunnelFactor;
-        a.fogFar = a.fogFar + (195 - a.fogFar) * tunnelFactor;
-        a.exposure = a.exposure + (0.94 - a.exposure) * tunnelFactor;
+        a.hemiIntensity = Math.max(0.76, a.hemiIntensity + (0.88 - a.hemiIntensity) * tunnelFactor);
+        a.hemiSkyR = a.hemiSkyR + (0.78 - a.hemiSkyR) * tunnelFactor;
+        a.hemiSkyG = a.hemiSkyG + (0.62 - a.hemiSkyG) * tunnelFactor;
+        a.hemiSkyB = a.hemiSkyB + (0.38 - a.hemiSkyB) * tunnelFactor;
+        a.hemiGndR = a.hemiGndR + (0.28 - a.hemiGndR) * tunnelFactor;
+        a.hemiGndG = a.hemiGndG + (0.25 - a.hemiGndG) * tunnelFactor;
+        a.hemiGndB = a.hemiGndB + (0.22 - a.hemiGndB) * tunnelFactor;
+        a.fogR = a.fogR + (0.24 - a.fogR) * tunnelFactor;
+        a.fogG = a.fogG + (0.22 - a.fogG) * tunnelFactor;
+        a.fogB = a.fogB + (0.20 - a.fogB) * tunnelFactor;
+        a.fogFar = a.fogFar + (260 - a.fogFar) * tunnelFactor;
+        a.exposure = a.exposure + (0.98 - a.exposure) * tunnelFactor;
         a.headlightOpacity = a.headlightOpacity + (1.0 - a.headlightOpacity) * tunnelFactor;
         a.taillightBoost = a.taillightBoost + (1.65 - a.taillightBoost) * tunnelFactor;
-        a.asphaltRoughness = a.asphaltRoughness + (0.36 - a.asphaltRoughness) * tunnelFactor;
+        a.asphaltRoughness = a.asphaltRoughness + (0.76 - a.asphaltRoughness) * tunnelFactor;
         a.rimR = a.rimR + (1.0 - a.rimR) * tunnelFactor;
         a.rimG = a.rimG + (0.72 - a.rimG) * tunnelFactor;
         a.rimB = a.rimB + (0.32 - a.rimB) * tunnelFactor;
