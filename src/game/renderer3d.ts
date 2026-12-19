@@ -364,74 +364,68 @@ function createContactShadowTexture(): THREE.CanvasTexture {
 }
 
 function createHeadlightBeamTexture(): THREE.CanvasTexture {
-  // Dual soft overlapping warm-white (#fff3d1) headlight cones projected strictly forward along -Z
-  // Canvas bottom (y = h, v = 0) = front bumper emitter origin; canvas top (y = 0, v = 1) = far road (-Z)
+  // Dual soft overlapping warm-white (#fff2cf) headlight pools projected strictly forward along -Z
+  // Smooth analytical Gaussian lateral + longitudinal falloff (ZERO hard clip edges, peak alpha <= 0.18)
+  // Canvas bottom (y = h - 1, v = 0) = front bumper lens origin; canvas top (y = 0, v = 1) = far road (-Z)
   const w = 256;
   const h = 256;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, w, h);
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
 
-  const drawCone = (originX: number, spreadLeft: number, spreadRight: number): void => {
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(originX - 8, h);
-    ctx.lineTo(originX + 8, h);
-    ctx.lineTo(spreadRight, 0);
-    ctx.lineTo(spreadLeft, 0);
-    ctx.closePath();
-    ctx.clip();
-
-    // Smooth radial falloff from headlight emitter forward across the asphalt (#fff3d1 -> transparent)
-    const beamGrad = ctx.createRadialGradient(originX, h + 6, 6, originX, h * 0.56, h * 0.96);
-    beamGrad.addColorStop(0.0, 'rgba(255, 243, 209, 0.76)');
-    beamGrad.addColorStop(0.24, 'rgba(255, 243, 209, 0.44)');
-    beamGrad.addColorStop(0.56, 'rgba(255, 239, 196, 0.19)');
-    beamGrad.addColorStop(0.84, 'rgba(255, 235, 186, 0.05)');
-    beamGrad.addColorStop(1.0, 'rgba(255, 235, 186, 0.0)');
-    ctx.fillStyle = beamGrad;
-    ctx.fillRect(0, 0, w, h);
-    ctx.restore();
+  const smooth = (e0: number, e1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - e0) / Math.max(1e-6, e1 - e0)));
+    return t * t * (3 - 2 * t);
   };
 
-  ctx.globalCompositeOperation = 'lighter';
   // Emitter origins aligned to ±0.61m headlights on a 7.2m beam plane (0.415 / 0.585)
-  drawCone(w * 0.415, w * 0.05, w * 0.78);
-  drawCone(w * 0.585, w * 0.22, w * 0.95);
+  const emitterL = 0.415;
+  const emitterR = 0.585;
 
-  // Soft warm foreground hotspot pools right ahead of each headlamp lens
-  const hotOffsets = [w * 0.415, w * 0.585];
-  for (let i = 0; i < hotOffsets.length; i++) {
-    const hx = hotOffsets[i];
-    const pool = ctx.createRadialGradient(hx, h - 12, 2, hx, h - 20, 38);
-    pool.addColorStop(0.0, 'rgba(255, 246, 218, 0.40)');
-    pool.addColorStop(0.55, 'rgba(255, 243, 209, 0.13)');
-    pool.addColorStop(1.0, 'rgba(255, 243, 209, 0.0)');
-    ctx.fillStyle = pool;
-    ctx.fillRect(0, 0, w, h);
+  for (let py = 0; py < h; py++) {
+    // v = 0 at bottom (near bumper/lenses), v = 1 at top (far road tip)
+    const v = 1 - py / (h - 1);
+    // Soft entry right ahead of lenses + gentle longitudinal decay toward 0 at far tip
+    const vEntry = smooth(0.0, 0.06, v);
+    const vDecay = Math.pow(Math.max(0, 1 - v), 1.95);
+    const vEdgeFade = smooth(0.0, 0.14, 1 - v);
+    const longMask = vEntry * vDecay * vEdgeFade;
+    // Lateral beam spread expands smoothly with forward distance
+    const sigmaU = 0.055 + v * 0.195;
+    const invTwoSigmaSq = 0.5 / (sigmaU * sigmaU);
+
+    for (let px = 0; px < w; px++) {
+      const u = px / (w - 1);
+      const dL = u - emitterL;
+      const dR = u - emitterR;
+      const gL = Math.exp(-dL * dL * invTwoSigmaSq);
+      const gR = Math.exp(-dR * dR * invTwoSigmaSq);
+      // Combine dual beams smoothly without clipping or additive blow-out
+      const combined = 1 - (1 - gL) * (1 - gR);
+
+      // Soft near-lens warm pool (smooth radial falloff, zero sharp boundary)
+      const nearV = (v - 0.045) / 0.14;
+      const hotL = Math.exp(-(dL * dL / 0.0022 + nearV * nearV));
+      const hotR = Math.exp(-(dR * dR / 0.0022 + nearV * nearV));
+      const hotPool = 0.28 * Math.min(1, hotL + hotR) * vEntry;
+
+      // Guarantee 0.000 alpha along left & right quad borders
+      const sideEdge = smooth(0.0, 0.16, u) * smooth(0.0, 0.16, 1 - u);
+      // Subtle peak alpha (~0.18 near lenses, decaying smoothly to 0.0 at sides & far tip)
+      const alpha = Math.max(0, Math.min(0.18, (combined * longMask * 0.165 + hotPool * 0.085) * sideEdge));
+
+      const idx = (py * w + px) * 4;
+      data[idx] = 255;
+      data[idx + 1] = 242;
+      data[idx + 2] = 207;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
   }
 
-  // Smooth horizontal & longitudinal feathering so plane edges are 100% invisible
-  ctx.globalCompositeOperation = 'destination-in';
-  const horizMask = ctx.createLinearGradient(0, 0, w, 0);
-  horizMask.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
-  horizMask.addColorStop(0.14, 'rgba(255, 255, 255, 0.85)');
-  horizMask.addColorStop(0.5, 'rgba(255, 255, 255, 1.0)');
-  horizMask.addColorStop(0.86, 'rgba(255, 255, 255, 0.85)');
-  horizMask.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
-  ctx.fillStyle = horizMask;
-  ctx.fillRect(0, 0, w, h);
-
-  const vertMask = ctx.createLinearGradient(0, 0, 0, h);
-  vertMask.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
-  vertMask.addColorStop(0.18, 'rgba(255, 255, 255, 0.78)');
-  vertMask.addColorStop(0.92, 'rgba(255, 255, 255, 1.0)');
-  vertMask.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
-  ctx.fillStyle = vertMask;
-  ctx.fillRect(0, 0, w, h);
-  ctx.globalCompositeOperation = 'source-over';
+  ctx.putImageData(img, 0, 0);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1192,7 +1186,7 @@ export class CelShadedRenderer3D {
     this.cssHeight = initH;
     this.dynamicPixelRatio = this.getMaxPixelRatio();
     this.updateQualityTier();
-    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.35, 950);
+    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 2600);
     this.camera.position.set(3.6, 1.92, -4.6);
     this.camera.lookAt(0, 0.78, 0);
 
@@ -1564,6 +1558,7 @@ export class CelShadedRenderer3D {
         opacity: 0.44,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
+        side: THREE.DoubleSide,
         fog: true,
       })
     );

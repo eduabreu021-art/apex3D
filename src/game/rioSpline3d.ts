@@ -31,6 +31,11 @@ export const RIO_GRASS_CHICANE_RANGE = {
   endS: 6650,
 } as const;
 
+export const RIO_OPEN_RIGHT_CLIFF_RANGE = {
+  startS: 3820,
+  endS: 4480,
+} as const;
+
 export const RIO_CHICANE_EXPANDED_WALL_HALF_W = 23.0; // 21-24m transitável corridor in Barra grass cut
 
 const BANK_CURVATURE_GAIN = 5.4;
@@ -128,8 +133,10 @@ export interface RioSplineFrame {
   slopeGrade: number;
   bankRad: number;
   halfRoadW: number;
+  medianHalfW: number;
   curbOuterW: number;
   wallHalfW: number;
+  openRightCliff: boolean;
 }
 
 export interface RioSurfaceSample {
@@ -321,10 +328,98 @@ const lutCurvature = new Float64Array(RIO_SPLINE_LUT_COUNT);
 const lutSlopeGrade = new Float64Array(RIO_SPLINE_LUT_COUNT);
 const lutBankRad = new Float64Array(RIO_SPLINE_LUT_COUNT);
 const lutHalfRoadW = new Float64Array(RIO_SPLINE_LUT_COUNT);
+const lutMedianHalfW = new Float64Array(RIO_SPLINE_LUT_COUNT);
 const lutCurbOuterW = new Float64Array(RIO_SPLINE_LUT_COUNT);
 const lutWallHalfW = new Float64Array(RIO_SPLINE_LUT_COUNT);
 const lutMirante = new Float64Array(RIO_SPLINE_LUT_COUNT);
 const lutSectorId = new Uint8Array(RIO_SPLINE_LUT_COUNT);
+const lutOpenRightCliff = new Uint8Array(RIO_SPLINE_LUT_COUNT);
+
+function evalRioRoadProfile(sRaw: number): {
+  halfRoadW: number;
+  medianHalfW: number;
+  shoulderMargin: number;
+  openRightCliff: boolean;
+} {
+  const s = wrapRioLapMeters(sRaw);
+
+  // C1 periodic width & central median profile around the 7,500 m loop (f(7500) === f(0)):
+  // - Copacabana (7280..7500 & 0..2370): halfRoadW = 8.10 m (16.20 m total), medianHalfW = 1.30 m (2.60 m median + 2x6.80 m carriageways)
+  // - Tunnel 1 approach (2370..2440, 70 m smoothstep): 8.10 -> 6.80 m, median 1.30 -> 0.0 m
+  // - Tunnel 1 + exit sign lead-in (2440..2770): halfRoadW = 6.80 m, medianHalfW = 0.0 m
+  // - Serra da Tijuca narrowing (2770..2850, 80 m smoothstep): 6.80 -> 4.30 m (single carriageway 2 lanes x 4.30 m)
+  // - Serra da Tijuca (2850..4900): halfRoadW = 4.30 m (8.60 m total), medianHalfW = 0.0 m
+  // - Re-expansion to Bridge/Barra (4900..5000, 100 m smoothstep): 4.30 -> 7.40 m
+  // - Lagoon Bridge + Barra Speedway (5000..6860): halfRoadW = 7.40 m (14.80 m total), medianHalfW = 0.0 m
+  // - Tunnel 2 approach (6860..6930, 70 m smoothstep): 7.40 -> 6.80 m
+  // - Tunnel 2 Joatinga (6930..7210): halfRoadW = 6.80 m, medianHalfW = 0.0 m
+  // - Tunnel 2 exit into Copacabana (7210..7280, 70 m smoothstep): 6.80 -> 8.10 m, median 0.0 -> 1.30 m
+  let halfRoadW: number;
+  let medianHalfW: number;
+  let shoulderMargin: number;
+
+  if (s < 2370) {
+    halfRoadW = 8.1;
+    medianHalfW = 1.3;
+    shoulderMargin = 2.6;
+  } else if (s < 2440) {
+    const t = smoothstep(2370, 2440, s);
+    halfRoadW = 8.1 + (6.8 - 8.1) * t;
+    medianHalfW = 1.3 * (1 - t);
+    shoulderMargin = 2.6;
+  } else if (s < 2770) {
+    halfRoadW = 6.8;
+    medianHalfW = 0.0;
+    shoulderMargin = 2.6;
+  } else if (s < 2850) {
+    const t = smoothstep(2770, 2850, s);
+    halfRoadW = 6.8 + (4.3 - 6.8) * t;
+    medianHalfW = 0.0;
+    shoulderMargin = 2.6 + (1.65 - 2.6) * t;
+  } else if (s < 4900) {
+    halfRoadW = 4.3;
+    medianHalfW = 0.0;
+    shoulderMargin = 1.65;
+  } else if (s < 5000) {
+    const t = smoothstep(4900, 5000, s);
+    halfRoadW = 4.3 + (7.4 - 4.3) * t;
+    medianHalfW = 0.0;
+    shoulderMargin = 1.65 + (1.8 - 1.65) * t;
+  } else if (s < 5520) {
+    // Lagoon Bridge (5100..5500) + immediate abutments
+    const tOut = smoothstep(5460, 5520, s);
+    halfRoadW = 7.4;
+    medianHalfW = 0.0;
+    shoulderMargin = 1.8 + (2.65 - 1.8) * tOut;
+  } else if (s < 6860) {
+    halfRoadW = 7.4;
+    medianHalfW = 0.0;
+    shoulderMargin = 2.65;
+  } else if (s < 6930) {
+    const t = smoothstep(6860, 6930, s);
+    halfRoadW = 7.4 + (6.8 - 7.4) * t;
+    medianHalfW = 0.0;
+    shoulderMargin = 2.65 + (2.6 - 2.65) * t;
+  } else if (s < 7210) {
+    halfRoadW = 6.8;
+    medianHalfW = 0.0;
+    shoulderMargin = 2.6;
+  } else if (s < 7280) {
+    const t = smoothstep(7210, 7280, s);
+    halfRoadW = 6.8 + (8.1 - 6.8) * t;
+    medianHalfW = 1.3 * t;
+    shoulderMargin = 2.6;
+  } else {
+    halfRoadW = 8.1;
+    medianHalfW = 1.3;
+    shoulderMargin = 2.6;
+  }
+
+  const openRightCliff =
+    s >= RIO_OPEN_RIGHT_CLIFF_RANGE.startS && s <= RIO_OPEN_RIGHT_CLIFF_RANGE.endS;
+
+  return { halfRoadW, medianHalfW, shoulderMargin, openRightCliff };
+}
 
 let geometrySummaryCache: RioSplineGeometrySummary | null = null;
 
@@ -456,20 +551,21 @@ function buildRioSplineLut(): void {
 
     const s = i * RIO_SPLINE_LUT_STEP_M;
     sampleRioSectorInto(sectorScratch, s);
-    const halfRoadW = sectorScratch.roadWidthMeters * 0.5;
+    const roadProf = evalRioRoadProfile(s);
+    const halfRoadW = roadProf.halfRoadW;
     const curbOuterW = halfRoadW + RIO_CURB_WIDTH_M;
-    const shoulderMargin =
-      sectorScratch.w1 * 2.4 + sectorScratch.w2 * 1.5 + sectorScratch.w3 * 2.8;
 
     lutHalfRoadW[i] = halfRoadW;
+    lutMedianHalfW[i] = roadProf.medianHalfW;
     lutCurbOuterW[i] = curbOuterW;
-    const baseWallHalfW = curbOuterW + shoulderMargin;
+    const baseWallHalfW = halfRoadW + roadProf.shoulderMargin;
     const chicaneExpansion = getRioChicaneGrassExpansion(s);
     lutWallHalfW[i] =
       baseWallHalfW * (1 - chicaneExpansion) +
       RIO_CHICANE_EXPANDED_WALL_HALF_W * chicaneExpansion;
     lutMirante[i] = sectorScratch.miranteFactor;
     lutSectorId[i] = sectorScratch.sectorId;
+    lutOpenRightCliff[i] = roadProf.openRightCliff ? 1 : 0;
   }
 
   // Enforce exact straight initial tangent at start line
@@ -644,9 +740,11 @@ export function createRioSplineFrame(): RioSplineFrame {
     curvature: 0,
     slopeGrade: 0,
     bankRad: 0,
-    halfRoadW: 7,
-    curbOuterW: 7.85,
-    wallHalfW: 10.25,
+    halfRoadW: 8.1,
+    medianHalfW: 1.3,
+    curbOuterW: 8.95,
+    wallHalfW: 10.7,
+    openRightCliff: false,
   };
 }
 
@@ -663,9 +761,9 @@ export function createRioSurfaceSample(): RioSurfaceSample {
     normalZ: 0,
     curbStepM: 0,
     jointBumpM: 0,
-    halfRoadW: 7,
-    curbOuterW: 7.85,
-    wallHalfW: 10.25,
+    halfRoadW: 8.1,
+    curbOuterW: 8.95,
+    wallHalfW: 10.7,
     gripMult: 1,
     rollingDragMult: 1,
     bumpAmpM: 0.002,
@@ -730,8 +828,10 @@ export function sampleRioSplineInto(out: RioSplineFrame, s: number): void {
   out.bankRad = bankRad;
 
   out.halfRoadW = lutHalfRoadW[i0] + (lutHalfRoadW[i1] - lutHalfRoadW[i0]) * a;
+  out.medianHalfW = lutMedianHalfW[i0] + (lutMedianHalfW[i1] - lutMedianHalfW[i0]) * a;
   out.curbOuterW = lutCurbOuterW[i0] + (lutCurbOuterW[i1] - lutCurbOuterW[i0]) * a;
   out.wallHalfW = lutWallHalfW[i0] + (lutWallHalfW[i1] - lutWallHalfW[i0]) * a;
+  out.openRightCliff = (a < 0.5 ? lutOpenRightCliff[i0] : lutOpenRightCliff[i1]) === 1;
 
   // Twist-free orthonormal basis:
   // flatRight = normalize(tangent x (0, 1, 0)), baseUp = normalize(flatRight x tangent)
@@ -781,20 +881,30 @@ export function sampleRioSurfaceAtInto(
   if (absLat <= halfRoadW) {
     surfaceKind = 'asphalt';
     jointBumpM = getRioJointBumpMeters(frame.s);
+  } else if (
+    (frame.sectorId === 1 || frame.sectorId === 3) &&
+    lateralOffsetM > halfRoadW + 0.23 &&
+    lateralOffsetM <= halfRoadW + 2.43
+  ) {
+    // Oceanfront (+R) 2.20 m red cycleway in both Copacabana (S1) and Barra (S3); ZERO bike lane on -R!
+    surfaceKind = 'bike_lane';
+    jointBumpM = getRioJointBumpMeters(frame.s) * 0.35;
   } else if (absLat <= curbOuterW) {
     surfaceKind = 'curb';
     curbStepM = RIO_CURB_STEP_HEIGHT_M;
     jointBumpM = getRioJointBumpMeters(frame.s) * 0.5;
   } else {
     if (frame.sectorId === 1) {
-      surfaceKind = lateralOffsetM < 0 ? 'promenade' : 'sand';
+      if (lateralOffsetM < 0) {
+        surfaceKind = 'promenade';
+      } else {
+        surfaceKind = lateralOffsetM <= halfRoadW + 7.63 ? 'promenade' : 'sand';
+      }
     } else if (frame.sectorId === 2) {
       surfaceKind = 'dirt';
     } else {
-      // Sector 3 (Barra): standard 2.8m red bike lane corridor on the left;
-      // everywhere else outside road/curb/bike lane (including right grass and expanded chicane cut) is grass.
-      const isNormalBikeLaneCorridor = lateralOffsetM < 0 && absLat <= curbOuterW + 2.8;
-      surfaceKind = isNormalBikeLaneCorridor ? 'bike_lane' : 'grass';
+      // Sector 3 (Barra): grass/restinga outside road & +R oceanfront bike lane
+      surfaceKind = 'grass';
     }
   }
 
