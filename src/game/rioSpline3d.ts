@@ -514,6 +514,62 @@ function buildRioSplineLut(): void {
   lutPosY[0] = 0;
   lutPosZ[0] = 0;
 
+  // Concentrated smooth Serra descent (s = 3980..5100 m | ZERO alteration to lutPosX / lutPosZ):
+  // Keeps the ridge high (y ~ 40.8..43.2 m) through s = 4450 m, then concentrates the ~36 m drop into
+  // s = 4450..5100 m (peak dive ~-8.5%..-8.7% in 4650..4920 m) with exact C1 continuity at 3980 m & 5100 m.
+  const evalBlendHermite = (
+    v: number,
+    y0: number,
+    y1: number,
+    m0: number,
+    m1: number,
+    len: number
+  ): number => {
+    const v2 = v * v;
+    const v3 = v2 * v;
+    const v4 = v3 * v;
+    const v5 = v4 * v;
+    const dy = y1 - y0;
+    const lm0 = len * m0;
+    const lm1 = len * m1;
+    // 70% C2 Quintic Hermite (gentle zero-curvature pull-out) + 30% Cubic Hermite
+    const sq = 10 * v3 - 15 * v4 + 6 * v5;
+    const t0q = v - 6 * v3 + 8 * v4 - 3 * v5;
+    const t1q = -4 * v3 + 7 * v4 - 3 * v5;
+    const yQ = y0 + dy * sq + lm0 * t0q + lm1 * t1q;
+
+    const sc = 3 * v2 - 2 * v3;
+    const t0c = v3 - 2 * v2 + v;
+    const t1c = v3 - v2;
+    const yC = y0 + dy * sc + lm0 * t0c + lm1 * t1c;
+
+    return 0.7 * yQ + 0.3 * yC;
+  };
+
+  const descStartIdx = Math.round(3980 / RIO_SPLINE_LUT_STEP_M); // 1990 (s = 3980 m, Vista Chinesa)
+  const descMidS = 4450;
+  const descEndIdx = Math.round(5100 / RIO_SPLINE_LUT_STEP_M); // 2550 (s = 5100 m, Lagoon Bridge entry)
+  const yDescStart = lutPosY[descStartIdx];
+  const yDescEnd = lutPosY[descEndIdx];
+  const mDescStart =
+    (lutPosY[descStartIdx + 1] - lutPosY[descStartIdx - 1]) / (2 * RIO_SPLINE_LUT_STEP_M);
+  const mDescEnd =
+    (lutPosY[descEndIdx + 1] - lutPosY[descEndIdx - 1]) / (2 * RIO_SPLINE_LUT_STEP_M);
+  const yDescMid = yDescStart - 2.3; // ~40.8..40.9 m at s = 4450 m (high Serra plateau)
+  const mDescMid = -0.01; // -1.0% gentle C1 roll-over into main dive ramp
+  const descLen1 = descMidS - 3980; // 470 m
+  const descLen2 = 5100 - descMidS; // 650 m
+  for (let i = descStartIdx + 1; i < descEndIdx; i++) {
+    const s = i * RIO_SPLINE_LUT_STEP_M;
+    if (s <= descMidS) {
+      const u = (s - 3980) / descLen1;
+      lutPosY[i] = evalBlendHermite(u, yDescStart, yDescMid, mDescStart, mDescMid, descLen1);
+    } else {
+      const v = (s - descMidS) / descLen2;
+      lutPosY[i] = evalBlendHermite(v, yDescMid, yDescEnd, mDescMid, mDescEnd, descLen2);
+    }
+  }
+
   // Compute unit tangents, horizontal tangents, slopes, sector widths
   const hx = new Float64Array(RIO_SPLINE_LUT_COUNT);
   const hz = new Float64Array(RIO_SPLINE_LUT_COUNT);
