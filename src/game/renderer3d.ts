@@ -1186,7 +1186,7 @@ export class CelShadedRenderer3D {
     this.cssHeight = initH;
     this.dynamicPixelRatio = this.getMaxPixelRatio();
     this.updateQualityTier();
-    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 2600);
+    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 3200);
     this.camera.position.set(3.6, 1.92, -4.6);
     this.camera.lookAt(0, 0.78, 0);
 
