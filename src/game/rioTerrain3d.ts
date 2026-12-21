@@ -74,6 +74,42 @@ export interface MorroDoSumareResult {
   readonly drawCalls: number;
 }
 
+export interface RioHorizonOptions {
+  readonly centerX: number;
+  readonly centerZ: number;
+  readonly paoX: number;
+  readonly paoZ: number;
+  readonly oceanY?: number;
+}
+
+export interface RioHorizonBridgeInfo {
+  readonly centerX: number;
+  readonly centerZ: number;
+  readonly startX: number;
+  readonly startZ: number;
+  readonly endX: number;
+  readonly endZ: number;
+  readonly lengthM: number;
+  readonly widthM: number;
+  readonly approachDeckY: number;
+  readonly centralSpanY: number;
+  readonly pierSpacingM: number;
+  readonly pierPairCount: number;
+  readonly pierBaseY: number;
+}
+
+export interface RioHorizonResult {
+  readonly group: THREE.Group;
+  readonly geometries: readonly THREE.BufferGeometry[];
+  readonly materials: readonly THREE.Material[];
+  readonly textures: readonly THREE.Texture[];
+  readonly drawCalls: number;
+  readonly mountainRadiusM: number;
+  readonly mountainMinPeakM: number;
+  readonly mountainMaxPeakM: number;
+  readonly bridge: RioHorizonBridgeInfo;
+}
+
 const DEFAULT_OCEAN_Y = -1.35;
 const DEFAULT_TUNNELS: readonly RioTerrainTunnelDef[] = [
   { startS: 2440, endS: 2740, vaultHeightM: 9.55 },
@@ -466,47 +502,61 @@ export function createRioContinentalTerrain(
         (1.0 - smoothstep(bridgeEndS - 14.0, bridgeEndS + 38.0, s));
       const inUrban = clamp01(1.0 - Math.max(inS2, bridgeMask));
 
-      const corridorEdge = halfRoadW + 4.5;
+      // Widened non-tunnel road protection corridor:
+      // - Strictly locked at y = yRoad - 0.55 m across |dLat| <= halfRoadW + 9.0 m (and proj.absDist <= halfRoadW + 9.0 m)
+      // - Smooth transition between +9.0 m and +18.0 m so ZERO green terrain triangles ever pierce asphalt, shoulders or curbs
+      //   even across tight Serra da Tijuca hairpins (~19 m grid cells)
+      const roadProtectHalfW = halfRoadW + 9.0;
+      const roadProtectOuterW = halfRoadW + 18.0;
       const beachEdge = halfRoadW + 2.0;
-      let y = yRoad - 0.18;
+      const roadUnderY = yRoad - 0.55;
+      let y = roadUnderY;
 
       if (dLat > halfRoadW) {
         // SEA SIDE (+R):
         // - In beach/coastal zones (S1/S3): strictly <= yRoad - 0.65 m for all dLat >= halfRoadW + 2.0 m,
         //   descending smoothly to seaFloorY = yAgua - 18.0 m (ZERO green triangles poking through sand!)
         const tVerge = smoothstep(halfRoadW, beachEdge, dLat);
-        const yBeachDropStart = lerp(yRoad - 0.18, yRoad - 0.65, tVerge);
+        const yBeachDropStart = lerp(roadUnderY, yRoad - 0.68, tVerge);
         const tBeach = smoothstep(beachEdge, halfRoadW + 56.0, dLat);
         const yBeachSea =
           dLat <= beachEdge
             ? yBeachDropStart
-            : lerp(yRoad - 0.65, seaFloorY, Math.pow(tBeach, 0.65));
+            : lerp(yRoad - 0.68, seaFloorY, Math.pow(tBeach, 0.65));
 
         if (inS2 > 0.01) {
-          // Serra da Tijuca steep rainforest slope plunging smoothly to seabed
-          const tCliff = smoothstep(corridorEdge, corridorEdge + 142.0, dLat);
+          // Serra da Tijuca sea slope: locked at yRoad - 0.55 m out to halfRoadW + 9.0 m,
+          // smooth transition across +9.0..+18.0 m, then steep rainforest plunge to seabed
+          const releaseSea = smoothstep(roadProtectHalfW, roadProtectOuterW, dLat);
+          const tCliff = smoothstep(roadProtectHalfW, roadProtectOuterW + 135.0, dLat);
           const cliffMid = Math.sin(tCliff * Math.PI);
+          const ySerraSeaRaw =
+            lerp(roadUnderY, seaFloorY, tCliff) + nFbm * 3.8 * cliffMid * releaseSea;
           const ySerraSea =
-            dLat <= corridorEdge
-              ? yRoad - 0.18
-              : lerp(yRoad - 0.24, seaFloorY, tCliff) + nFbm * 3.8 * cliffMid;
+            dLat <= roadProtectHalfW
+              ? roadUnderY
+              : Math.min(roadUnderY, lerp(roadUnderY, ySerraSeaRaw, releaseSea));
           y = lerp(yBeachSea, ySerraSea, inS2);
         } else {
           y = yBeachSea;
         }
-      } else if (dLat < -corridorEdge) {
-        // CONTINENTAL / URBAN SIDE (-R)
-        const inlandFromRoad = -dLat - corridorEdge; // > 0
+      } else if (dLat < -roadProtectHalfW && proj.absDist > roadProtectHalfW) {
+        // CONTINENTAL / URBAN SIDE (-R): strictly beyond halfRoadW + 9.0 m protection corridor
+        const absDLat = Math.max(-dLat, proj.absDist);
+        const protectReleaseT = smoothstep(roadProtectHalfW, roadProtectOuterW, absDLat);
 
         // (a) Urban belt (Copacabana / Barra): solid ground strictly below cross-streets (yRoad - 0.015) & gardens (-0.035)
-        //     Flat yRoad - 0.24 out to dLat = -76 m, rising gently to +0.85..+1.15 m across [-76..-92 m]
-        const urbanRiseT = smoothstep(76.0, 92.0, -dLat);
-        const yUrbanFlat = lerp(yRoad - 0.24, yRoad + 0.90 + nFbm * 0.30, urbanRiseT);
+        //     Flat yRoad - 0.28 out to dLat = -76 m, rising gently to +0.90 m across [-76..-92 m]
+        const urbanRiseT = smoothstep(76.0, 92.0, absDLat);
+        const yUrbanTarget = lerp(yRoad - 0.28, yRoad + 0.90 + nFbm * 0.30, urbanRiseT);
+        const yUrbanFlat = lerp(roadUnderY, yUrbanTarget, protectReleaseT);
 
-        // (b) Serra da Tijuca (-R): immediate organic climb into forested mountain wall hugging the touge road
-        const serraWallT = smoothstep(0.0, 58.0, inlandFromRoad);
-        const ySerraSlope =
-          yRoad - 0.20 + serraWallT * (20.0 + nRidge * 18.0 + (nFbm * 0.5 + 0.5) * 10.0);
+        // (b) Serra da Tijuca (-R): smooth climb beginning only beyond +9.0..+18.0 m transition band
+        //     so adjacent 19 m triangles bridging tight hairpins remain strictly below asphalt level
+        const serraWallT = smoothstep(roadProtectOuterW - 2.0, roadProtectOuterW + 64.0, absDLat);
+        const ySerraRaw =
+          roadUnderY + serraWallT * (22.0 + nRidge * 18.0 + (nFbm * 0.5 + 0.5) * 10.0);
+        const ySerraSlope = lerp(roadUnderY, ySerraRaw, protectReleaseT);
 
         const yNearInland = lerp(yUrbanFlat, ySerraSlope, inS2);
 
@@ -742,9 +792,9 @@ export function createRioContinentalTerrain(
       cWork.lerp(cSecondary, clamp01(urbanMask));
     }
 
-    // Track corridor floor directly under asphalt/curbs: neutral urban stone/concrete gray
-    if (Math.abs(dLat) <= halfRoadW + 4.5 && onTunnelRoof === 0 && y > oceanY - 1.0) {
-      const corridorMask = 1.0 - smoothstep(halfRoadW + 1.5, halfRoadW + 4.8, Math.abs(dLat));
+    // Track corridor floor directly under asphalt/curbs/protection shoulders: neutral urban stone/concrete gray
+    if (Math.abs(dLat) <= halfRoadW + 9.0 && onTunnelRoof === 0 && y > oceanY - 1.0) {
+      const corridorMask = 1.0 - smoothstep(halfRoadW + 2.0, halfRoadW + 9.2, Math.abs(dLat));
       cWork.lerp(cUrbanGray, corridorMask * (0.75 * inUrban + 0.35 * inS2));
     }
 
@@ -857,10 +907,13 @@ export function createRioContinentalTerrain(
 
 // ============================================================================
 // MORRO DO SUMARÉ — COMPLEXO DE TORRES DE TELECOMUNICAÇÃO, ENERGIA & TRANSMISSORES
-// - 5 Torres de Telecom/TV (36..62 m) + Sites Técnicos com Base Enterrada + Parabólicas
-// - 2 Torres de Energia em Aço Galvanizado (28..34 m) com 2 Travessas (>= 0.65 m)
-// - 7 Balizadores Aéreos Emissivos (ZERO PointLights / SpotLights)
-// - Total: 4 Draw Calls estáticos com frustumCulled = true e dispose() completo
+// - Escala real de complexo de transmissão no topo do maciço (fundação enterrada -6.0 m):
+//   1. Central Principal (22 x 14 x 8.5 m) + Anexo (12 x 10 x 5.5 m) + Muro/Pátio (32 x 24 m)
+//      + 3 Parabólicas Grandes (r = 2.4..3.2 m) + detalhes de venezianas/ar-condicionado
+//   2. 5 Torres de Rádio/TV (75..115 m, base 5.2 m -> topo 1.4 m, 2 plataformas salientes, farol r = 1.1 m)
+//   3. 3 Torres de Transmissão de Energia em linha descendo a encosta (48..58 m, base 4.6 -> 1.3 m,
+//      3 pares de cruzetas largas 14.0 m x >= 0.85 m)
+// - Total: 4 Draw Calls estáticos (<= 5), ZERO PointLights, frustumCulled = true e dispose() completo
 // ============================================================================
 
 function mergePartGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -924,7 +977,7 @@ function mergePartGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometr
   return merged;
 }
 
-// Procedural mipmapped aviation red/white lattice texture for Morro do Sumaré TV/Telecom towers
+// Procedural mipmapped high-contrast aviation red/white lattice texture for Morro do Sumaré TV/Telecom towers
 function createSumareTelecomLatticeTexture(): THREE.CanvasTexture {
   const w = 256;
   const h = 512;
@@ -933,17 +986,17 @@ function createSumareTelecomLatticeTexture(): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // 8 alternating horizontal aviation red (#c92a2a) and white (#eef1f4) bands
-    const bands = 8;
+    // 10 crisp alternating high-contrast aviation red (#d62828) and white (#f5f7fa) bands
+    const bands = 10;
     const bandH = h / bands;
     for (let b = 0; b < bands; b++) {
-      ctx.fillStyle = b % 2 === 0 ? '#c92a2a' : '#eef1f4';
+      ctx.fillStyle = b % 2 === 0 ? '#d62828' : '#f5f7fa';
       ctx.fillRect(0, b * bandH, w, bandH + 1);
     }
 
-    // Crisp dark steel interior depth & X-bracing diagonals (thick strokes prevent sub-pixel shimmer without AA)
-    ctx.strokeStyle = 'rgba(28, 34, 42, 0.34)';
-    ctx.lineWidth = 10;
+    // Bold dark-steel lattice X-bracing & horizontal rings (readable at 600+ m without AA shimmer)
+    ctx.strokeStyle = 'rgba(22, 28, 36, 0.42)';
+    ctx.lineWidth = 11;
     for (let b = 0; b < bands; b++) {
       const y0 = b * bandH;
       const y1 = y0 + bandH;
@@ -954,15 +1007,14 @@ function createSumareTelecomLatticeTexture(): THREE.CanvasTexture {
       ctx.lineTo(14, y1 - 4);
       ctx.stroke();
 
-      // Horizontal truss rings
-      ctx.fillStyle = b % 2 === 0 ? '#9e2020' : '#cfd6de';
+      ctx.fillStyle = b % 2 === 0 ? '#a61c1c' : '#cbd3dc';
       ctx.fillRect(0, y0, w, 7);
     }
 
-    // Heavy vertical corner legs
-    ctx.fillStyle = 'rgba(20, 26, 34, 0.28)';
-    ctx.fillRect(0, 0, 18, h);
-    ctx.fillRect(w - 18, 0, 18, h);
+    // Heavy vertical corner steel legs
+    ctx.fillStyle = 'rgba(18, 24, 32, 0.34)';
+    ctx.fillRect(0, 0, 20, h);
+    ctx.fillRect(w - 20, 0, 20, h);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -976,52 +1028,91 @@ function createSumareTelecomLatticeTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-// Procedural concrete transmitter shelter texture (#cfd4da with ventilation louvers & service door)
+// Procedural 512x256 technical concrete transmitter-center texture (venezianas, ar-condicionado/chillers & portas)
 function createSumareShelterTexture(): THREE.CanvasTexture {
-  const size = 256;
+  const w = 512;
+  const h = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // Technical light gray concrete base (#cfd4da)
+    // Technical architectural light gray concrete (#cfd4da)
     ctx.fillStyle = '#cfd4da';
-    ctx.fillRect(0, 0, size, size);
+    ctx.fillRect(0, 0, w, h);
 
-    // Concrete panel joints & subtle weathering
-    ctx.fillStyle = '#b9c0c8';
-    ctx.fillRect(0, 0, size, 16);
-    ctx.fillRect(0, size - 24, size, 24);
-    ctx.strokeStyle = 'rgba(72, 80, 90, 0.26)';
+    // Concrete roof parapet cornice + heavy ground plinth band
+    ctx.fillStyle = '#aeb6bf';
+    ctx.fillRect(0, 0, w, 18);
+    ctx.fillStyle = '#9aa3ad';
+    ctx.fillRect(0, h - 28, w, 28);
+
+    // Precast concrete panel seams
+    ctx.strokeStyle = 'rgba(65, 74, 84, 0.28)';
     ctx.lineWidth = 3;
-    for (let x = 64; x < size; x += 64) {
+    for (let x = 64; x < w; x += 64) {
       ctx.beginPath();
-      ctx.moveTo(x, 16);
-      ctx.lineTo(x, size - 24);
+      ctx.moveTo(x, 18);
+      ctx.lineTo(x, h - 28);
       ctx.stroke();
     }
 
-    // Technical steel service door (left-center)
-    ctx.fillStyle = '#5a636e';
-    ctx.fillRect(26, 86, 54, 146);
-    ctx.fillStyle = '#434b54';
-    ctx.fillRect(32, 92, 42, 134);
+    // 2 Wide Technical Steel Service Doors (left bay)
+    ctx.fillStyle = '#4e5864';
+    ctx.fillRect(24, 96, 74, 132);
+    ctx.fillStyle = '#39414b';
+    ctx.fillRect(30, 102, 29, 120);
+    ctx.fillRect(63, 102, 29, 120);
     ctx.fillStyle = '#d4dbe2';
-    ctx.fillRect(66, 158, 5, 14);
+    ctx.fillRect(55, 160, 4, 14);
+    ctx.fillRect(65, 160, 4, 14);
 
-    // Industrial HVAC ventilation louver grilles (right side)
-    ctx.fillStyle = '#384049';
-    ctx.fillRect(112, 74, 114, 72);
-    ctx.fillStyle = '#6c7580';
-    for (let ly = 82; ly < 142; ly += 10) {
-      ctx.fillRect(118, ly, 102, 5);
+    // 3 Large Industrial Ventilation Louver Banks (venezianas metálicas)
+    const louverXs = [122, 246, 370];
+    for (let li = 0; li < louverXs.length; li++) {
+      const lx = louverXs[li];
+      ctx.fillStyle = '#2d353e';
+      ctx.fillRect(lx, 56, 108, 72);
+      ctx.fillStyle = '#6c7784';
+      for (let ly = 63; ly < 124; ly += 9) {
+        ctx.fillRect(lx + 5, ly, 98, 4);
+      }
+      ctx.strokeStyle = '#8b95a1';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(lx, 56, 108, 72);
     }
 
-    // Equipment junction box & warning stripe
-    ctx.fillStyle = '#8b949e';
-    ctx.fillRect(120, 166, 44, 38);
-    ctx.fillStyle = '#c92a2a';
-    ctx.fillRect(178, 174, 36, 10);
+    // 3 Exterior HVAC / Air-Conditioning Condenser Units with fan grilles below louvers
+    const acXs = [128, 252, 376];
+    for (let ai = 0; ai < acXs.length; ai++) {
+      const ax = acXs[ai];
+      ctx.fillStyle = '#e2e6eb';
+      ctx.fillRect(ax, 148, 96, 60);
+      ctx.strokeStyle = '#6e7782';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(ax, 148, 96, 60);
+
+      // Circular dark condenser fan grille
+      ctx.fillStyle = '#2b323b';
+      ctx.beginPath();
+      ctx.arc(ax + 34, 178, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#7e8894';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ax + 34, 178, 13, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Side fin slits + safety red stripe
+      ctx.fillStyle = '#7b8591';
+      for (let fy = 156; fy <= 198; fy += 8) {
+        ctx.fillRect(ax + 62, fy, 26, 4);
+      }
+    }
+
+    // High-voltage / RF caution accent bar near service entry
+    ctx.fillStyle = '#d62828';
+    ctx.fillRect(24, 72, 74, 10);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1038,7 +1129,7 @@ function createSumareShelterTexture(): THREE.CanvasTexture {
 export function createMorroDoSumareComplex(options: MorroDoSumareOptions): MorroDoSumareResult {
   const { sampleTerrainHeight, sampleSignedTrackDist, corcovadoX, corcovadoZ } = options;
 
-  // 1. Discover real ridge-crest sites around Corcovado (120..380 m distance, yTerrain >= 45 m, deep inland dLat <= -115 m)
+  // 1. Discover real ridge-crest sites around Corcovado (155..365 m distance, yTerrain >= 45 m, deep inland dLat <= -115 m)
   interface RidgeCandidate {
     x: number;
     z: number;
@@ -1068,18 +1159,13 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
 
   const selectedTelecom: RidgeCandidate[] = [];
   const selectedEnergy: RidgeCandidate[] = [];
-  const minSiteSpacingSq = 56.0 * 56.0;
+  const minSiteSpacingSq = 60.0 * 60.0;
 
-  const isSpacedFromAll = (c: RidgeCandidate): boolean => {
+  const isSpacedFromTelecom = (wx: number, wz: number, minDistSq = minSiteSpacingSq): boolean => {
     for (let i = 0; i < selectedTelecom.length; i++) {
-      const dx = c.x - selectedTelecom[i].x;
-      const dz = c.z - selectedTelecom[i].z;
-      if (dx * dx + dz * dz < minSiteSpacingSq) return false;
-    }
-    for (let i = 0; i < selectedEnergy.length; i++) {
-      const dx = c.x - selectedEnergy[i].x;
-      const dz = c.z - selectedEnergy[i].z;
-      if (dx * dx + dz * dz < minSiteSpacingSq) return false;
+      const dx = wx - selectedTelecom[i].x;
+      const dz = wz - selectedTelecom[i].z;
+      if (dx * dx + dz * dz < minDistSq) return false;
     }
     return true;
   };
@@ -1087,29 +1173,88 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
   // Pick 5 highest spaced ridge crests for Telecom / TV Towers (155..355 m from Corcovado)
   for (let i = 0; i < candidates.length && selectedTelecom.length < 5; i++) {
     const c = candidates[i];
-    if (c.distCorc >= 155 && c.distCorc <= 355 && isSpacedFromAll(c)) {
+    if (c.distCorc >= 155 && c.distCorc <= 355 && isSpacedFromTelecom(c.x, c.z)) {
       selectedTelecom.push(c);
     }
   }
 
-  // Pick 2 adjacent ridge-flank sites for High-Voltage Galvanized Energy Towers (preferring slightly lower flank >= 45 m)
-  for (let i = Math.floor(candidates.length * 0.25); i < candidates.length && selectedEnergy.length < 2; i++) {
-    const c = candidates[i];
-    if (c.distCorc >= 170 && c.distCorc <= 365 && isSpacedFromAll(c)) {
-      selectedEnergy.push(c);
+  // Pick 3 High-Voltage Energy Towers IN A LINE DESCENDING THE SLOPE from the upper flank
+  const anchorSite = selectedTelecom[0] ?? candidates[0];
+  if (anchorSite) {
+    let bestLineScore = -Infinity;
+    let bestLine: RidgeCandidate[] = [];
+    const stepM = 68.0;
+    const startOffsetM = 92.0;
+
+    for (let dirIdx = 0; dirIdx < 24; dirIdx++) {
+      const ang = (dirIdx / 24) * Math.PI * 2.0;
+      const dx = Math.cos(ang);
+      const dz = Math.sin(ang);
+      const pts: RidgeCandidate[] = [];
+      let valid = true;
+
+      for (let ti = 0; ti < 3; ti++) {
+        const distFromAnchor = startOffsetM + ti * stepM;
+        const wx = anchorSite.x + dx * distFromAnchor;
+        const wz = anchorSite.z + dz * distFromAnchor;
+        const distCorc = Math.hypot(wx - corcovadoX, wz - corcovadoZ);
+        const dLat = sampleSignedTrackDist(wx, wz);
+        const yT = sampleTerrainHeight(wx, wz);
+        if (
+          distCorc < 140.0 ||
+          distCorc > 480.0 ||
+          dLat > -105.0 ||
+          yT < 32.0 ||
+          !isSpacedFromTelecom(wx, wz, 52.0 * 52.0)
+        ) {
+          valid = false;
+          break;
+        }
+        pts.push({ x: wx, z: wz, y: yT, distCorc });
+      }
+
+      if (valid && pts.length === 3) {
+        // Favor clear monotonic downhill progression (pts[0].y > pts[1].y > pts[2].y) with high visibility
+        const drop1 = pts[0].y - pts[1].y;
+        const drop2 = pts[1].y - pts[2].y;
+        const monotonicBonus = (drop1 > 2.0 ? 45.0 : drop1 * 6.0) + (drop2 > 2.0 ? 45.0 : drop2 * 6.0);
+        const avgElev = (pts[0].y + pts[1].y + pts[2].y) / 3.0;
+        const score = monotonicBonus + avgElev * 0.45 - Math.abs(drop1 - drop2) * 0.6;
+        if (score > bestLineScore) {
+          bestLineScore = score;
+          bestLine = pts;
+        }
+      }
     }
-  }
-  // Fallback sweep from top if ridge band is compact
-  for (let i = 0; i < candidates.length && selectedEnergy.length < 2; i++) {
-    const c = candidates[i];
-    if (isSpacedFromAll(c)) {
-      selectedEnergy.push(c);
+
+    if (bestLine.length === 3) {
+      for (let i = 0; i < 3; i++) selectedEnergy.push(bestLine[i]);
     }
   }
 
-  const telecomHeights = [62.0, 54.0, 48.0, 42.0, 36.0];
-  const energyHeights = [34.0, 28.0];
-  const foundationDepthM = 4.5; // Buried strictly down to yTerrain - 4.5 m (ZERO floating on slopes)
+  // Deterministic fallback if ridge contour is compact
+  if (selectedEnergy.length < 3) {
+    const isSpacedAll = (c: RidgeCandidate): boolean => {
+      if (!isSpacedFromTelecom(c.x, c.z, 54.0 * 54.0)) return false;
+      for (let i = 0; i < selectedEnergy.length; i++) {
+        const dx = c.x - selectedEnergy[i].x;
+        const dz = c.z - selectedEnergy[i].z;
+        if (dx * dx + dz * dz < 56.0 * 56.0) return false;
+      }
+      return true;
+    };
+    for (let i = Math.floor(candidates.length * 0.25); i < candidates.length && selectedEnergy.length < 3; i++) {
+      if (isSpacedAll(candidates[i])) selectedEnergy.push(candidates[i]);
+    }
+    for (let i = 0; i < candidates.length && selectedEnergy.length < 3; i++) {
+      if (isSpacedAll(candidates[i])) selectedEnergy.push(candidates[i]);
+    }
+    selectedEnergy.sort((a, b) => b.y - a.y);
+  }
+
+  const telecomHeights = [115.0, 102.0, 92.0, 84.0, 75.0];
+  const energyHeights = [58.0, 53.0, 48.0];
+  const foundationDepthM = 6.0; // Buried strictly down to yTerrain - 6.0 m (ZERO floating on steep slopes)
 
   const sites: SumareSiteInfo[] = [];
   const buildingParts: THREE.BufferGeometry[] = [];
@@ -1117,12 +1262,43 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
   const steelParts: THREE.BufferGeometry[] = [];
   const beaconCoords: Array<{ x: number; y: number; z: number }> = [];
 
-  // 2. Build 5 Telecom / TV Transmitter Sites (Concrete Shelter + Buried Foundation + Tapered Red/White Tower + Dish)
+  const pushParabolicDish = (
+    dx: number,
+    baseY: number,
+    dz: number,
+    radiusM: number,
+    aimYaw: number
+  ): void => {
+    const mastH = radiusM * 1.15 + 1.2;
+    const mastG = new THREE.CylinderGeometry(0.45, 0.56, mastH, 6);
+    mastG.translate(dx, baseY + mastH * 0.5, dz);
+    steelParts.push(mastG);
+
+    // Wide parabolic reflector cup + thick central feedhorn
+    const dishDepth = radiusM * 0.42;
+    const dishG = new THREE.CylinderGeometry(radiusM, radiusM * 0.24, dishDepth, 14);
+    dishG.rotateX(Math.PI * 0.40);
+    dishG.rotateY(aimYaw);
+    dishG.translate(dx, baseY + mastH + radiusM * 0.35, dz);
+    steelParts.push(dishG);
+
+    const feedG = new THREE.CylinderGeometry(0.24, 0.32, radiusM * 0.65, 6);
+    feedG.rotateX(Math.PI * 0.40);
+    feedG.rotateY(aimYaw);
+    feedG.translate(
+      dx + Math.sin(aimYaw) * radiusM * 0.36,
+      baseY + mastH + radiusM * 0.48,
+      dz + Math.cos(aimYaw) * radiusM * 0.36
+    );
+    steelParts.push(feedG);
+  };
+
+  // 2. Build 5 Monumental Telecom / TV Sites (Main Central Complex at Site 1 + Auxiliary Sites 2..5)
   for (let i = 0; i < selectedTelecom.length; i++) {
     const s = selectedTelecom[i];
     const towerH = telecomHeights[i % telecomHeights.length];
     const yBase = s.y - foundationDepthM;
-    const siteYaw = Math.atan2(corcovadoX - s.x, corcovadoZ - s.z) + (i - 2) * 0.35;
+    const siteYaw = Math.atan2(corcovadoX - s.x, corcovadoZ - s.z) + (i - 2) * 0.32;
     const cosY = Math.cos(siteYaw);
     const sinY = Math.sin(siteYaw);
 
@@ -1137,69 +1313,132 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
       distFromCorcovadoM: s.distCorc,
     });
 
-    // (a) Concrete Base + Technical Transmitter/Server Building (7.0 x 5.0 m, 4.2 m above terrain, buried to yTerrain - 4.5 m)
-    const shelterTotalH = 4.2 + foundationDepthM; // 8.7 m solid block
-    const shelterOffX = 4.8 * cosY;
-    const shelterOffZ = -4.8 * sinY;
-    const shelterX = s.x + shelterOffX;
-    const shelterZ = s.z + shelterOffZ;
-    const shelterG = new THREE.BoxGeometry(7.0, shelterTotalH, 5.0);
-    shelterG.rotateY(siteYaw);
-    shelterG.translate(shelterX, yBase + shelterTotalH * 0.5, shelterZ);
-    buildingParts.push(shelterG);
+    const addLocalBox = (
+      target: THREE.BufferGeometry[],
+      w: number,
+      h: number,
+      d: number,
+      lx: number,
+      yBottom: number,
+      lz: number,
+      rotY = siteYaw
+    ): void => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      g.rotateY(rotY);
+      const wx = s.x + lx * cosY + lz * sinY;
+      const wz = s.z - lx * sinY + lz * cosY;
+      g.translate(wx, yBottom + h * 0.5, wz);
+      target.push(g);
+    };
 
-    // Concrete tower foundation pad (5.2 x 5.2 m, buried to yTerrain - 4.5 m, top at yTerrain + 0.8 m)
-    const padH = 0.8 + foundationDepthM;
-    const padG = new THREE.BoxGeometry(5.2, padH, 5.2);
-    padG.rotateY(siteYaw);
-    padG.translate(s.x, yBase + padH * 0.5, s.z);
-    buildingParts.push(padG);
+    if (i === 0) {
+      // === CENTRAL PRINCIPAL DE TRANSMISSORES / SERVIDORES (SUMARE-TV-1) ===
+      // (a1) Concrete Yard / Terrace Plinth (32 m x 24 m, buried to yTerrain - 6.0 m, top at yTerrain + 0.6 m)
+      const yardCx = 14.5;
+      const yardCz = 0.0;
+      const yardH = 0.6 + foundationDepthM;
+      addLocalBox(buildingParts, 32.0, yardH, 24.0, yardCx, yBase, yardCz);
 
-    // (b) Tapered Square Aviation Red/White Telecom/TV Tower (base 2.8 m -> top 0.85 m, heights 36..62 m)
-    //     4-sided CylinderGeometry rotated 45 deg forms an exact square prism with radius = width / sqrt(2)
-    const rBot = (2.8 * Math.SQRT2) * 0.5;
-    const rTop = (0.85 * Math.SQRT2) * 0.5;
-    const shaftTotalH = towerH + 1.5; // anchored into concrete pad
-    const shaftG = new THREE.CylinderGeometry(rTop, rBot, shaftTotalH, 4, 1);
-    shaftG.rotateY(Math.PI * 0.25 + siteYaw);
-    shaftG.translate(s.x, s.y - 1.5 + shaftTotalH * 0.5, s.z);
-    telecomParts.push(shaftG);
+      // Perimeter concrete security walls around 32 m x 24 m yard (height 2.4 m, thickness 0.70 m, front gate gap)
+      const wallYBot = s.y + 0.4;
+      const wallH = 2.4;
+      addLocalBox(buildingParts, 32.0, wallH, 0.70, yardCx, wallYBot, yardCz - 11.65); // Back wall
+      addLocalBox(buildingParts, 32.0, wallH, 0.70, yardCx, wallYBot, yardCz + 11.65); // Front wall
+      addLocalBox(buildingParts, 0.70, wallH, 24.0, yardCx + 15.65, wallYBot, yardCz); // Far side wall
+      addLocalBox(buildingParts, 0.70, wallH, 8.5, yardCx - 15.65, wallYBot, yardCz - 7.75); // Gate left wall
+      addLocalBox(buildingParts, 0.70, wallH, 8.5, yardCx - 15.65, wallYBot, yardCz + 7.75); // Gate right wall
 
-    // Sturdy anti-aliasing steel transmitter platforms at 56% and 82% height (thickness 0.70 m >= 0.55 m)
-    const platFracs = [0.56, 0.82];
-    for (let pi = 0; pi < platFracs.length; pi++) {
-      const fH = platFracs[pi];
-      const platW = lerp(3.8, 2.2, fH);
-      const platG = new THREE.BoxGeometry(platW, 0.70, platW);
-      platG.rotateY(siteYaw);
-      platG.translate(s.x, s.y + towerH * fH, s.z);
-      steelParts.push(platG);
+      // (a2) Main Technical Transmitter/Server Building: 22.0 m x 14.0 m, height 8.5 m above base (buried -6.0 m)
+      const mainTotalH = 8.5 + foundationDepthM; // 14.5 m
+      addLocalBox(buildingParts, 22.0, mainTotalH, 14.0, yardCx + 1.5, yBase, yardCz - 2.0);
+      // Rooftop HVAC chiller housings atop main building (legible silhouette)
+      addLocalBox(steelParts, 4.8, 1.8, 3.2, yardCx - 4.0, s.y + 8.4, yardCz - 2.2);
+      addLocalBox(steelParts, 4.8, 1.8, 3.2, yardCx + 3.0, s.y + 8.4, yardCz - 2.2);
+
+      // (a3) Second Technical Annex Volume: 12.0 m x 10.0 m, height 5.5 m above base (buried -6.0 m)
+      const annexTotalH = 5.5 + foundationDepthM; // 11.5 m
+      addLocalBox(buildingParts, 12.0, annexTotalH, 10.0, yardCx - 5.5, yBase, yardCz + 6.5);
+
+      // (a4) 3 Large Parabolic Microwave / Satellite Dishes (radii 3.2 m, 2.8 m, 2.4 m)
+      const dishSpecs: ReadonlyArray<readonly [number, number, number, number, number]> = [
+        [yardCx + 9.0, s.y + 8.5, yardCz - 2.5, 3.2, siteYaw + Math.PI * 0.42],
+        [yardCx - 6.0, s.y + 5.5, yardCz + 6.5, 2.8, siteYaw + Math.PI * 0.56],
+        [yardCx + 8.5, s.y + 0.6, yardCz + 7.2, 2.4, siteYaw + Math.PI * 0.28],
+      ];
+      for (let di = 0; di < dishSpecs.length; di++) {
+        const [dlx, dBaseY, dlz, dRad, dYaw] = dishSpecs[di];
+        const dwx = s.x + dlx * cosY + dlz * sinY;
+        const dwz = s.z - dlx * sinY + dlz * cosY;
+        pushParabolicDish(dwx, dBaseY, dwz, dRad, dYaw);
+      }
+    } else {
+      // Auxiliary Transmitter Shelter for Sites 2..5 (11.0 x 7.5 m, height 5.2 m, buried -6.0 m) + 1 dish (r = 2.4 m)
+      const auxTotalH = 5.2 + foundationDepthM;
+      addLocalBox(buildingParts, 11.0, auxTotalH, 7.5, 8.8, yBase, 0.0);
+      const dwx = s.x + 8.8 * cosY;
+      const dwz = s.z - 8.8 * sinY;
+      pushParabolicDish(dwx, s.y + 5.2, dwz, 2.4, siteYaw + Math.PI * 0.45);
     }
 
-    // (c) Microwave Parabolic Dish Antenna (radius 1.2 m, thick pedestal mast >= 0.62 m) mounted atop technical shelter
-    const dishX = shelterX - 1.6 * cosY;
-    const dishZ = shelterZ + 1.6 * sinY;
-    const dishBaseY = s.y + 4.2;
-    const mastG = new THREE.CylinderGeometry(0.32, 0.36, 2.2, 6);
-    mastG.translate(dishX, dishBaseY + 1.1, dishZ);
-    steelParts.push(mastG);
+    // Heavy Concrete Tower Foundation Pad (7.8 x 7.8 m, buried to yTerrain - 6.0 m, top at yTerrain + 1.2 m)
+    const padH = 1.2 + foundationDepthM;
+    addLocalBox(buildingParts, 7.8, padH, 7.8, 0.0, yBase, 0.0);
 
-    const dishG = new THREE.CylinderGeometry(1.2, 0.28, 0.65, 12);
-    dishG.rotateX(Math.PI * 0.42);
-    dishG.rotateY(siteYaw + Math.PI * 0.5);
-    dishG.translate(dishX, dishBaseY + 2.35, dishZ);
-    steelParts.push(dishG);
+    // (b) Monumental Tapered Square Aviation Red/White Telecom/TV Tower (base 5.2 m -> top 1.4 m, heights 75..115 m)
+    const rBot = (5.2 * Math.SQRT2) * 0.5;
+    const rTop = (1.4 * Math.SQRT2) * 0.5;
+    const shaftTotalH = towerH + 2.5; // anchored deeply into concrete pad
+    const shaftG = new THREE.CylinderGeometry(rTop, rBot, shaftTotalH, 4, 1);
+    shaftG.rotateY(Math.PI * 0.25 + siteYaw);
+    shaftG.translate(s.x, s.y - 2.5 + shaftTotalH * 0.5, s.z);
+    telecomParts.push(shaftG);
 
-    // (d) Top red aviation beacon coordinate (radius 0.65 m)
-    beaconCoords.push({ x: s.x, y: s.y + towerH + 0.55, z: s.z });
+    // 2 Prominent Protruding Intermediate Steel Platforms per tower (at 52% and 78% height, thickness 0.95 m + railing)
+    const platSpecs: ReadonlyArray<readonly [number, number]> = [
+      [0.52, 7.4],
+      [0.78, 5.2],
+    ];
+    for (let pi = 0; pi < platSpecs.length; pi++) {
+      const [fH, platW] = platSpecs[pi];
+      const py = s.y + towerH * fH;
+      const deckG = new THREE.BoxGeometry(platW, 0.95, platW);
+      deckG.rotateY(siteYaw);
+      deckG.translate(s.x, py, s.z);
+      steelParts.push(deckG);
+
+      // Sturdy perimeter safety parapet rim (0.85 m high x 0.45 m thick) for crisp distant silhouette
+      const halfP = platW * 0.5 - 0.22;
+      for (const side of [-1, 1] as const) {
+        addLocalBox(steelParts, platW, 0.85, 0.45, 0, py + 0.45, side * halfP);
+        addLocalBox(steelParts, 0.45, 0.85, platW, side * halfP, py + 0.45, 0);
+      }
+    }
+
+    // Top antenna mast spire (thick 0.95 m base -> 0.55 m top, 5.5 m above main tower deck)
+    const spireG = new THREE.CylinderGeometry(0.28, 0.50, 5.5, 6);
+    spireG.translate(s.x, s.y + towerH + 2.75, s.z);
+    steelParts.push(spireG);
+
+    // (d) Top red aviation beacon coordinate (radius 1.1 m)
+    beaconCoords.push({ x: s.x, y: s.y + towerH + 6.1, z: s.z });
   }
 
-  // 3. Build 2 Galvanized Steel Energy Towers on Adjacent Ridge Flank (28..34 m, 2 crossarms 7.5 m x 0.72 m >= 0.65 m)
+  // 3. Build 3 High-Voltage Galvanized Steel Energy Towers in a Downhill Line (48..58 m, base 4.6 -> 1.3 m, 3 x 14.0 m crossarms)
+  let energyLineYaw = 0;
+  if (selectedEnergy.length >= 2) {
+    energyLineYaw = Math.atan2(
+      selectedEnergy[selectedEnergy.length - 1].x - selectedEnergy[0].x,
+      selectedEnergy[selectedEnergy.length - 1].z - selectedEnergy[0].z
+    );
+  }
+
   for (let i = 0; i < selectedEnergy.length; i++) {
     const s = selectedEnergy[i];
     const towerH = energyHeights[i % energyHeights.length];
     const yBase = s.y - foundationDepthM;
-    const yaw = Math.atan2(corcovadoX - s.x, corcovadoZ - s.z) + Math.PI * 0.5;
+    const yaw = energyLineYaw;
+    const cosA = Math.cos(yaw);
+    const sinA = Math.sin(yaw);
 
     sites.push({
       id: `SUMARE-PWR-${i + 1}`,
@@ -1212,49 +1451,56 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
       distFromCorcovadoM: s.distCorc,
     });
 
-    // Buried concrete footing plinth (4.2 x 4.2 m, down to yTerrain - 4.5 m)
-    const footH = 0.6 + foundationDepthM;
-    const footG = new THREE.BoxGeometry(4.2, footH, 4.2);
+    // Buried concrete footing plinth (6.4 x 6.4 m, down to yTerrain - 6.0 m)
+    const footH = 1.0 + foundationDepthM;
+    const footG = new THREE.BoxGeometry(6.4, footH, 6.4);
     footG.rotateY(yaw);
     footG.translate(s.x, yBase + footH * 0.5, s.z);
     buildingParts.push(footG);
 
-    // Tapered galvanized steel body (base 2.6 m -> top 0.9 m)
-    const rBot = (2.6 * Math.SQRT2) * 0.5;
-    const rTop = (0.9 * Math.SQRT2) * 0.5;
-    const bodyTotalH = towerH + 1.5;
+    // Tapered galvanized steel lattice body (base 4.6 m -> top 1.3 m)
+    const rBot = (4.6 * Math.SQRT2) * 0.5;
+    const rTop = (1.3 * Math.SQRT2) * 0.5;
+    const bodyTotalH = towerH + 2.2;
     const bodyG = new THREE.CylinderGeometry(rTop, rBot, bodyTotalH, 4, 1);
     bodyG.rotateY(Math.PI * 0.25 + yaw);
-    bodyG.translate(s.x, s.y - 1.5 + bodyTotalH * 0.5, s.z);
+    bodyG.translate(s.x, s.y - 2.2 + bodyTotalH * 0.5, s.z);
     steelParts.push(bodyG);
 
-    // 2 Horizontal Crossarms (width 7.5 m, thickness 0.72 m >= 0.65 m) + thick insulator pods (>= 0.65 m)
-    const armFracs = [0.64, 0.86];
+    // 3 Pairs of Wide High-Voltage Crossarms (width 14.0 m, thickness 0.90 m >= 0.85 m) + Chunky Insulators
+    const armFracs = [0.54, 0.72, 0.89];
     for (let ai = 0; ai < armFracs.length; ai++) {
       const armY = s.y + towerH * armFracs[ai];
-      const armG = new THREE.BoxGeometry(7.5, 0.72, 0.72);
+      const armW = 14.0;
+      const armThick = 0.90;
+      const armG = new THREE.BoxGeometry(armW, armThick, armThick);
       armG.rotateY(yaw);
       armG.translate(s.x, armY, s.z);
       steelParts.push(armG);
 
-      // Chunky end insulator pods (0.68 m x 1.2 m x 0.68 m, zero thin wires)
-      const cosA = Math.cos(yaw);
-      const sinA = Math.sin(yaw);
+      // Upper diagonal truss struts forming classic double-circuit transmission tower silhouette (thickness 0.86 m)
       for (const side of [-1, 1] as const) {
-        const px = s.x + side * 3.45 * cosA;
-        const pz = s.z - side * 3.45 * sinA;
-        const insG = new THREE.BoxGeometry(0.68, 1.2, 0.68);
+        const strutG = new THREE.BoxGeometry(4.4, 0.86, 0.86);
+        strutG.rotateZ(side * -0.44);
+        strutG.rotateY(yaw);
+        strutG.translate(s.x + side * 3.1 * cosA, armY + 1.15, s.z - side * 3.1 * sinA);
+        steelParts.push(strutG);
+
+        // Chunky end ceramic insulator pods (0.85 m x 1.65 m x 0.85 m, ZERO thin sub-pixel wires)
+        const px = s.x + side * (armW * 0.5 - 0.55) * cosA;
+        const pz = s.z - side * (armW * 0.5 - 0.55) * sinA;
+        const insG = new THREE.BoxGeometry(0.85, 1.65, 0.85);
         insG.rotateY(yaw);
-        insG.translate(px, armY - 0.85, pz);
+        insG.translate(px, armY - 1.15, pz);
         steelParts.push(insG);
       }
     }
 
     // Top red aviation beacon coordinate
-    beaconCoords.push({ x: s.x, y: s.y + towerH + 0.55, z: s.z });
+    beaconCoords.push({ x: s.x, y: s.y + towerH + 0.9, z: s.z });
   }
 
-  // 4. Create exactly 4 static GPU draw calls (merged shelters, merged telecom towers, merged steel, instanced beacons)
+  // 4. Create exactly 4 static GPU draw calls (<= 5: shelters/concrete, telecom towers, steel/energy/dishes, instanced beacons)
   const group = new THREE.Group();
   group.name = 'morroDoSumareComplex';
 
@@ -1293,7 +1539,7 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
     const telecomMat = new THREE.MeshStandardMaterial({
       map: telecomTex,
       color: 0xffffff,
-      roughness: 0.58,
+      roughness: 0.56,
       metalness: 0.30,
       envMapIntensity: 0.35,
       fog: true,
@@ -1336,12 +1582,12 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
   }
 
   if (beaconCoords.length > 0) {
-    const beaconGeom = new THREE.SphereGeometry(0.65, 8, 6);
+    const beaconGeom = new THREE.SphereGeometry(1.1, 10, 8);
     const beaconMat = new THREE.MeshStandardMaterial({
       color: 0xff2222,
       emissive: 0xff2222,
-      emissiveIntensity: 0.85,
-      roughness: 0.35,
+      emissiveIntensity: 0.9,
+      roughness: 0.32,
       metalness: 0.0,
       fog: true,
     });
@@ -1379,5 +1625,419 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
     textures,
     sites,
     drawCalls,
+  };
+}
+
+// ============================================================================
+// HORIZONTE DE CARTÃO-POSTAL: CADEIA DE MONTANHAS (NITERÓI / SERRA DOS ÓRGÃOS)
+//                             + PONTE RIO-NITERÓI SOBRE A BAÍA DE GUANABARA
+// - Total: EXATAMENTE 3 Draw Calls (<= 3):
+//   1. distantHorizonMountains (malha triangular baixa, 65..240 m, base yAgua - 20 m, #5a6e82)
+//   2. rioNiteroiBridgeDeck (tabuleiro contínuo 18 m, arco suave yAgua + 16 -> +52 -> +16 m + luzes emissivas)
+//   3. rioNiteroiBridgePiers (InstancedMesh pilares duplos a cada 65 m, base yAgua - 15 m)
+// - ZERO PointLights, castShadow = false, receiveShadow = false, matrixAutoUpdate = false, dispose() completo
+// ============================================================================
+
+function createRioBridgeDeckTextures(): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
+  const w = 256;
+  const h = 64;
+
+  // Diffuse map: u in [0..0.38] concrete girder, [0.38..0.64] asphalt deck, [0.64..0.84] barrier, [0.84..1.0] light strip
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = w;
+  diffCanvas.height = h;
+  const dCtx = diffCanvas.getContext('2d');
+  if (dCtx) {
+    dCtx.fillStyle = '#bcc4cc';
+    dCtx.fillRect(0, 0, Math.floor(w * 0.38), h);
+    dCtx.fillStyle = '#9aa3ad';
+    dCtx.fillRect(0, 0, 14, h);
+
+    dCtx.fillStyle = '#4a525b';
+    dCtx.fillRect(Math.floor(w * 0.38), 0, Math.floor(w * 0.26), h);
+    dCtx.fillStyle = '#d8dee6';
+    dCtx.fillRect(Math.floor(w * 0.505), 0, 4, h);
+
+    dCtx.fillStyle = '#d0d7df';
+    dCtx.fillRect(Math.floor(w * 0.64), 0, Math.floor(w * 0.20), h);
+
+    // Subtle bridge lamp posts / lighting ribbon band
+    dCtx.fillStyle = '#6c7682';
+    dCtx.fillRect(Math.floor(w * 0.84), 0, w - Math.floor(w * 0.84), h);
+    dCtx.fillStyle = '#fff0c8';
+    dCtx.fillRect(Math.floor(w * 0.87), 18, Math.floor(w * 0.10), 28);
+  }
+
+  // Emissive map: black everywhere except subtle warm amber beacon dots on the lighting strip
+  const emCanvas = document.createElement('canvas');
+  emCanvas.width = w;
+  emCanvas.height = h;
+  const eCtx = emCanvas.getContext('2d');
+  if (eCtx) {
+    eCtx.fillStyle = '#000000';
+    eCtx.fillRect(0, 0, w, h);
+    eCtx.fillStyle = '#ffe2a6';
+    eCtx.fillRect(Math.floor(w * 0.88), 20, Math.floor(w * 0.08), 24);
+  }
+
+  const configureTex = (canvas: HTMLCanvasElement): THREE.CanvasTexture => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: configureTex(diffCanvas),
+    emissiveMap: configureTex(emCanvas),
+  };
+}
+
+export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioHorizonResult {
+  const oceanY = options.oceanY ?? DEFAULT_OCEAN_Y;
+  const { centerX, centerZ, paoX, paoZ } = options;
+
+  const group = new THREE.Group();
+  group.name = 'rioHorizonLandmarks';
+
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+  const textures: THREE.Texture[] = [];
+
+  // Direction of Guanabara Bay (East-Northeast behind Pão de Açúcar)
+  const bayAng = Math.atan2(paoZ - centerZ, paoX - centerX);
+
+  // --------------------------------------------------------------------------
+  // 1. DRAW CALL 1: DISTANT HORIZON MOUNTAIN RANGE (NITERÓI / SERRA DOS ÓRGÃOS)
+  //    Single low-poly organic triangle mesh strictly inside rioVistaRing (R = 2050 m) & camera.far (2600 m)
+  //    Peaks 65..240 m, base buried at yAgua - 20 m, atmospheric blue-gray #5a6e82 (roughness 0.98, metalness 0.0)
+  // --------------------------------------------------------------------------
+  const mtRadiusBase = 1915.0;
+  const mtBaseY = oceanY - 20.0; // -21.35 m
+  const mtSegs = 88;
+  const mtArcStart = bayAng - 2.05; // North / Serra dos Órgãos
+  const mtArcEnd = bayAng + 1.85;   // East Niterói -> Southeast coast
+  const mtSpanAng = mtArcEnd - mtArcStart;
+
+  // 3 radial rows per angular station: [0] inner water toe (yAgua - 20 m), [1] jagged ridge crest, [2] outer back toe
+  const mtRows = 3;
+  const mtVertCount = (mtSegs + 1) * mtRows;
+  const mtPositions = new Float32Array(mtVertCount * 3);
+  const mtIndices = new Uint16Array(mtSegs * (mtRows - 1) * 6);
+
+  let mtMinPeak = Infinity;
+  let mtMaxPeak = -Infinity;
+
+  for (let i = 0; i <= mtSegs; i++) {
+    const t = i / mtSegs;
+    const ang = mtArcStart + t * mtSpanAng;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+
+    // Organic radial meandering (±92 m) so mountain chain NEVER looks like a straight wall or circular cylinder
+    const radialWave =
+      Math.sin(t * Math.PI * 5.0 + 0.6) * 52.0 +
+      Math.cos(t * Math.PI * 11.0 - 1.1) * 28.0 +
+      Math.sin(t * Math.PI * 19.0 + 2.3) * 12.0;
+    const rCrest = mtRadiusBase + radialWave;
+    const rInner = rCrest - (135.0 + Math.sin(t * Math.PI * 9.0) * 28.0);
+    const rOuter = rCrest + 95.0;
+
+    // Smooth plunge to sea floor at arc tips so ends never clip abruptly
+    const endEnv = smoothstep(0.0, 0.09, t) * (1.0 - smoothstep(0.91, 1.0, t));
+
+    // Multi-frequency Serra dos Órgãos (tall jagged northern peaks up to 240 m) -> Niterói hills (65..155 m)
+    const serraWeight = 1.0 - smoothstep(0.18, 0.62, t);
+    const rNoise = ridge3(cosA * 1850.0 + 410.0, sinA * 1850.0 - 290.0);
+    const fNoise = fbm3(cosA * 1450.0 - 170.0, sinA * 1450.0 + 340.0) * 0.5 + 0.5;
+    const sharpSpire = Math.pow(clamp01(Math.abs(Math.sin(t * Math.PI * 13.5 + 0.4))), 2.2);
+    const rawHeightM =
+      65.0 +
+      (rNoise * 0.55 + fNoise * 0.25 + sharpSpire * 0.20) * (95.0 + serraWeight * 80.0);
+    const clampedPeakM = Math.max(65.0, Math.min(240.0, rawHeightM));
+    const crestY = lerp(mtBaseY, oceanY + clampedPeakM, endEnv);
+
+    if (endEnv > 0.95) {
+      if (clampedPeakM < mtMinPeak) mtMinPeak = clampedPeakM;
+      if (clampedPeakM > mtMaxPeak) mtMaxPeak = clampedPeakM;
+    }
+
+    const baseV = i * mtRows;
+    // Row 0: inner shoreline toe (buried at yAgua - 20 m)
+    mtPositions[baseV * 3] = centerX + cosA * rInner;
+    mtPositions[baseV * 3 + 1] = mtBaseY;
+    mtPositions[baseV * 3 + 2] = centerZ + sinA * rInner;
+    // Row 1: mountain ridge crest
+    mtPositions[(baseV + 1) * 3] = centerX + cosA * rCrest;
+    mtPositions[(baseV + 1) * 3 + 1] = crestY;
+    mtPositions[(baseV + 1) * 3 + 2] = centerZ + sinA * rCrest;
+    // Row 2: rear toe (buried at yAgua - 20 m)
+    mtPositions[(baseV + 2) * 3] = centerX + cosA * rOuter;
+    mtPositions[(baseV + 2) * 3 + 1] = mtBaseY;
+    mtPositions[(baseV + 2) * 3 + 2] = centerZ + sinA * rOuter;
+  }
+
+  let mPtr = 0;
+  for (let i = 0; i < mtSegs; i++) {
+    const r0 = i * mtRows;
+    const r1 = r0 + mtRows;
+    for (let k = 0; k < mtRows - 1; k++) {
+      const a0 = r0 + k;
+      const b0 = a0 + 1;
+      const a1 = r1 + k;
+      const b1 = a1 + 1;
+      // Inward & upward front-facing winding toward Guanabara Bay / player
+      mtIndices[mPtr++] = a0;
+      mtIndices[mPtr++] = a1;
+      mtIndices[mPtr++] = b0;
+      mtIndices[mPtr++] = b0;
+      mtIndices[mPtr++] = a1;
+      mtIndices[mPtr++] = b1;
+    }
+  }
+
+  const mtGeom = new THREE.BufferGeometry();
+  mtGeom.setAttribute('position', new THREE.BufferAttribute(mtPositions, 3));
+  mtGeom.setIndex(new THREE.BufferAttribute(mtIndices, 1));
+  mtGeom.computeVertexNormals();
+  mtGeom.computeBoundingSphere();
+
+  const mtMat = new THREE.MeshStandardMaterial({
+    color: 0x5a6e82,
+    roughness: 0.98,
+    metalness: 0.0,
+    envMapIntensity: 0.12,
+    flatShading: true,
+    fog: true,
+  });
+
+  const mtMesh = new THREE.Mesh(mtGeom, mtMat);
+  mtMesh.name = 'distantHorizonMountains';
+  mtMesh.frustumCulled = true;
+  mtMesh.castShadow = false;
+  mtMesh.receiveShadow = false;
+  mtMesh.matrixAutoUpdate = false;
+  mtMesh.updateMatrix();
+  group.add(mtMesh);
+  geometries.push(mtGeom);
+  materials.push(mtMat);
+
+  // --------------------------------------------------------------------------
+  // 2. DRAW CALLS 2 & 3: PONTE RIO-NITERÓI OVER GUANABARA BAY
+  //    Span = 1600 m, width = 18 m, deck yAgua + 16 m rising smoothly to yAgua + 52 m central arch
+  //    Double concrete piers every 65 m (InstancedMesh, buried to yAgua - 15 m), subtle emissive lighting strip
+  // --------------------------------------------------------------------------
+  const bridgeCenterDist = 1490.0;
+  const bridgeCenterAng = bayAng - 0.24; // Behind Pão de Açúcar over open Guanabara Bay
+  const brCenterX = centerX + Math.cos(bridgeCenterAng) * bridgeCenterDist;
+  const brCenterZ = centerZ + Math.sin(bridgeCenterAng) * bridgeCenterDist;
+
+  // Bridge axis crossing the bay in postcard perspective (North-Northwest Rio side -> South-Southeast Niterói side)
+  const brDirAng = bridgeCenterAng + Math.PI * 0.5 + 0.14;
+  const dirX = Math.cos(brDirAng);
+  const dirZ = Math.sin(brDirAng);
+  // Orthonormal side vector such that (side x dir) = +Y
+  const sideX = dirZ;
+  const sideZ = -dirX;
+  const bridgeYaw = Math.atan2(dirX, dirZ);
+
+  const bridgeLengthM = 1600.0;
+  const bridgeHalfLen = bridgeLengthM * 0.5;
+  const bridgeWidthM = 18.0;
+  const bridgeHalfW = bridgeWidthM * 0.5;
+  const approachDeckY = oceanY + 16.0;
+  const centralSpanY = oceanY + 52.0;
+
+  const evalBridgeArch = (u: number): number => 1.0 - smoothstep(70.0, 440.0, Math.abs(u));
+  const evalBridgeDeckY = (u: number): number => approachDeckY + (centralSpanY - approachDeckY) * evalBridgeArch(u);
+
+  // Build continuous box-girder deck + parapets + subtle edge lighting rails (Draw Call 2)
+  const deckSegs = 48;
+  // Closed cross-section profile (10 vertices per station, clockwise from bottom-left -> up -> top -> down -> bottom-left)
+  const profPts = 10;
+  const deckVerts = (deckSegs + 1) * profPts;
+  const deckPos = new Float32Array(deckVerts * 3);
+  const deckUv = new Float32Array(deckVerts * 2);
+  const deckIdx = new Uint16Array(deckSegs * (profPts - 1) * 6);
+
+  for (let i = 0; i <= deckSegs; i++) {
+    const frac = i / deckSegs;
+    const u = -bridgeHalfLen + frac * bridgeLengthM;
+    const arch = evalBridgeArch(u);
+    const yTop = evalBridgeDeckY(u);
+    const girderDepth = 2.4 + 2.2 * arch; // Deeper box girder across the central navigation arch
+    const yBot = yTop - girderDepth;
+    const yRail = yTop + 1.15;
+    const yLight = yTop + 2.55;
+    const vCoord = (u + bridgeHalfLen) / 48.0; // Repeats lighting pulse every 48 m
+
+    const cx = brCenterX + dirX * u;
+    const cz = brCenterZ + dirZ * u;
+
+    // Cross-section [lateral offset along side, worldY, textureU]
+    const profile: ReadonlyArray<readonly [number, number, number]> = [
+      [-bridgeHalfW * 0.84, yBot, 0.05],   // 0: bottom-left soffit
+      [-bridgeHalfW, yTop - 0.4, 0.30],    // 1: left girder fascia
+      [-bridgeHalfW, yLight, 0.92],        // 2: left luminous lamp-rail top
+      [-bridgeHalfW + 0.55, yRail, 0.74],  // 3: left parapet inner edge
+      [-bridgeHalfW + 0.80, yTop, 0.40],   // 4: left asphalt deck
+      [bridgeHalfW - 0.80, yTop, 0.60],    // 5: right asphalt deck
+      [bridgeHalfW - 0.55, yRail, 0.74],   // 6: right parapet inner edge
+      [bridgeHalfW, yLight, 0.92],         // 7: right luminous lamp-rail top
+      [bridgeHalfW, yTop - 0.4, 0.30],     // 8: right girder fascia
+      [bridgeHalfW * 0.84, yBot, 0.05],    // 9: bottom-right soffit
+    ];
+
+    const rBase = i * profPts;
+    for (let k = 0; k < profPts; k++) {
+      const [lat, py, texU] = profile[k];
+      const pOff = (rBase + k) * 3;
+      deckPos[pOff] = cx + sideX * lat;
+      deckPos[pOff + 1] = py;
+      deckPos[pOff + 2] = cz + sideZ * lat;
+      const uvOff = (rBase + k) * 2;
+      deckUv[uvOff] = texU;
+      deckUv[uvOff + 1] = vCoord;
+    }
+  }
+
+  let dPtr = 0;
+  for (let i = 0; i < deckSegs; i++) {
+    const r0 = i * profPts;
+    const r1 = r0 + profPts;
+    for (let k = 0; k < profPts - 1; k++) {
+      const a0 = r0 + k;
+      const b0 = a0 + 1;
+      const a1 = r1 + k;
+      const b1 = a1 + 1;
+      // Outward-facing winding (E_prof x E_dir = outward normal)
+      deckIdx[dPtr++] = a0;
+      deckIdx[dPtr++] = b0;
+      deckIdx[dPtr++] = a1;
+      deckIdx[dPtr++] = b0;
+      deckIdx[dPtr++] = b1;
+      deckIdx[dPtr++] = a1;
+    }
+  }
+
+  const deckGeom = new THREE.BufferGeometry();
+  deckGeom.setAttribute('position', new THREE.BufferAttribute(deckPos, 3));
+  deckGeom.setAttribute('uv', new THREE.BufferAttribute(deckUv, 2));
+  deckGeom.setIndex(new THREE.BufferAttribute(deckIdx, 1));
+  deckGeom.computeVertexNormals();
+  deckGeom.computeBoundingSphere();
+
+  const bridgeTex = createRioBridgeDeckTextures();
+  const deckMat = new THREE.MeshStandardMaterial({
+    map: bridgeTex.map,
+    emissiveMap: bridgeTex.emissiveMap,
+    color: 0xffffff,
+    emissive: 0xffe0a3,
+    emissiveIntensity: 0.72,
+    roughness: 0.78,
+    metalness: 0.08,
+    envMapIntensity: 0.25,
+    fog: true,
+  });
+
+  const deckMesh = new THREE.Mesh(deckGeom, deckMat);
+  deckMesh.name = 'rioNiteroiBridgeDeck';
+  deckMesh.frustumCulled = true;
+  deckMesh.castShadow = false;
+  deckMesh.receiveShadow = false;
+  deckMesh.matrixAutoUpdate = false;
+  deckMesh.updateMatrix();
+  group.add(deckMesh);
+  geometries.push(deckGeom);
+  materials.push(deckMat);
+  textures.push(bridgeTex.map, bridgeTex.emissiveMap);
+
+  // Build InstancedMesh of Double Concrete Piers every 65 m, buried to yAgua - 15 m (Draw Call 3)
+  const pierSpacingM = 65.0;
+  const pierBaseY = oceanY - 15.0; // -16.35 m
+  const pierUs: number[] = [];
+  for (let u = pierSpacingM; u <= bridgeHalfLen - 15.0; u += pierSpacingM) {
+    pierUs.push(-u, u);
+  }
+  pierUs.sort((a, b) => a - b);
+
+  // Unit-height [0..1] double concrete pier columns (spaced ±5.8 m laterally under the 18 m deck)
+  const colL = new THREE.BoxGeometry(2.6, 1.0, 3.4);
+  colL.translate(-5.8, 0.5, 0);
+  const colR = new THREE.BoxGeometry(2.6, 1.0, 3.4);
+  colR.translate(5.8, 0.5, 0);
+  const pierPairGeom = mergePartGeometries([colL, colR]);
+
+  const pierMat = new THREE.MeshStandardMaterial({
+    color: 0xb5bec7,
+    roughness: 0.86,
+    metalness: 0.04,
+    envMapIntensity: 0.20,
+    fog: true,
+  });
+
+  const pierInst = new THREE.InstancedMesh(pierPairGeom, pierMat, pierUs.length);
+  pierInst.name = 'rioNiteroiBridgePiers';
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < pierUs.length; i++) {
+    const u = pierUs[i];
+    const deckY = evalBridgeDeckY(u);
+    const pierTopY = deckY - 1.4; // Embedded cleanly into underside of box girder
+    const pierH = Math.max(4.0, pierTopY - pierBaseY);
+    const px = brCenterX + dirX * u;
+    const pz = brCenterZ + dirZ * u;
+    dummy.position.set(px, pierBaseY, pz);
+    dummy.rotation.set(0, bridgeYaw, 0);
+    dummy.scale.set(1, pierH, 1);
+    dummy.updateMatrix();
+    pierInst.setMatrixAt(i, dummy.matrix);
+  }
+  pierInst.instanceMatrix.needsUpdate = true;
+  pierInst.computeBoundingSphere();
+  pierInst.frustumCulled = true;
+  pierInst.castShadow = false;
+  pierInst.receiveShadow = false;
+  pierInst.matrixAutoUpdate = false;
+  pierInst.updateMatrix();
+  group.add(pierInst);
+  geometries.push(pierPairGeom);
+  materials.push(pierMat);
+
+  group.matrixAutoUpdate = false;
+  group.updateMatrix();
+
+  return {
+    group,
+    geometries,
+    materials,
+    textures,
+    drawCalls: 3,
+    mountainRadiusM: mtRadiusBase,
+    mountainMinPeakM: Number.isFinite(mtMinPeak) ? mtMinPeak : 65.0,
+    mountainMaxPeakM: Number.isFinite(mtMaxPeak) ? mtMaxPeak : 240.0,
+    bridge: {
+      centerX: brCenterX,
+      centerZ: brCenterZ,
+      startX: brCenterX - dirX * bridgeHalfLen,
+      startZ: brCenterZ - dirZ * bridgeHalfLen,
+      endX: brCenterX + dirX * bridgeHalfLen,
+      endZ: brCenterZ + dirZ * bridgeHalfLen,
+      lengthM: bridgeLengthM,
+      widthM: bridgeWidthM,
+      approachDeckY,
+      centralSpanY,
+      pierSpacingM,
+      pierPairCount: pierUs.length,
+      pierBaseY,
+    },
   };
 }

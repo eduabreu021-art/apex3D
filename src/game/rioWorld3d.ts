@@ -15,7 +15,11 @@ import {
   sampleRioSplineInto,
   type RioSplineFrame,
 } from './rioSpline3d';
-import { createMorroDoSumareComplex, createRioContinentalTerrain } from './rioTerrain3d';
+import {
+  createMorroDoSumareComplex,
+  createRioContinentalTerrain,
+  createRioHorizonLandmarkSystem,
+} from './rioTerrain3d';
 
 export interface RioWorld3DOptions {
   asphaltMaterial: THREE.MeshStandardMaterial;
@@ -3252,6 +3256,11 @@ export class RioWorld3D {
       cursorPlanS += sw;
     }
 
+    // Corte 3A: fechamento do vão de Copacabana ao redor do Copacabana Palace (s = 467.5..507.5 m e 592.5..632.5 m)
+    // Preserva 100% o Copacabana Palace intacto (s = 512..588 m, recuo de 4.2 m nas alas laterais)
+    blocksPlan.push({ startS: 467.5, len: 40 });
+    blocksPlan.push({ startS: 592.5, len: 40 });
+
     // Zona 1B (s = 632.5..2382.6 m): south flank cross-street of Copacabana Palace + 20 blocks + 19 inter-block cross-streets
     rawCopaStreets.push({ midS: 632.5 + 11.5 * 0.5, width: 11.5 });
     const zone1BLens = [
@@ -3277,6 +3286,10 @@ export class RioWorld3D {
     rawCopaStreets.push({ midS: 7347.5 + 11.5 * 0.5, width: 11.5 });
     blocksPlan.push({ startS: 7359.0, len: 84 });
     rawCopaStreets.push({ midS: 7443.0 + 11.5 * 0.5, width: 11.5 });
+
+    // Corte 3A: fechamento do vão na reta de largada/chegada de Copacabana (s = 7454.5..7500.0 m e 0.0..30.0 m)
+    blocksPlan.push({ startS: 7454.5, len: 45.5 });
+    blocksPlan.push({ startS: 0.0, len: 30 });
 
     // Deterministic closure pattern across all 28 Copacabana cross-streets: 15 Obras, 12 Placa Direcional, 1 Ligação Profunda
     const copaClosurePattern: readonly CrossStreetClosureKind[] = [
@@ -4983,7 +4996,7 @@ export class RioWorld3D {
     });
     this.group.add(corcovadoGroup);
 
-    // 7a-bis. Complexo Morro do Sumaré (5 Torres de Telecom/TV + Sites Técnicos + 2 Torres de Energia + Balizadores)
+    // 7a-bis. Complexo Morro do Sumaré (Central + Anexo + Pátio + 5 Torres Telecom/TV 75..115 m + 3 Torres Energia 48..58 m)
     //         Ancorado diretamente na cota real do terreno continental via sampleHeight(x, z), 4 draw calls estáticos
     const sumareComplex = createMorroDoSumareComplex({
       sampleTerrainHeight: continentalTerrain.sampleHeight,
@@ -5001,6 +5014,26 @@ export class RioWorld3D {
       this.trackTex(sumareComplex.textures[i]);
     }
     this.group.add(sumareComplex.group);
+
+    // 7a-ter. Horizonte Distante da Baía de Guanabara: Cadeia de Montanhas (Niterói / Serra dos Órgãos) + Ponte Rio-Niterói
+    //         3 draw calls estáticos (<= 3), ZERO PointLights, 100% rastreado para dispose()
+    const horizonLandmarks = createRioHorizonLandmarkSystem({
+      centerX,
+      centerZ,
+      paoX: paoPos.x,
+      paoZ: paoPos.z,
+      oceanY: OCEAN_Y,
+    });
+    for (let i = 0; i < horizonLandmarks.geometries.length; i++) {
+      this.trackGeo(horizonLandmarks.geometries[i]);
+    }
+    for (let i = 0; i < horizonLandmarks.materials.length; i++) {
+      this.trackMat(horizonLandmarks.materials[i]);
+    }
+    for (let i = 0; i < horizonLandmarks.textures.length; i++) {
+      this.trackTex(horizonLandmarks.textures[i]);
+    }
+    this.group.add(horizonLandmarks.group);
 
     // Pre-compute Cristo sightline yaw so peak-framing clouds sit behind/around Corcovado without obscuring Cristo Redentor
     const cristoBaseY = corcovadoPlateauY - 0.20;
@@ -6840,6 +6873,9 @@ export class RioWorld3D {
 
     // Exact deterministic block-width -> glued 1st-row building widths (all 15..21 m, summing strictly to blockLen, gap = 0.0 m)
     const blockSubdivisions: Record<number, readonly number[]> = {
+      30: [15, 15],
+      40: [20, 20],
+      45.5: [15.5, 15, 15],
       68: [17, 18, 16, 17],
       72: [18, 19, 17, 18],
       74: [18, 20, 17, 19],
@@ -7114,6 +7150,12 @@ export class RioWorld3D {
         setback2: 41.0 + hash01(bMid * 0.87 + bi) * 9.0, // 41..50 m
       });
     }
+    // Corte 3A: 2ª fileira recuada atrás do Copacabana Palace (folga > 12 m da parede traseira em 41.6 m)
+    row2Specs.push({
+      s: 550.0,
+      facadeW: 42.0,
+      setback2: 54.0,
+    });
 
     for (let r2 = 0; r2 < row2Specs.length; r2++) {
       const sp = row2Specs[r2];
