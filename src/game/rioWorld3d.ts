@@ -15,6 +15,7 @@ import {
   sampleRioSplineInto,
   type RioSplineFrame,
 } from './rioSpline3d';
+import { createMorroDoSumareComplex, createRioContinentalTerrain } from './rioTerrain3d';
 
 export interface RioWorld3DOptions {
   asphaltMaterial: THREE.MeshStandardMaterial;
@@ -927,14 +928,14 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
 }
 
 function createCrossStreetAsphaltTexture(): THREE.CanvasTexture {
-  const w = 256;
+  const w = 512;
   const h = 256;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // Matte Copacabana cross-street asphalt (X = 42 m entering -R; Y = street width 10.8..11.8 m)
+    // Matte urban cross-street asphalt (X = 50..70 m entering L = -R; Y = street width 10.8..14.0 m)
     ctx.fillStyle = '#32373e';
     ctx.fillRect(0, 0, w, h);
 
@@ -942,8 +943,8 @@ function createCrossStreetAsphaltTexture(): THREE.CanvasTexture {
     ctx.fillStyle = 'rgba(20, 24, 29, 0.24)';
     ctx.fillRect(0, 48, w, 46);
     ctx.fillRect(0, 162, w, 46);
-    for (let i = 0; i < 640; i++) {
-      const rx = ((i * 73) % 251) + 2;
+    for (let i = 0; i < 1100; i++) {
+      const rx = ((i * 131) % 506) + 2;
       const ry = ((i * 137) % 248) + 4;
       ctx.fillStyle = i % 2 === 0 ? 'rgba(210, 216, 224, 0.05)' : 'rgba(12, 16, 20, 0.08)';
       ctx.fillRect(rx, ry, 2, 2);
@@ -957,16 +958,16 @@ function createCrossStreetAsphaltTexture(): THREE.CanvasTexture {
     ctx.fillRect(0, 12, w, 3);
     ctx.fillRect(0, h - 15, w, 3);
 
-    // Crisp dashed white centerline entering toward -R
-    ctx.fillStyle = '#cfd5dc';
-    for (let dx = 12; dx <= 194; dx += 36) {
-      ctx.fillRect(dx, 125, 20, 6);
+    // Crisp dashed white centerline running deep into L = -R
+    ctx.fillStyle = '#d3d9e0';
+    for (let dx = 14; dx <= 426; dx += 44) {
+      ctx.fillRect(dx, 125, 24, 6);
     }
 
-    // Pedestrian crosswalk stripes near Av. Atlântica mouth (u near 1.0 -> x = 222..246)
+    // Pedestrian crosswalk stripes near avenue mouth (u near 1.0 -> x = 466..498)
     ctx.fillStyle = '#cbd2da';
     for (let cy = 22; cy <= h - 34; cy += 22) {
-      ctx.fillRect(222, cy, 24, 11);
+      ctx.fillRect(466, cy, 30, 11);
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -976,6 +977,196 @@ function createCrossStreetAsphaltTexture(): THREE.CanvasTexture {
   tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
+}
+
+function createCavaleteZebraTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#f97316';
+    const stripeW = 28;
+    for (let x = -h; x < w + h; x += stripeW * 2) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + stripeW, 0);
+      ctx.lineTo(x + stripeW - h * 0.62, h);
+      ctx.lineTo(x - h * 0.62, h);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, w - 4, h - 4);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createObrasSignTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 160;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // High-contrast Brazilian road-works orange/amber board
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(7, 7, w - 14, h - 14);
+    ctx.strokeStyle = '#fef3c7';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(14, 14, w - 28, h - 28);
+
+    // Top hazard bar
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(20, 22, w - 40, 32);
+    ctx.fillStyle = '#facc15';
+    ctx.font = '900 22px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('OBRAS NA VIA', w * 0.5, 39);
+
+    // Bold DESVIO headline
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '900 40px system-ui, -apple-system, sans-serif';
+    ctx.fillText('DESVIO', w * 0.5, 92);
+
+    // Directional arrow along avenue flow
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(62, 123, 98, 12);
+    ctx.beginPath();
+    ctx.moveTo(156, 113);
+    ctx.lineTo(192, 129);
+    ctx.lineTo(156, 145);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createDirectionalSignTexture(
+  variant: 'copa_green' | 'barra_blue' | 'return_green'
+): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const bg = variant === 'barra_blue' ? '#1d4ed8' : '#047857';
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Standard Brazilian road sign crisp white outer & inner frame
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 12;
+    ctx.strokeRect(10, 10, w - 20, h - 20);
+
+    // Subtle divider rule
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.35)';
+    ctx.fillRect(32, 132, w - 64, 4);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    if (variant === 'copa_green') {
+      ctx.font = '900 44px system-ui, -apple-system, sans-serif';
+      ctx.fillText('AV. ATLÂNTICA', 38, 76);
+      ctx.font = '700 28px system-ui, -apple-system, sans-serif';
+      ctx.fillText('LEME  ·  IPANEMA', 38, 186);
+    } else if (variant === 'barra_blue') {
+      ctx.font = '900 40px system-ui, -apple-system, sans-serif';
+      ctx.fillText('AV. LÚCIO COSTA', 38, 76);
+      ctx.font = '700 28px system-ui, -apple-system, sans-serif';
+      ctx.fillText('BARRA  ·  RECREIO', 38, 186);
+    } else {
+      ctx.font = '900 42px system-ui, -apple-system, sans-serif';
+      ctx.fillText('RETORNO / ACESSO', 38, 76);
+      ctx.font = '700 28px system-ui, -apple-system, sans-serif';
+      ctx.fillText('TRÂNSITO LOCAL', 38, 186);
+    }
+
+    // Crisp right-pointing directional arrow on the right side
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(374, 169, 60, 22);
+    ctx.beginPath();
+    ctx.moveTo(430, 150);
+    ctx.lineTo(476, 180);
+    ctx.lineTo(430, 210);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createCavaleteFrameGeometry(): THREE.BufferGeometry {
+  // Standardized zebra sawhorse A-frame legs (base strictly at y = 0.00 m, top at y = 1.05 m)
+  const mkLeg = (tiltX: number) => {
+    const g = new THREE.BoxGeometry(0.075, 1.06, 0.065);
+    g.rotateX(tiltX);
+    return g;
+  };
+  return combineGeometries([
+    { geom: mkLeg(0.24), x: -0.58, y: 0.51, z: -0.13 },
+    { geom: mkLeg(-0.24), x: -0.58, y: 0.51, z: 0.13 },
+    { geom: mkLeg(0.24), x: 0.58, y: 0.51, z: -0.13 },
+    { geom: mkLeg(-0.24), x: 0.58, y: 0.51, z: 0.13 },
+    // Lower horizontal cross brace
+    { geom: new THREE.BoxGeometry(1.24, 0.07, 0.05), x: 0, y: 0.34, z: 0.18 },
+    { geom: new THREE.BoxGeometry(1.24, 0.07, 0.05), x: 0, y: 0.34, z: -0.18 },
+  ]);
+}
+
+function createCavaleteBoardGeometry(): THREE.BufferGeometry {
+  // Horizontal zebra plank mounted near top of A-frame (1.46 m W x 0.34 m H x 0.07 m D, top = 1.05 m)
+  const g = new THREE.BoxGeometry(1.46, 0.34, 0.07);
+  g.translate(0, 0.88, 0);
+  return g;
+}
+
+function createTrafficConeBodyGeometry(): THREE.BufferGeometry {
+  // Heavy square base + tapered orange road cone (total height = 0.70 m, base strictly at y = 0.00 m)
+  const base = new THREE.BoxGeometry(0.36, 0.045, 0.36);
+  base.translate(0, 0.0225, 0);
+  const cone = new THREE.CylinderGeometry(0.048, 0.145, 0.655, 8);
+  cone.translate(0, 0.045 + 0.3275, 0);
+  return combineGeometries([
+    { geom: base, x: 0, y: 0, z: 0 },
+    { geom: cone, x: 0, y: 0, z: 0 },
+  ]);
+}
+
+function createTrafficConeCollarGeometry(): THREE.BufferGeometry {
+  // Dual white reflective bands wrapped snugly around the 0.70 m traffic cone
+  const lower = new THREE.CylinderGeometry(0.088, 0.104, 0.095, 8, 1, true);
+  lower.translate(0, 0.34, 0);
+  const upper = new THREE.CylinderGeometry(0.066, 0.079, 0.085, 8, 1, true);
+  upper.translate(0, 0.505, 0);
+  return combineGeometries([
+    { geom: lower, x: 0, y: 0, z: 0 },
+    { geom: upper, x: 0, y: 0, z: 0 },
+  ]);
 }
 
 function createMedianStoneTexture(): THREE.CanvasTexture {
@@ -2785,7 +2976,6 @@ export class RioWorld3D {
     const sandTex = this.trackTex(createSandTexture());
     const grassTex = this.trackTex(createCoastalGrassTexture());
     const medianTex = this.trackTex(createMedianStoneTexture());
-    const slopeRockTex = this.trackTex(createTijucaRockSlopeTexture());
     this.oceanTex = this.trackTex(createOceanWaveTexture());
     const zonaSulTex = createCoastalBuildingTexture(false);
     const barraTex = createCoastalBuildingTexture(true, 0);
@@ -2831,6 +3021,9 @@ export class RioWorld3D {
         color: 0xffffff,
         roughness: 0.92,
         metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       })
     );
     const grassMat = this.trackMat(
@@ -2854,23 +3047,6 @@ export class RioWorld3D {
         color: 0xdbe2ea,
         roughness: 0.78,
         metalness: 0.06,
-      })
-    );
-    const rightSkirtMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.92,
-        metalness: 0.03,
-        side: THREE.DoubleSide,
-      })
-    );
-    const leftSkirtMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: slopeRockTex,
-        vertexColors: true,
-        roughness: 0.91,
-        metalness: 0.03,
-        side: THREE.DoubleSide,
       })
     );
 
@@ -3050,7 +3226,109 @@ export class RioWorld3D {
       buildLineMesh(yellowLinePos, yellowLineNorm, yellowLineIdx, yellowRoadLineMat)
     );
 
+    // Unified deterministic urban cross-street master plan (28 Copacabana + 5 Barra da Tijuca = 33 streets)
+    // Shared by -R curb/shoulder/sidewalk mouth cutouts, 1st/2nd-row Copacabana blocks, Barra access roads & urban closures
+    type CrossStreetClosureKind = 'obras' | 'sinalizacao' | 'deep';
+    type CrossStreetSpec = {
+      district: 'copa' | 'barra';
+      midS: number;
+      width: number;
+      depth: number;
+      closure: CrossStreetClosureKind;
+    };
+
+    const blocksPlan: Array<{ startS: number; len: number }> = [];
+    const rawCopaStreets: Array<{ midS: number; width: number }> = [];
+
+    // Zona 1A (s = 30..467.5 m): 5 blocks + 5 cross-streets (including north flank of Copacabana Palace)
+    const zone1ALens = [76, 76, 78, 74, 77];
+    const zone1AStreets = [11.5, 11.0, 11.5, 11.0, 11.5];
+    let cursorPlanS = 30.0;
+    for (let i = 0; i < zone1ALens.length; i++) {
+      blocksPlan.push({ startS: cursorPlanS, len: zone1ALens[i] });
+      cursorPlanS += zone1ALens[i];
+      const sw = zone1AStreets[i];
+      rawCopaStreets.push({ midS: cursorPlanS + sw * 0.5, width: sw });
+      cursorPlanS += sw;
+    }
+
+    // Zona 1B (s = 632.5..2382.6 m): south flank cross-street of Copacabana Palace + 20 blocks + 19 inter-block cross-streets
+    rawCopaStreets.push({ midS: 632.5 + 11.5 * 0.5, width: 11.5 });
+    const zone1BLens = [
+      76, 78, 74, 80, 72, 82, 76,
+      76, 78, 74, 80, 72, 82, 76,
+      76, 78, 74, 80, 72, 68,
+    ];
+    const zone1BStreetCycle = [11.5, 11.0, 11.8, 10.8, 11.4];
+    cursorPlanS = 644.0;
+    for (let i = 0; i < zone1BLens.length; i++) {
+      blocksPlan.push({ startS: cursorPlanS, len: zone1BLens[i] });
+      cursorPlanS += zone1BLens[i];
+      if (i < zone1BLens.length - 1) {
+        const sw = zone1BStreetCycle[i % zone1BStreetCycle.length];
+        rawCopaStreets.push({ midS: cursorPlanS + sw * 0.5, width: sw });
+        cursorPlanS += sw;
+      }
+    }
+
+    // Zona 1C (s = 7252..7454.5 m): 3 cross-streets + 2 glued 84 m blocks after Tunnel Joatinga exit
+    rawCopaStreets.push({ midS: 7252.0 + 11.5 * 0.5, width: 11.5 });
+    blocksPlan.push({ startS: 7263.5, len: 84 });
+    rawCopaStreets.push({ midS: 7347.5 + 11.5 * 0.5, width: 11.5 });
+    blocksPlan.push({ startS: 7359.0, len: 84 });
+    rawCopaStreets.push({ midS: 7443.0 + 11.5 * 0.5, width: 11.5 });
+
+    // Deterministic closure pattern across all 28 Copacabana cross-streets: 15 Obras, 12 Placa Direcional, 1 Ligação Profunda
+    const copaClosurePattern: readonly CrossStreetClosureKind[] = [
+      'obras', 'sinalizacao', 'obras', 'sinalizacao', 'obras',
+      'sinalizacao', 'obras', 'obras', 'sinalizacao', 'obras',
+      'sinalizacao', 'deep', 'obras', 'sinalizacao', 'obras',
+      'obras', 'sinalizacao', 'obras', 'sinalizacao', 'obras',
+      'sinalizacao', 'obras', 'sinalizacao', 'obras', 'sinalizacao',
+      'obras', 'sinalizacao', 'obras',
+    ];
+    const copaCrossStreetSpecs: CrossStreetSpec[] = rawCopaStreets.map((st, idx) => {
+      const closure = copaClosurePattern[idx % copaClosurePattern.length];
+      return {
+        district: 'copa',
+        midS: st.midS,
+        width: st.width,
+        depth: closure === 'deep' ? 68.0 : 50.0,
+        closure,
+      };
+    });
+
+    // 5 Barra da Tijuca condo-gap access roads (centered strictly inside the 24.0 m clean gaps between 48 m condo gardens)
+    // Distribution: 2 Obras, 1 Placa Direcional, 2 Ligação Profunda
+    const barraCrossStreetSpecs: CrossStreetSpec[] = [
+      { district: 'barra', midS: 5591.0, width: 12.5, depth: 58.0, closure: 'obras' },
+      { district: 'barra', midS: 5735.0, width: 13.0, depth: 60.0, closure: 'sinalizacao' },
+      { district: 'barra', midS: 5879.0, width: 14.0, depth: 70.0, closure: 'deep' },
+      { district: 'barra', midS: 6023.0, width: 12.5, depth: 56.0, closure: 'obras' },
+      { district: 'barra', midS: 6743.0, width: 13.5, depth: 68.0, closure: 'deep' },
+    ];
+
+    const allCrossStreets: CrossStreetSpec[] = [...copaCrossStreetSpecs, ...barraCrossStreetSpecs];
+    const findCrossStreetAt = (
+      s: number,
+      padM = 0,
+      district?: 'copa' | 'barra'
+    ): CrossStreetSpec | null => {
+      const sWrap = ((s % RIO_SPLINE_LENGTH_METERS) + RIO_SPLINE_LENGTH_METERS) % RIO_SPLINE_LENGTH_METERS;
+      for (let i = 0; i < allCrossStreets.length; i++) {
+        const st = allCrossStreets[i];
+        if (district && st.district !== district) continue;
+        let ds = Math.abs(sWrap - st.midS);
+        if (ds > RIO_SPLINE_LENGTH_METERS * 0.5) ds = RIO_SPLINE_LENGTH_METERS - ds;
+        if (ds <= st.width * 0.5 + padM) return st;
+      }
+      return null;
+    };
+    const isInCrossStreetMouth = (s: number, padM = 0, district?: 'copa' | 'barra'): boolean =>
+      findCrossStreetAt(s, padM, district) !== null;
+
     // Left & Right raised zebra curbs (+RIO_CURB_STEP_HEIGHT_M = +0.035m, 0.85m wide)
+    // Left (-R) curb dips flush beneath yAsfalto - 0.015 strictly inside urban cross-street mouths
     const buildCurbMesh = (side: -1 | 1): THREE.Mesh => {
       const vertCount = WORLD_RING_COUNT * 3; // inner base, inner top lip, outer top
       const positions = new Float32Array(vertCount * 3);
@@ -3065,6 +3343,9 @@ export class RioWorld3D {
         const uBase = baseIdx * 2;
 
         if (side < 0) {
+          const inMouth = isInCrossStreetMouth(s, 0.15);
+          const curbLift = inMouth ? -0.045 : RIO_CURB_STEP_HEIGHT_M;
+          const curbInnerBase = inMouth ? -0.045 : 0;
           // Outer top (-curbOuterW) -> inner top (-halfRoadW) -> inner asphalt base (-halfRoadW, 0)
           writeVertex(
             positions,
@@ -3072,7 +3353,7 @@ export class RioWorld3D {
             baseIdx,
             f,
             -f.curbOuterW,
-            RIO_CURB_STEP_HEIGHT_M,
+            curbLift,
             f.upX,
             f.upY,
             f.upZ
@@ -3083,7 +3364,7 @@ export class RioWorld3D {
             baseIdx + 1,
             f,
             -f.halfRoadW,
-            RIO_CURB_STEP_HEIGHT_M,
+            curbLift,
             f.upX,
             f.upY,
             f.upZ
@@ -3094,7 +3375,7 @@ export class RioWorld3D {
             baseIdx + 2,
             f,
             -f.halfRoadW,
-            0,
+            curbInnerBase,
             f.rightX,
             f.rightY,
             f.rightZ
@@ -3246,6 +3527,9 @@ export class RioWorld3D {
               activeW,
               smoothstep(0, fadeOutRings, count - 1 - localIdx)
             );
+          }
+          if (side < 0 && isInCrossStreetMouth(f.s, 0.25)) {
+            activeW = 0;
           }
           const yOff = yTuck + (yRest - yTuck) * activeW;
 
@@ -3591,15 +3875,134 @@ export class RioWorld3D {
         metalness: 0.04,
       })
     );
+    // Single-draw-call merged -R sidewalk/parking ribbon with crisp perpendicular cutouts at every cross-street mouth
+    const buildSidewalkApronWithCutouts = (
+      startS: number,
+      endS: number,
+      mat: THREE.Material,
+      widthM: number,
+      innerOffsetM: number,
+      topLiftM: number,
+      refHalfRoad: boolean,
+      cutouts: readonly CrossStreetSpec[]
+    ): THREE.Mesh => {
+      const intervals: Array<{ a: number; b: number }> = [];
+      const mappedCuts: Array<{ a: number; b: number }> = [];
+      for (let i = 0; i < cutouts.length; i++) {
+        const c = cutouts[i];
+        let mid = c.midS;
+        if (startS < 0 && mid > RIO_SPLINE_LENGTH_METERS * 0.5) {
+          mid -= RIO_SPLINE_LENGTH_METERS;
+        }
+        const ca = mid - c.width * 0.5;
+        const cb = mid + c.width * 0.5;
+        if (cb <= startS || ca >= endS) continue;
+        mappedCuts.push({ a: Math.max(startS, ca), b: Math.min(endS, cb) });
+      }
+      mappedCuts.sort((u, v) => u.a - v.a);
+
+      let cur = startS;
+      for (let i = 0; i < mappedCuts.length; i++) {
+        const mc = mappedCuts[i];
+        if (mc.a - cur >= 0.8) {
+          intervals.push({ a: cur, b: mc.a });
+        }
+        cur = Math.max(cur, mc.b);
+      }
+      if (endS - cur >= 0.8) {
+        intervals.push({ a: cur, b: endS });
+      }
+
+      const posArr: number[] = [];
+      const uvArr: number[] = [];
+      const idxArr: number[] = [];
+      const ptsPerRing = 4;
+
+      for (let ii = 0; ii < intervals.length; ii++) {
+        const seg = intervals[ii];
+        const span = seg.b - seg.a;
+        const steps = Math.max(2, Math.ceil(span / WORLD_STEP_M));
+        const baseVert = posArr.length / 3;
+
+        for (let li = 0; li <= steps; li++) {
+          const sCont = li === steps ? seg.b : Math.min(seg.b, seg.a + li * WORLD_STEP_M);
+          const sWrapped =
+            ((sCont % RIO_SPLINE_LENGTH_METERS) + RIO_SPLINE_LENGTH_METERS) % RIO_SPLINE_LENGTH_METERS;
+          sampleRioSplineInto(cycleSampleScratch, sWrapped);
+          const f = cycleSampleScratch;
+          const v = sCont / SHOULDER_UV_REPEAT_M;
+          const fade =
+            smoothstep(startS, startS + 30.0, sCont) *
+            (1 - smoothstep(endS - 42.0, endS, sCont)) *
+            (1 - getBridgeMask(f.s));
+          const tuck = -0.34 * (1 - fade);
+          const topY = topLiftM * fade + tuck;
+          const stepY = -0.02 * fade + tuck;
+          const botY = -0.26 * fade + tuck;
+
+          const anchorW = refHalfRoad ? f.halfRoadW : f.wallHalfW - 0.04;
+          const baseLat = -(anchorW + innerOffsetM);
+          const lats = [
+            baseLat,
+            baseLat - widthM,
+            baseLat - (widthM + 0.14),
+            baseLat - (widthM + 0.34),
+          ];
+          const ys = [topY, topY, stepY, botY];
+          const us = [0, 0.78, 0.90, 1.0];
+          for (let k = 0; k < ptsPerRing; k++) {
+            posArr.push(
+              f.posX + f.rightX * lats[k] + f.upX * ys[k],
+              f.posY + f.rightY * lats[k] + f.upY * ys[k],
+              f.posZ + f.rightZ * lats[k] + f.upZ * ys[k]
+            );
+            uvArr.push(us[k], v);
+          }
+        }
+
+        for (let i = 0; i < steps; i++) {
+          const r0 = baseVert + i * ptsPerRing;
+          const r1 = r0 + ptsPerRing;
+          for (let k = 0; k < 3; k++) {
+            const a0 = r0 + k;
+            const b0 = a0 + 1;
+            const a1 = r1 + k;
+            const b1 = a1 + 1;
+            idxArr.push(a0, a1, b0, b0, a1, b1);
+          }
+        }
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
+      geom.setIndex(idxArr);
+      geom.computeVertexNormals();
+      geom.computeBoundingSphere();
+      const mesh = new THREE.Mesh(this.trackGeo(geom), mat);
+      mesh.renderOrder = 2;
+      mesh.frustumCulled = true;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      return mesh;
+    };
+
+    const s1StartS = s1StartIdx * WORLD_STEP_M;
+    const s1StopS = s1StopIdx * WORLD_STEP_M;
+    const s3StartS = s3StartIdx * WORLD_STEP_M;
+    const s3StopS = s3StopIdx * WORLD_STEP_M;
+
     this.group.add(
-      // Copacabana -R dedicated gray parallel-parking bay: [-(halfRoadW + 2.60), -halfRoadW] (2.60 m)
-      buildSidewalkApron(s1StartIdx, s1StopIdx, -1, copaParkingLaneMat, 2.60, 0.0, 0.038, true),
-      // Copacabana -R Portuguese-wave building sidewalk: [-(halfRoadW + 6.40), -(halfRoadW + 2.60)] (3.80 m)
-      buildSidewalkApron(s1StartIdx, s1StopIdx, -1, copaApronMat, 3.80, 2.60, 0.095, true),
+      // Copacabana -R dedicated gray parallel-parking bay: [-(halfRoadW + 2.60), -halfRoadW] (2.60 m), cleanly opened at cross-streets
+      buildSidewalkApronWithCutouts(s1StartS, s1StopS, copaParkingLaneMat, 2.60, 0.0, 0.038, true, copaCrossStreetSpecs),
+      // Copacabana -R Portuguese-wave building sidewalk: [-(halfRoadW + 6.40), -(halfRoadW + 2.60)] (3.80 m), cleanly opened at cross-streets
+      buildSidewalkApronWithCutouts(s1StartS, s1StopS, copaApronMat, 3.80, 2.60, 0.095, true, copaCrossStreetSpecs),
       // Copacabana +R beachfront Portuguese-wave promenade: [halfRoadW + 2.43, halfRoadW + 7.63] (5.20 m)
       buildSidewalkApron(s1StartIdx, s1StopIdx, 1, copaApronMat, 5.20, 2.43, 0.095, true),
-      // Barra -R clean condo sidewalk (no bike lane on -R!) & +R beachfront walkway outside +R cycleway
-      buildSidewalkApron(s3StartIdx, s3StopIdx, -1, barraApronMat, 2.0, 0.0, 0.065, false),
+      // Barra -R clean condo sidewalk (2.0 m), cleanly opened at the 5 Barra access roads & +R beachfront walkway outside +R cycleway
+      buildSidewalkApronWithCutouts(s3StartS, s3StopS, barraApronMat, 2.0, 0.0, 0.065, false, barraCrossStreetSpecs),
       buildSidewalkApron(s3StartIdx, s3StopIdx, 1, barraApronMat, 1.8, 2.43, 0.075, true)
     );
 
@@ -4113,140 +4516,19 @@ export class RioWorld3D {
     );
 
     // ------------------------------------------------------------------------
-    // 5. SIDE TERRAIN SKIRTS (RIGHT: +wallHalfW -> +wallHalfW+38m | LEFT: -wallHalfW -> -wallHalfW-48m)
-    //    Drops cleanly below OCEAN_Y across Lagoon Bridge [5100..5500] so open water surrounds both sides
+    // 5. CONTINUOUS CONTINENTAL HEIGHTFIELD TERRAIN (SINGLE DRAW CALL, VERTEX COLORS)
+    //    Replaces legacy left/right terrain skirts, Tijuca ridge strips & segmented tunnel shells
     // ------------------------------------------------------------------------
-    const buildTerrainSkirt = (side: -1 | 1): THREE.Mesh => {
-      const strip = buildStripFromSamples(
-        WORLD_RING_COUNT,
-        false,
-        true,
-        (i, pos, norm, uv, colors, _p0, u0) => {
-          const f = frames[i];
-          const s = i === WORLD_SEGMENTS ? RIO_SPLINE_LENGTH_METERS : f.s;
-          const v = s / SKIRT_UV_REPEAT_M;
-
-          const inS2 =
-            smoothstep(RIO_SECTOR_1_END - 130, RIO_SECTOR_1_END + 130, s) *
-            (1 - smoothstep(RIO_SECTOR_2_END - 140, RIO_SECTOR_2_END + 140, s));
-          const inS3 =
-            smoothstep(RIO_SECTOR_2_END - 140, RIO_SECTOR_2_END + 140, s) *
-            (1 - smoothstep(6940, 7200, s));
-          const inS1 = Math.max(0, 1 - inS2 - inS3);
-          const bridgeMask = getBridgeMask(s);
-          const tunFactor = getRioTunnelFactor(s);
-          const tunClear = smoothstep(0.02, 0.25, tunFactor);
-
-          const cOffset = i * 6;
-          if (side > 0) {
-            // Right skirt: grounded under beach/promenade outside tunnels, plunging continuously to y = -13.0 m (<= -12 m)
-            // Keep outerLat wide across bridge approaches (4950..5750 m) while smoothly submerging underwater (zero headland tear!)
-            const baseInnerLatR = f.wallHalfW - 0.15 + tunClear * 12.2;
-            const innerLat =
-              baseInnerLatR * (1 - bridgeMask) + (f.halfRoadW - 0.15) * bridgeMask;
-            const outerLat = f.wallHalfW + 52.0 + inS2 * 12.0;
-            const innerY = (f.posY - 0.18 - tunClear * 1.5) * (1 - bridgeMask) + -11.5 * bridgeMask;
-            const outerDropWorldY = -13.0;
-
-            const pIn = i * 6;
-            pos[pIn] = f.posX + f.rightX * innerLat;
-            pos[pIn + 1] = innerY;
-            pos[pIn + 2] = f.posZ + f.rightZ * innerLat;
-
-            pos[pIn + 3] = f.posX + f.rightX * outerLat;
-            pos[pIn + 4] = outerDropWorldY;
-            pos[pIn + 5] = f.posZ + f.rightZ * outerLat;
-
-            norm[pIn] = f.upX;
-            norm[pIn + 1] = f.upY;
-            norm[pIn + 2] = f.upZ;
-            norm[pIn + 3] = f.upX;
-            norm[pIn + 4] = f.upY;
-            norm[pIn + 5] = f.upZ;
-
-            if (colors) {
-              // Inner edge: golden sand in S1, mossy slate/granite in S2, grass/sand in S3
-              colors[cOffset] = inS1 * 0.94 + inS2 * 0.28 + inS3 * 0.32;
-              colors[cOffset + 1] = inS1 * 0.85 + inS2 * 0.44 + inS3 * 0.56;
-              colors[cOffset + 2] = inS1 * 0.58 + inS2 * 0.30 + inS3 * 0.28;
-              // Outer edge: wet shoreline sand in S1/S3, granite/forest in S2
-              colors[cOffset + 3] = inS1 * 0.84 + inS2 * 0.24 + inS3 * 0.82;
-              colors[cOffset + 4] = inS1 * 0.75 + inS2 * 0.38 + inS3 * 0.72;
-              colors[cOffset + 5] = inS1 * 0.5 + inS2 * 0.26 + inS3 * 0.48;
-            }
-          } else {
-            // Left skirt: flush under curb/sidewalk outside tunnels, submerged cleanly to -13.0 m across Lagoon Bridge
-            const baseInnerLatL = f.wallHalfW - 0.15 + tunClear * 12.2;
-            const urbanReach = 48.0 + (inS1 + inS3) * 60.0;
-            const outerLat = -(f.wallHalfW + urbanReach);
-            const innerLat = -(
-              baseInnerLatL * (1 - bridgeMask) +
-              (f.halfRoadW - 0.15) * bridgeMask
-            );
-            // Smooth natural climb into Tijuca mountain ridge starting AFTER clearing the Tunnel 1 exit curve (s >= 2785m)
-            const s2RidgeClimb = smoothstep(2785, 2920, s);
-            const outerY =
-              (f.posY - 0.22 * (1 - inS2) + 14.5 * inS2 * s2RidgeClimb) * (1 - bridgeMask) +
-              -13.0 * bridgeMask;
-            const innerY = (f.posY - 0.16 - tunClear * 1.5) * (1 - bridgeMask) + -11.5 * bridgeMask;
-
-            const pIn = i * 6;
-            pos[pIn] = f.posX + f.rightX * outerLat;
-            pos[pIn + 1] = outerY;
-            pos[pIn + 2] = f.posZ + f.rightZ * outerLat;
-
-            pos[pIn + 3] = f.posX + f.rightX * innerLat;
-            pos[pIn + 4] = innerY;
-            pos[pIn + 5] = f.posZ + f.rightZ * innerLat;
-
-            norm[pIn] = f.upX;
-            norm[pIn + 1] = f.upY;
-            norm[pIn + 2] = f.upZ;
-            norm[pIn + 3] = f.upX;
-            norm[pIn + 4] = f.upY;
-            norm[pIn + 5] = f.upZ;
-
-            if (colors) {
-              // Outer continent slope: urban concrete in S1/S3, granite rock + mossy rainforest ridge in S2
-              colors[cOffset] = inS1 * 0.72 + inS2 * 0.32 + inS3 * 0.68;
-              colors[cOffset + 1] = inS1 * 0.73 + inS2 * 0.46 + inS3 * 0.69;
-              colors[cOffset + 2] = inS1 * 0.71 + inS2 * 0.30 + inS3 * 0.62;
-              // Inner edge near shoulder: exposed granite + mossy base in S2
-              colors[cOffset + 3] = inS1 * 0.78 + inS2 * 0.42 + inS3 * 0.76;
-              colors[cOffset + 4] = inS1 * 0.82 + inS2 * 0.52 + inS3 * 0.80;
-              colors[cOffset + 5] = inS1 * 0.78 + inS2 * 0.36 + inS3 * 0.72;
-            }
-          }
-
-          uv[u0] = 0;
-          uv[u0 + 1] = v;
-          uv[u0 + 2] = 1;
-          uv[u0 + 3] = v;
-        }
-      );
-
-      // Stitch normals smoothly across s=0/7500 seam
-      const normAttr = strip.geometry.attributes.normal as THREE.BufferAttribute;
-      for (let k = 0; k < 2; k++) {
-        const iStart = k;
-        const iEnd = WORLD_SEGMENTS * 2 + k;
-        const nx = (normAttr.getX(iStart) + normAttr.getX(iEnd)) * 0.5;
-        const ny = (normAttr.getY(iStart) + normAttr.getY(iEnd)) * 0.5;
-        const nz = (normAttr.getZ(iStart) + normAttr.getZ(iEnd)) * 0.5;
-        const len = Math.max(1e-6, Math.hypot(nx, ny, nz));
-        normAttr.setXYZ(iStart, nx / len, ny / len, nz / len);
-        normAttr.setXYZ(iEnd, nx / len, ny / len, nz / len);
-      }
-
-      const mesh = new THREE.Mesh(
-        this.trackGeo(strip.geometry),
-        side > 0 ? rightSkirtMat : leftSkirtMat
-      );
-      mesh.renderOrder = -1;
-      return mesh;
-    };
-
-    this.group.add(buildTerrainSkirt(-1), buildTerrainSkirt(1));
+    const continentalTerrain = createRioContinentalTerrain({
+      oceanY: OCEAN_Y,
+      tunnels: RIO_TUNNEL_RANGES,
+      bridgeStartS: RIO_BRIDGE_START_S,
+      bridgeEndS: RIO_BRIDGE_END_S,
+    });
+    this.trackGeo(continentalTerrain.geometry);
+    this.trackMat(continentalTerrain.material);
+    this.trackTex(continentalTerrain.texture);
+    this.group.add(continentalTerrain.mesh);
 
     // ------------------------------------------------------------------------
     // 6. STATIC WORLD OCEAN (32,000 x 32,000 m, RADIUS = 16,000 m AT y = -1.35 m CENTERED ON CIRCUIT)
@@ -4290,10 +4572,11 @@ export class RioWorld3D {
         new THREE.MeshStandardMaterial({
           map: this.oceanTex,
           color: 0x0ea5e9,
-          roughness: 0.24,
-          metalness: 0.34,
+          roughness: 0.45,
+          metalness: 0.10,
+          envMapIntensity: 0.35,
           emissive: 0x0369a1,
-          emissiveIntensity: 0.16,
+          emissiveIntensity: 0.06,
           fog: true,
         }),
         0.46,
@@ -4308,7 +4591,7 @@ export class RioWorld3D {
     oceanMesh.receiveShadow = false;
     this.group.add(oceanMesh);
 
-    // 6b. Lightweight Procedural Sky Cloud Canopy + 18 Instanced Horizon Cloud Banks (zero heavy shader, slow drift in update())
+    // 6b. Lightweight Procedural Sky Cloud Canopy + 18 Instanced Horizon Cloud Banks (radial zenith fade removes polar UV pinch)
     this.skyCloudTex = this.trackTex(createSkyCloudTexture());
     const softMistTex = this.trackTex(createSoftMistTexture());
     this.skyCloudMat = this.trackMat(
@@ -4322,8 +4605,36 @@ export class RioWorld3D {
         side: THREE.BackSide,
       })
     );
+    this.skyCloudMat.customProgramCacheKey = () => 'rio_skycloud_zenith_fade_v2';
+    this.skyCloudMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vCloudSphereDir;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vCloudSphereDir = vec3(position.x / 1.18, position.y / 0.42, position.z / 1.18);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vCloudSphereDir;`
+        )
+        .replace(
+          '#include <alphamap_fragment>',
+          `#include <alphamap_fragment>
+          float cloudElev = normalize(vCloudSphereDir).y;
+          float zenithFade = 1.0 - smoothstep(0.62, 0.86, cloudElev);
+          float horizonFade = smoothstep(0.32, 0.44, cloudElev);
+          diffuseColor.a *= zenithFade * horizonFade;`
+        );
+    };
     const skyCloudDomeGeom = this.trackGeo(
-      new THREE.SphereGeometry(1850, 24, 10, 0, Math.PI * 2, 0, Math.PI * 0.40)
+      new THREE.SphereGeometry(1850, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.40)
     );
     skyCloudDomeGeom.scale(1.18, 0.42, 1.18);
     const skyCloudDome = new THREE.Mesh(skyCloudDomeGeom, this.skyCloudMat);
@@ -4450,21 +4761,6 @@ export class RioWorld3D {
       return { x: lx, z: lz, minDist };
     };
 
-    const massifBaseMat = this.trackMat(
-      applyHorizonFog(
-        new THREE.MeshStandardMaterial({
-          color: 0x284426,
-          roughness: 0.92,
-          metalness: 0.0,
-          emissive: 0x101d10,
-          emissiveIntensity: 0.12,
-          flatShading: true,
-          fog: true,
-        }),
-        0.46,
-        0.90
-      )
-    );
     // Organic procedural granite + climbing Atlantic forest CanvasTexture shared by Corcovado & Pão de Açúcar
     const rioRockForestTex = this.trackTex(createRioGraniteForestTexture());
     const massifMat = this.trackMat(
@@ -4604,20 +4900,13 @@ export class RioWorld3D {
     const corcovadoGroup = new THREE.Group();
     corcovadoGroup.position.set(corcovadoPos.x, 0, corcovadoPos.z);
 
-    // Wide flared bedrock & forest foundation apron spanning world y = -60.0 m to +14.0 m (ocean-matched fog blend)
-    const corcSubBase = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(185, 295, 74, 12)),
-      massifBaseMat
-    );
-    corcSubBase.position.set(0, corcovadoBaseY + 37.0, 0);
-    corcovadoGroup.add(corcSubBase);
-
-    // Sheer steep Corcovado granite peak rising from buried -60m base to flat 232m summit terrace
+    // Sheer steep Corcovado granite peak sloping continuously into the sea down to world y = -60 m (zero flat plinth shelf)
     const corcPeakGeom = this.trackGeo(
       buildFacetedPeakLathe(
         [
-          [184, corcovadoBaseY],
-          [156, 8],
+          [248, corcovadoBaseY],
+          [194, -4],
+          [156, 16],
           [116, 62],
           [82, 118],
           [56, 166],
@@ -4652,19 +4941,36 @@ export class RioWorld3D {
       corcovadoGroup.add(bm);
     }
 
-    // Forested Tijuca lower shoulders & foothills firmly buried at world y = -60 m
+    // Forested Tijuca organic lower shoulders & foothills sloping directly into sea down to world y = -60 m
     const corcFoothillSpecs = [
-      { x: massifPos.x - corcovadoPos.x, z: massifPos.z - corcovadoPos.z, rTop: 82, rBot: 232, h: 164, sx: 1.25, sz: 1.12, ry: 0.3 },
-      { x: -58, z: 46, rTop: 68, rBot: 190, h: 156, sx: 1.16, sz: 1.04, ry: 1.2 },
-      { x: 52, z: -56, rTop: 62, rBot: 180, h: 146, sx: 1.08, sz: 1.18, ry: -0.9 },
-      { x: -18, z: -48, rTop: 72, rBot: 196, h: 168, sx: 1.12, sz: 1.08, ry: 2.1 },
+      { x: massifPos.x - corcovadoPos.x, z: massifPos.z - corcovadoPos.z, rBot: 262, topY: 104, sx: 1.25, sz: 1.12, ry: 0.3, seed: 31 },
+      { x: -58, z: 46, rBot: 218, topY: 96, sx: 1.16, sz: 1.04, ry: 1.2, seed: 37 },
+      { x: 52, z: -56, rBot: 206, topY: 86, sx: 1.08, sz: 1.18, ry: -0.9, seed: 41 },
+      { x: -18, z: -48, rBot: 224, topY: 108, sx: 1.12, sz: 1.08, ry: 2.1, seed: 43 },
     ];
     for (let i = 0; i < corcFoothillSpecs.length; i++) {
       const fh = corcFoothillSpecs[i];
-      const fg = this.trackGeo(new THREE.CylinderGeometry(fh.rTop, fh.rBot, fh.h, 8, 1));
+      const fg = this.trackGeo(
+        buildFacetedPeakLathe(
+          [
+            [fh.rBot, corcovadoBaseY],
+            [fh.rBot * 0.78, -6],
+            [fh.rBot * 0.56, fh.topY * 0.38],
+            [fh.rBot * 0.32, fh.topY * 0.78],
+            [0.01, fh.topY],
+          ],
+          9,
+          0.12,
+          -0.08,
+          0.0,
+          0.0,
+          corcovadoBaseY,
+          fh.seed
+        )
+      );
       fg.scale(fh.sx, 1, fh.sz);
       const fm = new THREE.Mesh(fg, massifMat);
-      fm.position.set(fh.x, corcovadoBaseY + fh.h * 0.5, fh.z);
+      fm.position.set(fh.x, 0, fh.z);
       fm.rotation.y = fh.ry;
       corcovadoGroup.add(fm);
     }
@@ -4676,6 +4982,25 @@ export class RioWorld3D {
       obj.frustumCulled = false;
     });
     this.group.add(corcovadoGroup);
+
+    // 7a-bis. Complexo Morro do Sumaré (5 Torres de Telecom/TV + Sites Técnicos + 2 Torres de Energia + Balizadores)
+    //         Ancorado diretamente na cota real do terreno continental via sampleHeight(x, z), 4 draw calls estáticos
+    const sumareComplex = createMorroDoSumareComplex({
+      sampleTerrainHeight: continentalTerrain.sampleHeight,
+      sampleSignedTrackDist: continentalTerrain.sampleSignedTrackDist,
+      corcovadoX: corcovadoPos.x,
+      corcovadoZ: corcovadoPos.z,
+    });
+    for (let i = 0; i < sumareComplex.geometries.length; i++) {
+      this.trackGeo(sumareComplex.geometries[i]);
+    }
+    for (let i = 0; i < sumareComplex.materials.length; i++) {
+      this.trackMat(sumareComplex.materials[i]);
+    }
+    for (let i = 0; i < sumareComplex.textures.length; i++) {
+      this.trackTex(sumareComplex.textures[i]);
+    }
+    this.group.add(sumareComplex.group);
 
     // Pre-compute Cristo sightline yaw so peak-framing clouds sit behind/around Corcovado without obscuring Cristo Redentor
     const cristoBaseY = corcovadoPlateauY - 0.20;
@@ -4905,13 +5230,13 @@ export class RioWorld3D {
     paoGroup.position.set(paoPos.x, 0, paoPos.z);
     paoGroup.rotation.y = -0.52;
 
-    // 1. Pão de Açúcar: asymmetric bulging convex pinkish-gray granite monolith (#726d6a, LatheGeometry)
+    // 1. Pão de Açúcar: asymmetric bulging convex pinkish-gray granite monolith (#726d6a, LatheGeometry buried to -60 m)
     const paoMonolithGeom = this.trackGeo(
       buildFacetedPeakLathe(
         [
-          [112, paoBaseY],
-          [94, 4],
-          [78, 44],
+          [138, paoBaseY],
+          [102, -4],
+          [84, 34],
           [68, 92],
           [58, 138],
           [42, 174],
@@ -4933,14 +5258,14 @@ export class RioWorld3D {
     );
     const paoMonolith = new THREE.Mesh(paoMonolithGeom, paoGraniteMat);
 
-    // Forested coastal collar hugging Pão de Açúcar's lower flanks (buried to y = -34 m)
+    // Forested coastal collar hugging Pão de Açúcar's lower flanks (sloping continuously into sea down to y = -60 m)
     const paoCollarGeom = this.trackGeo(
       buildFacetedPeakLathe(
         [
-          [138, paoBaseY],
-          [122, -4],
-          [102, 22],
-          [82, 46],
+          [178, paoBaseY],
+          [138, -6],
+          [108, 20],
+          [84, 46],
           [62, 58],
         ],
         12,
@@ -4954,15 +5279,15 @@ export class RioWorld3D {
     );
     const paoCollar = new THREE.Mesh(paoCollarGeom, urcaForestMat);
 
-    // 2. Morro da Urca: broader vegetated hill (H_urca = 118 m = 0.56 * H_pao) + summit cable-car station
+    // 2. Morro da Urca: broader vegetated hill (H_urca = 118 m = 0.56 * H_pao) sloping continuously to y = -60 m
     const urcaX = -124;
     const urcaZ = 42;
     const urcaGeom = this.trackGeo(
       buildFacetedPeakLathe(
         [
-          [128, paoBaseY],
-          [112, 0],
-          [94, 38],
+          [166, paoBaseY],
+          [128, -4],
+          [96, 38],
           [74, 74],
           [48, 102],
           [24, urcaSummitY],
@@ -4996,21 +5321,29 @@ export class RioWorld3D {
     paoStation.position.set(-14, paoSummitY - 6.5, 5.0);
     paoStation.rotation.y = -0.32;
 
-    // 3. Connecting Saddle Ridge (Sela) organically fusing Morro da Urca & Pão de Açúcar down to y = -60 m
-    const saddleGeom = this.trackGeo(new THREE.CylinderGeometry(38, 84, 112, 8));
+    // 3. Connecting Saddle Ridge (Sela) organically fusing Morro da Urca & Pão de Açúcar down to y = -60 m (zero flat plinth shelf)
+    const saddleGeom = this.trackGeo(
+      buildFacetedPeakLathe(
+        [
+          [122, paoBaseY],
+          [96, -4],
+          [68, 28],
+          [38, 48],
+          [0.01, 56],
+        ],
+        10,
+        0.10,
+        -0.08,
+        0.0,
+        0.0,
+        paoBaseY,
+        79
+      )
+    );
     saddleGeom.scale(1.55, 1.0, 0.85);
     const saddleMesh = new THREE.Mesh(saddleGeom, urcaForestMat);
-    saddleMesh.position.set(urcaX * 0.52, paoBaseY + 56, urcaZ * 0.52);
+    saddleMesh.position.set(urcaX * 0.52, 0, urcaZ * 0.52);
     saddleMesh.rotation.y = -0.32;
-
-    // Continuous flared submerged-to-shoreline coastal foundation apron unifying Pão de Açúcar + Urca (y = -60..+14 m)
-    const paoSubBase = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(165, 265, 74, 12)),
-      massifBaseMat
-    );
-    paoSubBase.scale.set(1.42, 1.0, 0.96);
-    paoSubBase.position.set(-58, paoBaseY + 37.0, 18);
-    paoSubBase.rotation.y = -0.32;
 
     // 4. Lightweight Bondinho: 2 ultra-thin steel cable spans (single LineSegments) + 2 static cabins
     const cableSegs = 8;
@@ -5074,7 +5407,7 @@ export class RioWorld3D {
       paoGroup.add(cabin);
     }
 
-    paoGroup.add(paoSubBase, paoMonolith, paoCollar, urcaMesh, urcaCliff, urcaStation, paoStation, saddleMesh, cableLines);
+    paoGroup.add(paoMonolith, paoCollar, urcaMesh, urcaCliff, urcaStation, paoStation, saddleMesh, cableLines);
     paoGroup.traverse((obj) => {
       obj.castShadow = false;
       obj.receiveShadow = false;
@@ -5126,15 +5459,7 @@ export class RioWorld3D {
     doisGroup.position.set(doisPos.x, -14, doisPos.z);
     doisGroup.rotation.y = 0.42;
 
-    // Wide flared bedrock & forest foundation apron spanning world y = -60.0 m to +14.0 m (ocean-matched fog blend)
-    const doisPlinth = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(148, 250, 74, 12)),
-      massifBaseMat
-    );
-    doisPlinth.scale.set(1.55, 1.0, 1.02);
-    doisPlinth.position.set(38, -9, 10);
-
-    // 5 asymmetric tilted granite blocks deeply seated into the submerged coastal plinth
+    // 5 asymmetric tilted granite blocks deeply seated into the submerged coastal slopes (world y_base <= -21.9 m)
     const irmaoMaior = makeRockCrag(54, 1.05, 2.02, 0.78, 0.06, 0.25, -0.14, doisGraniteMat);
     irmaoMaior.position.set(-6, 74, 0);
     const irmaoWestButtress = makeRockCrag(46, 1.15, 1.38, 0.84, -0.1, 0.85, 0.2, doisGraniteMat);
@@ -5146,16 +5471,47 @@ export class RioWorld3D {
     const irmaoEastButtress = makeRockCrag(38, 1.18, 1.14, 0.82, 0.12, 0.4, -0.22, doisGraniteMat);
     irmaoEastButtress.position.set(116, 30, 22);
 
-    // 3 broad overlapping forested foothill shoulders with widest equators submerged below OCEAN_Y
-    const doisBaseW = makeRockCrag(92, 1.35, 0.5, 0.92, 0.05, 0.3, -0.08, massifMat);
-    doisBaseW.position.set(-22, 6, 4);
-    const doisBaseC = makeRockCrag(98, 1.48, 0.48, 0.88, -0.04, -0.5, 0.06, massifMat);
-    doisBaseC.position.set(40, 4, 10);
-    const doisBaseE = makeRockCrag(84, 1.26, 0.48, 0.9, 0.07, 0.9, -0.05, massifMat);
-    doisBaseE.position.set(96, 4, 18);
+    // 3 continuous organic forested foothill slopes plunging straight into sea down to local y = -46 m (world y = -60 m; zero flat plinth shelf)
+    const doisBaseLocalY = -46.0;
+    const makeDoisFoothill = (
+      rBot: number,
+      topY: number,
+      sx: number,
+      sz: number,
+      x: number,
+      z: number,
+      ry: number,
+      seed: number
+    ): THREE.Mesh => {
+      const g = this.trackGeo(
+        buildFacetedPeakLathe(
+          [
+            [rBot, doisBaseLocalY],
+            [rBot * 0.78, 8],
+            [rBot * 0.56, topY * 0.58],
+            [rBot * 0.30, topY * 0.86],
+            [0.01, topY],
+          ],
+          10,
+          0.14,
+          -0.09,
+          0.0,
+          0.0,
+          doisBaseLocalY,
+          seed
+        )
+      );
+      g.scale(sx, 1, sz);
+      const m = new THREE.Mesh(g, massifMat);
+      m.position.set(x, 0, z);
+      m.rotation.y = ry;
+      return m;
+    };
+    const doisBaseW = makeDoisFoothill(164, 56, 1.28, 0.96, -24, 4, 0.3, 107);
+    const doisBaseC = makeDoisFoothill(176, 52, 1.38, 0.92, 40, 10, -0.5, 113);
+    const doisBaseE = makeDoisFoothill(152, 50, 1.22, 0.94, 98, 18, 0.9, 127);
 
     doisGroup.add(
-      doisPlinth,
       irmaoMaior,
       irmaoWestButtress,
       irmaoSaddle,
@@ -5198,25 +5554,51 @@ export class RioWorld3D {
     gaveaGroup.position.set(gaveaPos.x, -16, gaveaPos.z);
     gaveaGroup.rotation.y = 0.28;
 
-    // Wide flared bedrock & forest foundation apron spanning world y = -60.0 m to +14.0 m (rises +15.35 m above OCEAN_Y into foothills; zero undercut!)
-    const gaveaPlinth = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(176, 275, 74, 12)),
-      massifBaseMat
-    );
-    gaveaPlinth.scale.set(1.24, 1.0, 1.05);
-    gaveaPlinth.position.set(6, -7, 4);
+    // Two broad continuous forested foothill slopes plunging directly into sea down to local y = -44 m (world y = -60 m; zero flat plinth shelf)
+    const gaveaBaseLocalY = -44.0;
+    const makeGaveaFoothill = (
+      rBot: number,
+      topY: number,
+      sx: number,
+      sz: number,
+      x: number,
+      z: number,
+      ry: number,
+      seed: number
+    ): THREE.Mesh => {
+      const g = this.trackGeo(
+        buildFacetedPeakLathe(
+          [
+            [rBot, gaveaBaseLocalY],
+            [rBot * 0.78, 10],
+            [rBot * 0.56, topY * 0.54],
+            [rBot * 0.30, topY * 0.84],
+            [0.01, topY],
+          ],
+          10,
+          0.13,
+          -0.08,
+          0.0,
+          0.0,
+          gaveaBaseLocalY,
+          seed
+        )
+      );
+      g.scale(sx, 1, sz);
+      const m = new THREE.Mesh(g, massifMat);
+      m.position.set(x, 0, z);
+      m.rotation.y = ry;
+      return m;
+    };
+    const gaveaFootW = makeGaveaFoothill(196, 94, 1.32, 0.98, -46, 8, 0.35, 131);
+    const gaveaFootE = makeGaveaFoothill(184, 88, 1.26, 0.94, 58, -4, -0.45, 137);
 
-    // Two broad forested foothill shoulders anchoring the granite cliff massif
-    const gaveaFootW = makeRockCrag(112, 1.38, 0.62, 0.96, 0.05, 0.35, -0.07, massifMat);
-    gaveaFootW.position.set(-46, 26, 8);
-    const gaveaFootE = makeRockCrag(104, 1.32, 0.58, 0.92, -0.04, -0.45, 0.06, massifMat);
-    gaveaFootE.position.set(58, 22, -4);
-
-    // Steep faceted vertical granite monolith shaft supporting the iconic flat horizontal tabletop plateau
-    const gaveaShaftGeom = this.trackGeo(new THREE.CylinderGeometry(68, 94, 132, 7, 1));
+    // Steep faceted vertical granite monolith shaft buried down to local y = -44 m (world y = -60 m) supporting the flat tabletop plateau
+    const gaveaShaftH = 170 - gaveaBaseLocalY; // 214 m (-44..+170 local => -60..+154 world)
+    const gaveaShaftGeom = this.trackGeo(new THREE.CylinderGeometry(68, 114, gaveaShaftH, 7, 1));
     gaveaShaftGeom.scale(1.28, 1.0, 0.90);
     const gaveaShaft = new THREE.Mesh(gaveaShaftGeom, gaveaMat);
-    gaveaShaft.position.set(0, 104, 0);
+    gaveaShaft.position.set(0, gaveaBaseLocalY + gaveaShaftH * 0.5, 0);
     gaveaShaft.rotation.y = 0.18;
 
     // Prismatic flat-topped horizontal tabletop mesa slab (unmistakable flat skyline profile)
@@ -5233,27 +5615,29 @@ export class RioWorld3D {
     gaveaMesaCap.position.set(2, 189, -2);
     gaveaMesaCap.rotation.y = 0.18;
 
-    // 3 stepped asymmetric faceted rock buttresses below the mesa cliffs
-    const gaveaButtressWGeom = this.trackGeo(new THREE.CylinderGeometry(40, 66, 98, 6, 1));
+    // 3 stepped asymmetric faceted rock buttresses below the mesa cliffs (anchored down to local y = -44 m -> world y = -60 m)
+    const gaveaButWH = 123 - gaveaBaseLocalY;
+    const gaveaButtressWGeom = this.trackGeo(new THREE.CylinderGeometry(40, 82, gaveaButWH, 6, 1));
     gaveaButtressWGeom.scale(1.12, 1.0, 0.88);
     const gaveaButtressW = new THREE.Mesh(gaveaButtressWGeom, gaveaMat);
-    gaveaButtressW.position.set(-58, 74, 10);
+    gaveaButtressW.position.set(-58, gaveaBaseLocalY + gaveaButWH * 0.5, 10);
     gaveaButtressW.rotation.set(0.03, 0.42, 0.06);
 
-    const gaveaButtressEGeom = this.trackGeo(new THREE.CylinderGeometry(38, 60, 108, 6, 1));
+    const gaveaButEH = 136 - gaveaBaseLocalY;
+    const gaveaButtressEGeom = this.trackGeo(new THREE.CylinderGeometry(38, 76, gaveaButEH, 6, 1));
     gaveaButtressEGeom.scale(1.08, 1.0, 0.90);
     const gaveaButtressE = new THREE.Mesh(gaveaButtressEGeom, gaveaMat);
-    gaveaButtressE.position.set(56, 82, -8);
+    gaveaButtressE.position.set(56, gaveaBaseLocalY + gaveaButEH * 0.5, -8);
     gaveaButtressE.rotation.set(-0.02, -0.52, -0.05);
 
-    const gaveaButtressSGeom = this.trackGeo(new THREE.CylinderGeometry(34, 56, 80, 6, 1));
+    const gaveaButSH = 100 - gaveaBaseLocalY;
+    const gaveaButtressSGeom = this.trackGeo(new THREE.CylinderGeometry(34, 70, gaveaButSH, 6, 1));
     gaveaButtressSGeom.scale(1.16, 1.0, 0.84);
     const gaveaButtressS = new THREE.Mesh(gaveaButtressSGeom, gaveaMat);
-    gaveaButtressS.position.set(6, 60, 44);
+    gaveaButtressS.position.set(6, gaveaBaseLocalY + gaveaButSH * 0.5, 44);
     gaveaButtressS.rotation.set(0.06, 0.14, -0.03);
 
     gaveaGroup.add(
-      gaveaPlinth,
       gaveaFootW,
       gaveaFootE,
       gaveaShaft,
@@ -5322,28 +5706,55 @@ export class RioWorld3D {
       islG.position.set(pos.x, OCEAN_Y - 5.5, pos.z);
       islG.rotation.y = sp.yaw;
 
-      const mainRock = makeRockCrag(
-        48,
-        1.55 * sp.scaleX,
-        0.62 * sp.scaleY,
-        0.95,
-        0.04,
-        0.3 * i,
-        -0.06,
-        horizonRockMat
+      // Continuous outward-flaring rock islands deeply buried to local y = -24.0 m (world y_base = -30.85 m = OCEAN_Y - 29.5 m)
+      const islBaseLocalY = -24.0;
+      const mainPeakY = 32.0 * sp.scaleY;
+      const mainRockGeom = this.trackGeo(
+        buildFacetedPeakLathe(
+          [
+            [72, islBaseLocalY],
+            [58, 2.0],
+            [42, mainPeakY * 0.56],
+            [22, mainPeakY * 0.86],
+            [0.01, mainPeakY],
+          ],
+          10,
+          0.16,
+          -0.10,
+          0.0,
+          0.0,
+          islBaseLocalY,
+          149 + i * 13
+        )
       );
-      mainRock.position.set(0, 3.0 * sp.scaleY, 0);
-      const sideRock = makeRockCrag(
-        36,
-        1.28 * sp.scaleX,
-        0.54 * sp.scaleY,
-        0.88,
-        -0.05,
-        0.9 + i,
-        0.08,
-        horizonRockMat
+      mainRockGeom.scale(1.42 * sp.scaleX, 1.0, 0.92);
+      const mainRock = new THREE.Mesh(mainRockGeom, horizonRockMat);
+      mainRock.rotation.y = 0.3 * i;
+
+      const sidePeakY = 21.5 * sp.scaleY;
+      const sideRockGeom = this.trackGeo(
+        buildFacetedPeakLathe(
+          [
+            [54, islBaseLocalY],
+            [44, 1.0],
+            [30, sidePeakY * 0.58],
+            [14, sidePeakY * 0.86],
+            [0.01, sidePeakY],
+          ],
+          9,
+          -0.14,
+          0.10,
+          0.0,
+          0.0,
+          islBaseLocalY,
+          173 + i * 17
+        )
       );
-      sideRock.position.set(42 * sp.scaleX, 1.2 * sp.scaleY, 12);
+      sideRockGeom.scale(1.24 * sp.scaleX, 1.0, 0.86);
+      const sideRock = new THREE.Mesh(sideRockGeom, horizonRockMat);
+      sideRock.position.set(42 * sp.scaleX, 0, 12);
+      sideRock.rotation.y = 0.9 + i;
+
       const greenCap = makeRockCrag(
         38,
         1.32 * sp.scaleX,
@@ -5609,9 +6020,9 @@ export class RioWorld3D {
     const almondPlacements: Array<{ s: number; x: number; y: number; z: number; rotY: number; scale: number; colorHex: number }> = [];
     const treePitPlacements: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
 
-    // Sector 1: Amendoeiras seated cleanly on -R building sidewalk (lat = -(halfRoadW + 5.00 m), clear of parking bay & facades)
+    // Sector 1: Amendoeiras seated cleanly on -R building sidewalk (lat = -(halfRoadW + 5.00 m), clear of parking bay, facades & cross-street mouths)
     for (let s = 65; s <= 2360; s += 75) {
-      if (isNearTunnel(s, 28) || (s >= 470 && s <= 630)) continue;
+      if (isNearTunnel(s, 28) || (s >= 470 && s <= 630) || isInCrossStreetMouth(s, 2.2, 'copa')) continue;
       const f = sampleAt(s);
       const latL = -(f.halfRoadW + 5.00);
       const col = almondPalette[Math.floor(hash01(s * 1.7) * almondPalette.length) % almondPalette.length];
@@ -5635,6 +6046,7 @@ export class RioWorld3D {
       });
     }
     for (const s of [7265, 7345, 7425]) {
+      if (isInCrossStreetMouth(s, 2.2, 'copa')) continue;
       const f = sampleAt(s);
       const latL = -(f.halfRoadW + 5.00);
       const col = almondPalette[Math.floor(hash01(s * 1.7) * almondPalette.length) % almondPalette.length];
@@ -5658,11 +6070,12 @@ export class RioWorld3D {
       });
     }
 
-    // Sector 3: Amendoeiras on Barra verge with square concrete+soil tree pits
+    // Sector 3: Amendoeiras on Barra verge with square concrete+soil tree pits (clear of Barra -R access roads)
     for (let s = 5570; s <= 6870; s += 95) {
       if (isNearTunnel(s, 28) || isOnBridge(s, 25) || (s >= 6120 && s <= 6680)) continue;
       const f = sampleAt(s);
       const onRight = hash01(s * 1.2) > 0.45;
+      if (!onRight && isInCrossStreetMouth(s, 3.6, 'barra')) continue;
       const lat = onRight ? f.wallHalfW + 5.0 : -(f.wallHalfW + 5.0);
       const col = almondPalette[Math.floor(hash01(s * 2.1) * almondPalette.length) % almondPalette.length];
       const wx = f.posX + f.rightX * lat;
@@ -5889,7 +6302,7 @@ export class RioWorld3D {
           groundY: palmSandY,
           sectorId: 1,
         });
-        if (Math.floor(s / 25) % 3 === 0) {
+        if (Math.floor(s / 25) % 3 === 0 && !isInCrossStreetMouth(s, 2.2, 'copa')) {
           const latL = -(fCheck.halfRoadW + 5.55);
           palmPlacements.push({
             s,
@@ -6370,7 +6783,7 @@ export class RioWorld3D {
       new THREE.MeshStandardMaterial({ color: 0xb6b2aa, roughness: 0.86, metalness: 0.0 })
     );
 
-    const crossStreetGeom = this.trackGeo(new THREE.PlaneGeometry(42.0, 1.0));
+    const crossStreetGeom = this.trackGeo(new THREE.PlaneGeometry(1.0, 1.0));
     crossStreetGeom.rotateX(-Math.PI / 2);
 
     type CopaBuildingItem = {
@@ -6400,6 +6813,7 @@ export class RioWorld3D {
       y: number;
       z: number;
       yaw: number;
+      depthLen: number;
       width: number;
     };
 
@@ -6413,6 +6827,7 @@ export class RioWorld3D {
     const copaMarqueeItems: CopaBoxPropItem[] = [];
     const copaSoffitItems: CopaBoxPropItem[] = [];
     const copaCrossStreets: CopaStreetItem[] = [];
+    const copaCrossSidewalks: CopaBoxPropItem[] = [];
     const copaCrossCurbs: CopaBoxPropItem[] = [];
 
     // Subtle per-type architectural tint variations (zero neon, realistic Copacabana masonry/plaster/glass tones)
@@ -6441,48 +6856,8 @@ export class RioWorld3D {
     const heightCycle: readonly number[] = [32, 42, 26, 38, 45, 29, 41, 25, 36, 46, 28, 39];
     const microSetbackCycle: readonly number[] = [0.0, 0.72, 0.28, 1.12, 0.46];
 
-    // Deterministic urban blocks (27 blocks, 68..84 m) & cross-streets (28 streets, 10.8..11.8 m, depth 42 m)
+    // Uses unified blocksPlan (27 blocks) & copaCrossStreetSpecs (28 cross-streets) defined above
     // Preserves Copacabana Palace [468..632 m] and stays strictly clear of Tunnel 1 [2440..2740 m] & Tunnel 2 [6930..7210 m]
-    const blocksPlan: Array<{ startS: number; len: number }> = [];
-    const streetsPlan: Array<{ midS: number; width: number }> = [];
-
-    // Zona 1A (s = 30..467.5 m): 5 blocks + 5 cross-streets (including north flank of Copacabana Palace)
-    const zone1ALens = [76, 76, 78, 74, 77];
-    const zone1AStreets = [11.5, 11.0, 11.5, 11.0, 11.5];
-    let cursorS = 30.0;
-    for (let i = 0; i < zone1ALens.length; i++) {
-      blocksPlan.push({ startS: cursorS, len: zone1ALens[i] });
-      cursorS += zone1ALens[i];
-      const sw = zone1AStreets[i];
-      streetsPlan.push({ midS: cursorS + sw * 0.5, width: sw });
-      cursorS += sw;
-    }
-
-    // Zona 1B (s = 632.5..2382.6 m): south flank cross-street of Copacabana Palace + 20 blocks + 19 inter-block cross-streets
-    streetsPlan.push({ midS: 632.5 + 11.5 * 0.5, width: 11.5 });
-    const zone1BLens = [
-      76, 78, 74, 80, 72, 82, 76,
-      76, 78, 74, 80, 72, 82, 76,
-      76, 78, 74, 80, 72, 68,
-    ];
-    const zone1BStreetCycle = [11.5, 11.0, 11.8, 10.8, 11.4];
-    cursorS = 644.0;
-    for (let i = 0; i < zone1BLens.length; i++) {
-      blocksPlan.push({ startS: cursorS, len: zone1BLens[i] });
-      cursorS += zone1BLens[i];
-      if (i < zone1BLens.length - 1) {
-        const sw = zone1BStreetCycle[i % zone1BStreetCycle.length];
-        streetsPlan.push({ midS: cursorS + sw * 0.5, width: sw });
-        cursorS += sw;
-      }
-    }
-
-    // Zona 1C (s = 7252..7454.5 m): 3 cross-streets + 2 glued 84 m blocks after Tunnel Joatinga exit
-    streetsPlan.push({ midS: 7252.0 + 11.5 * 0.5, width: 11.5 });
-    blocksPlan.push({ startS: 7263.5, len: 84 });
-    streetsPlan.push({ midS: 7347.5 + 11.5 * 0.5, width: 11.5 });
-    blocksPlan.push({ startS: 7359.0, len: 84 });
-    streetsPlan.push({ midS: 7443.0 + 11.5 * 0.5, width: 11.5 });
 
     const pushRooftopVolumes = (
       s: number,
@@ -6611,52 +6986,123 @@ export class RioWorld3D {
       }
     }
 
-    // Real cross-streets (28 streets, 10.8..11.8 m wide, entering 42 m toward -R) + 56 granite corner curbs
-    for (let si = 0; si < streetsPlan.length; si++) {
-      const st = streetsPlan[si];
+    // Deep Copacabana cross-streets (28 streets, 10.8..11.8 m wide, real depth 50 m / 68 m into L = -R)
+    // Asphalt at y = yAsfalto - 0.015 (normal 0,+1,0), continuous flanking sidewalks at yCalcada = f.posY + 0.095,
+    // granite curbs & recessed lateral side-street facades closing both sides up to the d + 4 m backdrop facade
+    for (let si = 0; si < copaCrossStreetSpecs.length; si++) {
+      const st = copaCrossStreetSpecs[si];
       const f = sampleAt(st.midS);
       const yaw = headingYawFromFrame(f);
-      const latCenter = -(f.halfRoadW + 2.40 + 21.0); // spans -(halfRoadW + 2.40 m) to -(halfRoadW + 44.40 m)
-      copaCrossStreets.push({
-        s: st.midS,
-        x: f.posX + f.rightX * latCenter,
-        y: f.posY + 0.115,
-        z: f.posZ + f.rightZ * latCenter,
-        yaw,
-        width: st.width,
-      });
-
-      // Pair of granite corner curbs flanking each cross-street mouth along -R
-      const curbDepth = 36.0;
-      const curbLat = -(f.halfRoadW + 3.40 + curbDepth * 0.5);
       const tLen = Math.hypot(f.tangentX, f.tangentZ) || 1;
       const htx = f.tangentX / tLen;
       const htz = f.tangentZ / tLen;
+
+      // Cross-street asphalt tucked 0.18 m beneath main avenue edge, extending full depth + 2 m into L = -R
+      const mouthStartLat = -(f.halfRoadW - 0.18);
+      const mouthEndLat = -(f.halfRoadW + 2.60 + st.depth + 2.0);
+      const depthLen = mouthStartLat - mouthEndLat;
+      const latCenter = (mouthStartLat + mouthEndLat) * 0.5;
+      copaCrossStreets.push({
+        s: st.midS,
+        x: f.posX + f.rightX * latCenter,
+        y: f.posY - 0.015,
+        z: f.posZ + f.rightZ * latCenter,
+        yaw,
+        depthLen,
+        width: st.width,
+      });
+
+      // Continuous flanking sidewalks (2.20 m wide, top strictly at yCalcada = f.posY + 0.095) + granite curbs
+      const swStartLat = -(f.halfRoadW + 6.38); // abuts avenue -R Portuguese-wave sidewalk edge-to-edge (zero overlap)
+      const swEndLat = -(f.halfRoadW + 2.60 + st.depth + 2.0);
+      const swLen = swStartLat - swEndLat;
+      const swMidLat = (swStartLat + swEndLat) * 0.5;
+      const swWidth = 2.20;
+
+      const curbStartLat = -(f.halfRoadW + 2.60);
+      const curbEndLat = -(f.halfRoadW + 2.60 + st.depth + 1.0);
+      const curbLen = curbStartLat - curbEndLat;
+      const curbMidLat = (curbStartLat + curbEndLat) * 0.5;
+
       for (const sideSign of [-1, 1] as const) {
-        const edgeShift = sideSign * (st.width * 0.5 + 0.22);
+        const swShift = sideSign * (st.width * 0.5 + swWidth * 0.5);
+        copaCrossSidewalks.push({
+          s: st.midS,
+          x: f.posX + f.rightX * swMidLat + htx * swShift,
+          y: f.posY + 0.095 - 0.12,
+          z: f.posZ + f.rightZ * swMidLat + htz * swShift,
+          yaw,
+          sx: swLen,
+          sy: 0.24,
+          sz: swWidth,
+        });
+
+        const curbShift = sideSign * (st.width * 0.5 + 0.14);
         copaCrossCurbs.push({
           s: st.midS,
-          x: f.posX + f.rightX * curbLat + htx * edgeShift,
-          y: f.posY + 0.185,
-          z: f.posZ + f.rightZ * curbLat + htz * edgeShift,
+          x: f.posX + f.rightX * curbMidLat + htx * curbShift,
+          y: f.posY + 0.095 - 0.09,
+          z: f.posZ + f.rightZ * curbMidLat + htz * curbShift,
           yaw,
-          sx: curbDepth,
-          sy: 0.14,
-          sz: 0.44,
+          sx: curbLen,
+          sy: 0.20,
+          sz: 0.28,
         });
+
+        // Recessed lateral side-street facades beyond 1st-row building backs (latOff 29.8 m .. 2.60 + depth + 1.0 m)
+        // Skip the Copacabana Palace flank on the 2 Palace-bordering streets so zero geometry touches Palace grounds
+        if (Math.abs(st.midS - 461.75) < 1.0 && sideSign > 0) continue;
+        if (Math.abs(st.midS - 638.25) < 1.0 && sideSign < 0) continue;
+
+        const segCount = st.closure === 'deep' ? 3 : 2;
+        const latOffStart = 29.8;
+        const latOffEnd = 2.60 + st.depth + 1.2;
+        const segSpan = (latOffEnd - latOffStart) / segCount;
+        const latBldgW = 10.6;
+        const bldgShift = sideSign * (st.width * 0.5 + swWidth + 0.15 + latBldgW * 0.5);
+
+        for (let k = 0; k < segCount; k++) {
+          const segMidOff = latOffStart + (k + 0.5) * segSpan;
+          const bLat = -(f.halfRoadW + segMidOff);
+          const wx = f.posX + f.rightX * bLat + htx * bldgShift;
+          const wz = f.posZ + f.rightZ * bLat + htz * bldgShift;
+          const segDepthX = segSpan + 0.35; // slight overlap avoids thin curve slits
+          if (!isBuildingFootprintClearOfTunnels(wx, wz, yaw, segDepthX, latBldgW)) continue;
+
+          const seed = st.midS * 0.71 + si * 13 + (sideSign > 0 ? 7 : 3) + k * 19;
+          const typ = ((si + k + (sideSign > 0 ? 1 : 0)) % 4) as 0 | 1 | 2 | 3;
+          const hVis = 22.0 + hash01(seed * 1.19) * 18.0; // 22..40 m realistic side-street mid/high-rise
+          const buryM = 1.5;
+          const hGeom = hVis + buryM;
+          const tints = typeTints[typ];
+          const colorHex = tints[Math.floor(hash01(seed * 1.67) * tints.length) % tints.length];
+          copaBldgsByType[typ].push({
+            s: st.midS,
+            x: wx,
+            y: f.posY - buryM + hGeom * 0.5,
+            z: wz,
+            yaw,
+            depthX: segDepthX,
+            hGeom,
+            facadeLenZ: latBldgW,
+            colorHex,
+          });
+          if ((si + k) % 2 === 0) {
+            pushRooftopVolumes(st.midS, wx, f.posY + hVis, wz, yaw, segDepthX, latBldgW, seed + 53);
+          }
+        }
       }
     }
 
-    // 2nd-row Copacabana skyline (55 buildings: 28 centered behind EVERY cross-street + 27 behind every block)
-    // Guarantees 100% horizon closure down every cross-street (zero sky/sea void leaks)
+    // 2nd-row Copacabana skyline (55 buildings: 28 centered behind EVERY cross-street at d + 4 m + 27 behind every block)
+    // Guarantees 100% horizon closure down every 50..68 m cross-street (zero sky/sea void leaks)
     const row2Specs: Array<{ s: number; facadeW: number; setback2: number }> = [];
-    for (let si = 0; si < streetsPlan.length; si++) {
-      const st = streetsPlan[si];
-      const nearPalace = st.midS >= 440 && st.midS <= 660;
+    for (let si = 0; si < copaCrossStreetSpecs.length; si++) {
+      const st = copaCrossStreetSpecs[si];
       row2Specs.push({
         s: st.midS,
-        facadeW: 30.0 + hash01(st.midS * 0.53 + si) * 5.0, // 30..35 m (>2.5x street opening -> airtight closure)
-        setback2: nearPalace ? 45.0 : 36.0 + hash01(st.midS * 0.79 + si) * 6.0,
+        facadeW: 34.0 + hash01(st.midS * 0.53 + si) * 6.0, // 34..40 m (>3x street width -> airtight backdrop closure)
+        setback2: 2.60 + st.depth + 4.0, // front face positioned strictly at d + 4 m past the avenue curb
       });
     }
     for (let bi = 0; bi < blocksPlan.length; bi++) {
@@ -6703,7 +7149,7 @@ export class RioWorld3D {
       }
     }
 
-    // Partition ALL Copacabana buildings, rooftop crowns, marquees, soffits, cross-streets & curbs into <= 420 m spatial chunks
+    // Partition ALL Copacabana buildings, rooftop crowns, marquees, soffits, cross-streets, sidewalks & curbs into <= 420 m spatial chunks
     for (let typ = 0; typ < 4; typ++) {
       addSpatialInstancedChunks(
         copaBldgsByType[typ],
@@ -6745,13 +7191,18 @@ export class RioWorld3D {
       (st, inst, i) => {
         this.dummy.position.set(st.x, st.y, st.z);
         this.dummy.rotation.set(0, st.yaw, 0);
-        this.dummy.scale.set(1, 1, st.width);
+        this.dummy.scale.set(st.depthLen, 1, st.width);
         this.dummy.updateMatrix();
         inst.setMatrixAt(i, this.dummy.matrix);
       },
-      { renderOrder: 2, registerCanopyChunk: true }
+      { renderOrder: 1, registerCanopyChunk: true }
     );
+    addSpatialInstancedChunks(copaCrossSidewalks, 420, bldgGeom, copaApronMat, fillCopaBoxProp, {
+      renderOrder: 2,
+      registerCanopyChunk: true,
+    });
     addSpatialInstancedChunks(copaCrossCurbs, 420, bldgGeom, crossCurbMat, fillCopaBoxProp, {
+      renderOrder: 2,
       registerCanopyChunk: true,
     });
 
@@ -7005,6 +7456,8 @@ export class RioWorld3D {
         f.sectorId === 1
           ? -(f.halfRoadW + 2.75)
           : side * (f.wallHalfW + (onBridge ? 0.32 : 0.55));
+      // Keep cross-street mouths in Copacabana & Barra 100% clear of -R lamp posts
+      if (side < 0 && (f.sectorId === 1 || f.sectorId === 3) && isInCrossStreetMouth(s, 2.0)) continue;
       const inward = -side * (f.sectorId === 1 ? 1.85 : 1.05);
       const px = f.posX + f.rightX * lat;
       const pz = f.posZ + f.rightZ * lat;
@@ -7052,6 +7505,7 @@ export class RioWorld3D {
       for (let ci = 0; ci < numCars; ci++) {
         const sCar = sBay + ci * 7.6;
         if (sCar > 2358 || (sCar >= 468 && sCar <= 632)) break;
+        if (isInCrossStreetMouth(sCar, 2.8, 'copa')) continue;
         const fC = sampleAt(sCar);
         const latC = -(fC.halfRoadW + 1.30);
         const wx = fC.posX + fC.rightX * latC;
@@ -7078,6 +7532,7 @@ export class RioWorld3D {
       for (let ci = 0; ci < numCars; ci++) {
         const sCar = sBay + ci * 7.6;
         if (sCar > 7454) break;
+        if (isInCrossStreetMouth(sCar, 2.8, 'copa')) continue;
         const fC = sampleAt(sCar);
         const latC = -(fC.halfRoadW + 1.30);
         const wx = fC.posX + fC.rightX * latC;
@@ -7109,10 +7564,11 @@ export class RioWorld3D {
     }> = [];
     for (let sBay = 5570; sBay <= 6850; sBay += 96) {
       if (isNearTunnel(sBay, 30) || isOnBridge(sBay, 25) || (sBay >= 6110 && sBay <= 6685)) continue;
-      // 3 contiguous paved parallel stalls per bay (24 stalls = 8 paved bays aligned to T, flush with -R sidewalk at -(halfRoadW + 2.0 m))
+      // 3 contiguous paved parallel stalls per bay (aligned to T, flush with -R sidewalk, clear of Barra access road mouths)
       for (let bi = 0; bi < 3; bi++) {
         const sStall = sBay + bi * 7.8;
         if (sStall > 6858 || (sStall >= 6110 && sStall <= 6685)) break;
+        if (isInCrossStreetMouth(sStall, 4.5, 'barra')) continue;
         const fS = sampleAt(sStall);
         const latPave = -(fS.halfRoadW + 4.4);
         const latMark = -(fS.halfRoadW + 4.8);
@@ -7129,6 +7585,7 @@ export class RioWorld3D {
       for (let ci = 0; ci < numCars; ci++) {
         const sCar = sBay + ci * 7.8;
         if (sCar > 6858 || (sCar >= 6110 && sCar <= 6685)) break;
+        if (isInCrossStreetMouth(sCar, 4.5, 'barra')) continue;
         const fC = sampleAt(sCar);
         const latC = -(fC.halfRoadW + 4.8);
         const wx = fC.posX + fC.rightX * latC;
@@ -7142,6 +7599,59 @@ export class RioWorld3D {
           y: fC.posY + 0.072,
           z: wz,
           yaw: tangentYawXZ(fC),
+          colorHex,
+        };
+        if (isSuv) parkedSuvList.push(entry);
+        else parkedSedanList.push(entry);
+      }
+    }
+
+    // Parked cars along inner curbs of the 3 "Ligação Visual Profunda" cross-streets (1 Copacabana + 2 Barra = 16 cars)
+    // Oriented strictly along ±L = ∓R, tires grounded on yAsfalto = f.posY - 0.015, zero extra draw calls
+    for (let si = 0; si < allCrossStreets.length; si++) {
+      const st = allCrossStreets[si];
+      if (st.closure !== 'deep') continue;
+      const f = sampleAt(st.midS);
+      const tLen = Math.hypot(f.tangentX, f.tangentZ) || 1;
+      const htx = f.tangentX / tLen;
+      const htz = f.tangentZ / tLen;
+      const rLen = Math.hypot(f.rightX, f.rightZ) || 1;
+      const hrx = f.rightX / rLen;
+      const hrz = f.rightZ / rLen;
+      const yawInto = Math.atan2(-hrx, -hrz);
+      const yawOut = Math.atan2(hrx, hrz);
+      const curbBase = st.district === 'copa' ? f.halfRoadW + 2.60 : f.wallHalfW + 0.20;
+      const slots: ReadonlyArray<readonly [number, -1 | 1]> =
+        st.district === 'copa'
+          ? [
+              [8.5, -1],
+              [14.8, 1],
+              [31.5, -1],
+              [39.0, 1],
+            ]
+          : [
+              [8.5, -1],
+              [15.2, 1],
+              [30.5, -1],
+              [38.0, 1],
+              [46.0, -1],
+              [53.5, 1],
+            ];
+      for (let ci = 0; ci < slots.length; ci++) {
+        const [dOff, sideSign] = slots[ci];
+        const lat = -(curbBase + dOff);
+        const edgeShift = sideSign * (st.width * 0.5 - 1.38);
+        const wx = f.posX + hrx * lat + htx * edgeShift;
+        const wz = f.posZ + hrz * lat + htz * edgeShift;
+        const isSuv = (si + ci) % 3 === 1;
+        const colorHex =
+          carColorPalette[Math.floor(hash01(st.midS * 0.83 + ci * 7.1) * carColorPalette.length) % carColorPalette.length];
+        const entry = {
+          s: st.midS,
+          x: wx,
+          y: f.posY - 0.015,
+          z: wz,
+          yaw: sideSign < 0 ? yawInto : yawOut,
           colorHex,
         };
         if (isSuv) parkedSuvList.push(entry);
@@ -7366,18 +7876,24 @@ export class RioWorld3D {
       }
 
       // Layer 2 tall background tower staggered behind (52..76 m setback)
-      const fBack = sampleAt(s + 32);
-      if (!isNearTunnel(s + 32, 26) && !isOnBridge(s + 32, 24)) {
+      // When aligned behind one of the 5 Barra access roads, anchor cleanly at d + 4.5 m with wide closing facade (zero void leaks)
+      const accessBehind = findCrossStreetAt(s + 32, 6.0, 'barra');
+      const sBack = accessBehind ? accessBehind.midS : s + 32;
+      const fBack = sampleAt(sBack);
+      if (!isNearTunnel(sBack, 26) && !isOnBridge(sBack, 24)) {
         const t2W = 12.5 + hash01(s * 0.67 + 9) * 5.0;
-        const t2D = 13.5 + hash01(s * 0.89 + 3) * 5.5;
+        const t2D = accessBehind ? 28.0 + hash01(s * 0.89 + 3) * 4.0 : 13.5 + hash01(s * 0.89 + 3) * 5.5;
         const t2H = 48 + hash01(s * 1.29 + 7) * 34;
-        const t2Lat = -(fBack.wallHalfW + 52 + hash01(s * 0.41 + 5) * 22 + t2W * 0.5);
+        const baseBackSetback = 52 + hash01(s * 0.41 + 5) * 22;
+        const minAccessSetback = accessBehind ? 2.0 + accessBehind.depth + 4.5 : baseBackSetback;
+        const t2Setback = Math.max(baseBackSetback, minAccessSetback);
+        const t2Lat = -(fBack.wallHalfW + t2Setback + t2W * 0.5);
         const t2X = fBack.posX + fBack.rightX * t2Lat;
         const t2Z = fBack.posZ + fBack.rightZ * t2Lat;
         const t2Yaw = headingYawFromFrame(fBack) + ((Math.floor(s / 72) + 1) % 2) * Math.PI;
         if (isBuildingFootprintClearOfTunnels(t2X, t2Z, t2Yaw, t2W, t2D)) {
           barraPlacements.push({
-            s: s + 32,
+            s: sBack,
             x: t2X,
             y: fBack.posY + t2H * 0.5 - 0.5,
             z: t2Z,
@@ -7490,6 +8006,499 @@ export class RioWorld3D {
       },
       { registerCanopyChunk: true }
     );
+
+    // 9c-access. Barra da Tijuca Condo-Gap Access Roads (5 roads: 12.5..14.0 m wide + 2.5 m sidewalks, depth 56..70 m)
+    //            Strictly centered in the 24.0 m clean gaps between Barra condo gardens (zero clipping with walls/towers)
+    const barraAccessAsphalt: CopaStreetItem[] = [];
+    const barraAccessSidewalks: CopaBoxPropItem[] = [];
+    const barraAccessCurbs: CopaBoxPropItem[] = [];
+    const barraAccessLawns: CopaBoxPropItem[] = [];
+    const barraAccessWalls: CopaBoxPropItem[] = [];
+    const barraAccessShrubs: Array<{ s: number; x: number; y: number; z: number; scale: number; rotY: number }> = [];
+
+    for (let bi = 0; bi < barraCrossStreetSpecs.length; bi++) {
+      const st = barraCrossStreetSpecs[bi];
+      const f = sampleAt(st.midS);
+      const yaw = headingYawFromFrame(f);
+      const tLen = Math.hypot(f.tangentX, f.tangentZ) || 1;
+      const htx = f.tangentX / tLen;
+      const htz = f.tangentZ / tLen;
+
+      // Cross-street asphalt at y = yAsfalto - 0.015 (normal 0,+1,0), extending full depth + 2 m into L = -R
+      const mouthStartLat = -(f.halfRoadW - 0.18);
+      const mouthEndLat = -(f.wallHalfW + 2.0 + st.depth + 2.0);
+      const depthLen = mouthStartLat - mouthEndLat;
+      const latCenter = (mouthStartLat + mouthEndLat) * 0.5;
+      barraAccessAsphalt.push({
+        s: st.midS,
+        x: f.posX + f.rightX * latCenter,
+        y: f.posY - 0.015,
+        z: f.posZ + f.rightZ * latCenter,
+        yaw,
+        depthLen,
+        width: st.width,
+      });
+
+      // Flanking 2.50 m sidewalks leveled strictly at yCalcada = f.posY + 0.065 + granite curbs + condo perimeter walls & landscaping verges
+      const swStartLat = -(f.wallHalfW + 1.94); // abuts avenue -R Barra sidewalk edge-to-edge
+      const swEndLat = -(f.wallHalfW + 2.0 + st.depth + 2.0);
+      const swLen = swStartLat - swEndLat;
+      const swMidLat = (swStartLat + swEndLat) * 0.5;
+      const swWidth = 2.50;
+
+      const curbStartLat = -(f.wallHalfW);
+      const curbEndLat = -(f.wallHalfW + 2.0 + st.depth + 1.0);
+      const curbLen = curbStartLat - curbEndLat;
+      const curbMidLat = (curbStartLat + curbEndLat) * 0.5;
+
+      const flankStartLat = -(f.wallHalfW + 8.5);
+      const flankEndLat = -(f.wallHalfW + 2.0 + st.depth + 3.5);
+      const flankLen = flankStartLat - flankEndLat;
+      const flankMidLat = (flankStartLat + flankEndLat) * 0.5;
+
+      for (const sideSign of [-1, 1] as const) {
+        const swShift = sideSign * (st.width * 0.5 + swWidth * 0.5);
+        barraAccessSidewalks.push({
+          s: st.midS,
+          x: f.posX + f.rightX * swMidLat + htx * swShift,
+          y: f.posY + 0.065 - 0.12,
+          z: f.posZ + f.rightZ * swMidLat + htz * swShift,
+          yaw,
+          sx: swLen,
+          sy: 0.24,
+          sz: swWidth,
+        });
+
+        const curbShift = sideSign * (st.width * 0.5 + 0.14);
+        barraAccessCurbs.push({
+          s: st.midS,
+          x: f.posX + f.rightX * curbMidLat + htx * curbShift,
+          y: f.posY + 0.065 - 0.09,
+          z: f.posZ + f.rightZ * curbMidLat + htz * curbShift,
+          yaw,
+          sx: curbLen,
+          sy: 0.20,
+          sz: 0.28,
+        });
+
+        // Lateral landscaped grass verge & white condo flank wall framing the access road along depth d
+        const lawnShift = sideSign * (st.width * 0.5 + swWidth + 1.75);
+        barraAccessLawns.push({
+          s: st.midS,
+          x: f.posX + f.rightX * flankMidLat + htx * lawnShift,
+          y: f.posY - 0.14,
+          z: f.posZ + f.rightZ * flankMidLat + htz * lawnShift,
+          yaw,
+          sx: flankLen,
+          sy: 0.24,
+          sz: 3.4,
+        });
+
+        const wallShift = sideSign * (st.width * 0.5 + swWidth + 0.35);
+        barraAccessWalls.push({
+          s: st.midS,
+          x: f.posX + f.rightX * flankMidLat + htx * wallShift,
+          y: f.posY + 0.55,
+          z: f.posZ + f.rightZ * flankMidLat + htz * wallShift,
+          yaw,
+          sx: flankLen,
+          sy: 1.35,
+          sz: 0.45,
+        });
+
+        // Spaced lush coastal shrubs along the condo flank wall (5 per side)
+        for (let k = 0; k < 5; k++) {
+          const shLat = flankStartLat - ((k + 0.5) / 5) * flankLen;
+          const shShift = sideSign * (st.width * 0.5 + swWidth + 1.65);
+          barraAccessShrubs.push({
+            s: st.midS,
+            x: f.posX + f.rightX * shLat + htx * shShift,
+            y: f.posY + 0.72,
+            z: f.posZ + f.rightZ * shLat + htz * shShift,
+            scale: 1.15 + hash01(st.midS * 0.73 + k * 9 + sideSign) * 0.75,
+            rotY: hash01(st.midS * 1.41 + k * 5) * Math.PI * 2,
+          });
+        }
+      }
+
+      // End-of-street backdrop closure at d + 3.5 m (condo gate wall + dense tropical hedge below Layer 2 backdrop tower)
+      const endWallLat = -(f.wallHalfW + 2.0 + st.depth + 3.5);
+      barraAccessWalls.push({
+        s: st.midS,
+        x: f.posX + f.rightX * endWallLat,
+        y: f.posY + 0.95,
+        z: f.posZ + f.rightZ * endWallLat,
+        yaw,
+        sx: 0.55,
+        sy: 2.20,
+        sz: st.width + swWidth * 2 + 5.0,
+      });
+      for (let h = -2; h <= 2; h++) {
+        const hShift = h * (st.width * 0.24);
+        barraAccessShrubs.push({
+          s: st.midS,
+          x: f.posX + f.rightX * (endWallLat + 0.9) + htx * hShift,
+          y: f.posY + 1.05,
+          z: f.posZ + f.rightZ * (endWallLat + 0.9) + htz * hShift,
+          scale: 1.65 + hash01(st.midS * 0.53 + h * 11) * 0.65,
+          rotY: hash01(st.midS * 2.13 + h * 7) * Math.PI * 2,
+        });
+      }
+    }
+
+    addSpatialInstancedChunks(
+      barraAccessAsphalt,
+      420,
+      crossStreetGeom,
+      crossStreetMat,
+      (st, inst, i) => {
+        this.dummy.position.set(st.x, st.y, st.z);
+        this.dummy.rotation.set(0, st.yaw, 0);
+        this.dummy.scale.set(st.depthLen, 1, st.width);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { renderOrder: 1, registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(barraAccessSidewalks, 420, bldgGeom, barraApronMat, fillCopaBoxProp, {
+      renderOrder: 2,
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(barraAccessCurbs, 420, bldgGeom, crossCurbMat, fillCopaBoxProp, {
+      renderOrder: 2,
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(barraAccessLawns, 420, bldgGeom, lawnMat, fillCopaBoxProp, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(barraAccessWalls, 420, bldgGeom, wallCondoMat, fillCopaBoxProp, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(
+      barraAccessShrubs,
+      420,
+      shrubGeom,
+      shrubMat,
+      (sh, inst, i) => {
+        this.dummy.position.set(sh.x, sh.y, sh.z);
+        this.dummy.rotation.set(0, sh.rotY, 0);
+        this.dummy.scale.set(sh.scale * 1.25, sh.scale * 0.95, sh.scale * 1.25);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+
+    // 9c-closures. Functional Urban Cross-Street Closures across ALL 33 Cross-Streets (28 Copacabana + 5 Barra)
+    //              - Obras (17 mouth @ 3.2..3.4 m + 3 deep inner @ 20.5..22.0 m): zebra cavaletes + reflective cones + OBRAS/DESVIO sign
+    //              - Placas Direcionais (13 @ 3.4 m): recessed urban guardrail barrier + green/blue Brazilian directional sign on yCalcada
+    //              - Ligação Visual Profunda (3: 1 Copa + 2 Barra): open mouth w/ tall return/access sign + recessed works @ 20.5..22.0 m + parked cars
+    //              ALL batched via addSpatialInstancedChunks (400 m chunks, frustumCulled=true, shadows=false, matrixAutoUpdate=false, ZERO lights)
+    type ClosurePlacement = { s: number; x: number; y: number; z: number; yaw: number };
+    const cavaleteItems: ClosurePlacement[] = [];
+    const coneItems: ClosurePlacement[] = [];
+    const obrasSignItems: ClosurePlacement[] = [];
+    const obrasPostItems: ClosurePlacement[] = [];
+    const barrierBeamItems: CopaBoxPropItem[] = [];
+    const barrierPostItems: ClosurePlacement[] = [];
+    const dirSignCopaItems: ClosurePlacement[] = [];
+    const dirSignBarraItems: ClosurePlacement[] = [];
+    const dirSignReturnItems: ClosurePlacement[] = [];
+    const dirSignBackItems: ClosurePlacement[] = [];
+    const dirSignPostItems: Array<{ s: number; x: number; y: number; z: number; yaw: number; height: number }> = [];
+
+    for (let si = 0; si < allCrossStreets.length; si++) {
+      const st = allCrossStreets[si];
+      const f = sampleAt(st.midS);
+      const tLen = Math.hypot(f.tangentX, f.tangentZ) || 1;
+      const htx = f.tangentX / tLen;
+      const htz = f.tangentZ / tLen;
+      const rLen = Math.hypot(f.rightX, f.rightZ) || 1;
+      const hrx = f.rightX / rLen;
+      const hrz = f.rightZ / rLen;
+
+      // Local +Z = +R (facing avenue), Local +X = +T (avenue travel direction)
+      const yawFaceAve = Math.atan2(hrx, hrz);
+      const yAsphalt = f.posY - 0.015;
+      const ySidewalk = st.district === 'copa' ? f.posY + 0.095 : f.posY + 0.065;
+      const curbBase = st.district === 'copa' ? f.halfRoadW + 2.60 : f.wallHalfW + 0.20;
+      const swW = st.district === 'copa' ? 2.20 : 2.50;
+
+      const placeObrasRow = (recessM: number): void => {
+        const cavCount = st.district === 'barra' ? 5 : 4;
+        const coneCount = st.district === 'barra' ? 6 : 5;
+        const usableW = st.width - 2.1;
+        const rowLat = -(curbBase + recessM);
+
+        // Transverse row of zebra sawhorses (height = 1.05 m, base strictly at yAsphalt)
+        for (let ci = 0; ci < cavCount; ci++) {
+          const frac = cavCount > 1 ? ci / (cavCount - 1) - 0.5 : 0;
+          const shiftT = frac * usableW;
+          const staggerR = (ci % 2 === 0 ? 0.0 : -0.22);
+          const lat = rowLat + staggerR;
+          cavaleteItems.push({
+            s: st.midS,
+            x: f.posX + hrx * lat + htx * shiftT,
+            y: yAsphalt,
+            z: f.posZ + hrz * lat + htz * shiftT,
+            yaw: yawFaceAve + (ci % 2 === 0 ? 0.04 : -0.04),
+          });
+        }
+
+        // Flanking reflective traffic cones (height = 0.70 m, base strictly at yAsphalt)
+        for (let ki = 0; ki < coneCount; ki++) {
+          const frac = coneCount > 1 ? ki / (coneCount - 1) - 0.5 : 0;
+          const shiftT = frac * (st.width - 1.3);
+          const lat = rowLat + (ki % 2 === 0 ? 0.72 : -0.58);
+          coneItems.push({
+            s: st.midS,
+            x: f.posX + hrx * lat + htx * shiftT,
+            y: yAsphalt,
+            z: f.posZ + hrz * lat + htz * shiftT,
+            yaw: yawFaceAve,
+          });
+        }
+
+        // Central rectangular "OBRAS / DESVIO" warning sign on twin galvanized posts (base strictly at yAsphalt)
+        const signLat = rowLat - 0.68;
+        const sx = f.posX + hrx * signLat;
+        const sz = f.posZ + hrz * signLat;
+        obrasSignItems.push({ s: st.midS, x: sx, y: yAsphalt + 1.56, z: sz, yaw: yawFaceAve });
+        for (const pOff of [-0.52, 0.52]) {
+          obrasPostItems.push({
+            s: st.midS,
+            x: sx + htx * pOff,
+            y: yAsphalt,
+            z: sz + htz * pOff,
+            yaw: yawFaceAve,
+          });
+        }
+      };
+
+      const placeDirectionalSign = (
+        kind: 'copa_green' | 'barra_blue' | 'return_green',
+        recessM: number,
+        panelCenterH: number
+      ): void => {
+        // Anchored strictly on the +T flanking cross-street sidewalk (y = ySidewalk, clear of avenue sidewalk & asphalt)
+        const signLat = -(curbBase + recessM);
+        const shiftT = st.width * 0.5 + swW * 0.52;
+        const sx = f.posX + hrx * signLat + htx * shiftT;
+        const sz = f.posZ + hrz * signLat + htz * shiftT;
+        // Slight angle toward oncoming avenue traffic for crisp readability while driving & in Free Camera
+        const yawSign = yawFaceAve - 0.28;
+        const cosS = Math.cos(yawSign);
+        const sinS = Math.sin(yawSign);
+        const postH = panelCenterH + 0.35;
+
+        for (const pOff of [-0.72, 0.72]) {
+          dirSignPostItems.push({
+            s: st.midS,
+            x: sx + cosS * pOff,
+            y: ySidewalk,
+            z: sz - sinS * pOff,
+            yaw: yawSign,
+            height: postH,
+          });
+        }
+        const entry: ClosurePlacement = { s: st.midS, x: sx, y: ySidewalk + panelCenterH, z: sz, yaw: yawSign };
+        dirSignBackItems.push(entry);
+        if (kind === 'copa_green') dirSignCopaItems.push(entry);
+        else if (kind === 'barra_blue') dirSignBarraItems.push(entry);
+        else dirSignReturnItems.push(entry);
+      };
+
+      if (st.closure === 'obras') {
+        placeObrasRow(st.district === 'barra' ? 3.4 : 3.2);
+      } else if (st.closure === 'sinalizacao') {
+        // Recessed low urban steel guardrail barrier across asphalt (recess = 3.4..3.5 m, strictly inside 2.5..4.0 m)
+        const barRecess = st.district === 'barra' ? 3.5 : 3.4;
+        const barLat = -(curbBase + barRecess);
+        const barLen = st.width - 1.6;
+        barrierBeamItems.push({
+          s: st.midS,
+          x: f.posX + hrx * barLat,
+          y: yAsphalt + 0.66,
+          z: f.posZ + hrz * barLat,
+          yaw: yawFaceAve,
+          sx: barLen,
+          sy: 0.32,
+          sz: 0.14,
+        });
+        for (let pi = 0; pi < 4; pi++) {
+          const frac = pi / 3 - 0.5;
+          const shiftT = frac * (barLen - 0.7);
+          barrierPostItems.push({
+            s: st.midS,
+            x: f.posX + hrx * barLat + htx * shiftT,
+            y: yAsphalt,
+            z: f.posZ + hrz * barLat + htz * shiftT,
+            yaw: yawFaceAve,
+          });
+        }
+        placeDirectionalSign(
+          st.district === 'barra' ? 'barra_blue' : 'copa_green',
+          2.8,
+          st.district === 'barra' ? 2.95 : 2.85
+        );
+      } else {
+        // Ligação Visual Profunda: open mouth w/ tall Return/Access sign + recessed Obras/Desvio further back @ 20.5..22.0 m
+        placeDirectionalSign('return_green', 2.8, st.district === 'barra' ? 3.25 : 3.20);
+        placeObrasRow(st.district === 'barra' ? 22.0 : 20.5);
+      }
+    }
+
+    const cavFrameGeom = this.trackGeo(createCavaleteFrameGeometry());
+    const cavBoardGeom = this.trackGeo(createCavaleteBoardGeometry());
+    const coneBodyGeom = this.trackGeo(createTrafficConeBodyGeometry());
+    const coneCollarGeom = this.trackGeo(createTrafficConeCollarGeometry());
+    const obrasPostGeom = this.trackGeo(new THREE.CylinderGeometry(0.036, 0.044, 1.98, 6));
+    obrasPostGeom.translate(0, 0.99, 0);
+    const obrasBackGeom = this.trackGeo(new THREE.BoxGeometry(1.58, 0.98, 0.05));
+    const obrasFaceGeom = this.trackGeo(new THREE.PlaneGeometry(1.54, 0.94));
+    const barrierPostGeom = this.trackGeo(new THREE.BoxGeometry(0.11, 0.88, 0.11));
+    barrierPostGeom.translate(0, 0.44, 0);
+    const dirPostGeom = this.trackGeo(new THREE.CylinderGeometry(0.052, 0.064, 1.0, 6));
+    dirPostGeom.translate(0, 0.5, 0);
+    const dirBackGeom = this.trackGeo(new THREE.BoxGeometry(2.34, 1.18, 0.06));
+    const dirFaceGeom = this.trackGeo(new THREE.PlaneGeometry(2.30, 1.14));
+
+    const cavZebraTex = this.trackTex(createCavaleteZebraTexture());
+    const obrasSignTex = this.trackTex(createObrasSignTexture());
+    const dirCopaTex = this.trackTex(createDirectionalSignTexture('copa_green'));
+    const dirBarraTex = this.trackTex(createDirectionalSignTexture('barra_blue'));
+    const dirReturnTex = this.trackTex(createDirectionalSignTexture('return_green'));
+
+    const closureSteelMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.54, metalness: 0.55 })
+    );
+    const cavBoardMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        map: cavZebraTex,
+        emissiveMap: cavZebraTex,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.16,
+        roughness: 0.52,
+        metalness: 0.04,
+      })
+    );
+    const coneBodyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf97316,
+        emissive: 0xea580c,
+        emissiveIntensity: 0.12,
+        roughness: 0.48,
+        metalness: 0.02,
+      })
+    );
+    const coneCollarMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        emissive: 0xe2e8f0,
+        emissiveIntensity: 0.24,
+        roughness: 0.36,
+        metalness: 0.06,
+      })
+    );
+    const obrasSignMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        map: obrasSignTex,
+        emissiveMap: obrasSignTex,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.16,
+        roughness: 0.48,
+        metalness: 0.04,
+      })
+    );
+    const barrierBeamMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        map: cavZebraTex,
+        color: 0xe2e8f0,
+        emissiveMap: cavZebraTex,
+        emissive: 0xf8fafc,
+        emissiveIntensity: 0.12,
+        roughness: 0.46,
+        metalness: 0.28,
+      })
+    );
+    const makeDirSignMat = (tex: THREE.CanvasTexture): THREE.MeshStandardMaterial =>
+      this.trackMat(
+        new THREE.MeshStandardMaterial({
+          map: tex,
+          emissiveMap: tex,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.18,
+          roughness: 0.44,
+          metalness: 0.06,
+        })
+      );
+    const dirCopaMat = makeDirSignMat(dirCopaTex);
+    const dirBarraMat = makeDirSignMat(dirBarraTex);
+    const dirReturnMat = makeDirSignMat(dirReturnTex);
+
+    const fillClosureFaceFront = (item: ClosurePlacement, inst: THREE.InstancedMesh, i: number): void => {
+      const sinY = Math.sin(item.yaw);
+      const cosY = Math.cos(item.yaw);
+      this.dummy.position.set(item.x + sinY * 0.036, item.y, item.z + cosY * 0.036);
+      this.dummy.rotation.set(0, item.yaw, 0);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+      inst.setMatrixAt(i, this.dummy.matrix);
+    };
+
+    addSpatialInstancedChunks(cavaleteItems, 400, cavFrameGeom, closureSteelMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(cavaleteItems, 400, cavBoardGeom, cavBoardMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(coneItems, 400, coneBodyGeom, coneBodyMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(coneItems, 400, coneCollarGeom, coneCollarMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(obrasPostItems, 400, obrasPostGeom, closureSteelMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(obrasSignItems, 400, obrasBackGeom, closureSteelMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(obrasSignItems, 400, obrasFaceGeom, obrasSignMat, fillClosureFaceFront, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(barrierBeamItems, 400, bldgGeom, barrierBeamMat, fillCopaBoxProp, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(barrierPostItems, 400, barrierPostGeom, closureSteelMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(
+      dirSignPostItems,
+      400,
+      dirPostGeom,
+      closureSteelMat,
+      (p, inst, i) => {
+        this.dummy.position.set(p.x, p.y, p.z);
+        this.dummy.rotation.set(0, p.yaw, 0);
+        this.dummy.scale.set(1, p.height, 1);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(dirSignBackItems, 400, dirBackGeom, closureSteelMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(dirSignCopaItems, 400, dirFaceGeom, dirCopaMat, fillClosureFaceFront, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(dirSignBarraItems, 400, dirFaceGeom, dirBarraMat, fillClosureFaceFront, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(dirSignReturnItems, 400, dirFaceGeom, dirReturnMat, fillClosureFaceFront, {
+      registerCanopyChunk: true,
+    });
 
     // 9c-bis. Vibrant Barra Beachfront: 7 Rustic Thatch Kiosks (with sunset glow), 5 Lifeguard Towers,
     //         66 Colorful Umbrellas & 6 Beach Volleyball/Futevôlei Nets (RIO_GRASS_CHICANE_RANGE 6120..6680 m 100% clear)
@@ -8119,7 +9128,7 @@ export class RioWorld3D {
     ];
     for (let bi = 0; bi < copaBeltBSs.length; bi++) {
       const sB = copaBeltBSs[bi];
-      if (sB < 135 || sB > 1620 || (sB >= 468 && sB <= 632)) continue;
+      if (sB < 135 || sB > 1620 || (sB >= 468 && sB <= 632) || isInCrossStreetMouth(sB, 2.2, 'copa')) continue;
       const f = sampleAt(sB);
       const latB = -(f.halfRoadW + 3.15); // 100% on Portuguese-wave sidewalk [-14.50..-10.70 m], clear of parking bay [-10.70..-8.10 m] & facades [-17.50 m]
       const wx = f.posX + f.rightX * latB;
@@ -8354,8 +9363,8 @@ export class RioWorld3D {
         hex: turfPalette[Math.floor(hash01(s * 1.37) * turfPalette.length) % turfPalette.length],
       });
 
-      // Left sidewalk verge green strip patches (strictly clear of chicane driving cut)
-      if (Math.floor(s / 28) % 2 === 0) {
+      // Left sidewalk verge green strip patches (strictly clear of chicane driving cut & Barra access roads)
+      if (Math.floor(s / 28) % 2 === 0 && !isInCrossStreetMouth(s, 6.5, 'barra')) {
         const latTurfL = -(inChicane
           ? Math.max(26.0, f.wallHalfW + 3.4 + hash01(s * 0.67) * 2.0)
           : f.wallHalfW + 3.4 + hash01(s * 0.67) * 2.0);
@@ -8397,6 +9406,7 @@ export class RioWorld3D {
         if (!isNearTunnel(sT, 26) && !isOnBridge(sT, 24)) {
           const ft = sampleAt(sT);
           const onLeft = hash01(sT * 0.91) > 0.58;
+          if (onLeft && isInCrossStreetMouth(sT, 5.0, 'barra')) continue;
           const latT = onLeft
             ? -(ft.wallHalfW + 4.4 + hash01(sT * 0.39) * 2.8)
             : ft.wallHalfW + 5.2 + hash01(sT * 0.57) * 7.8;
@@ -8542,21 +9552,23 @@ export class RioWorld3D {
       const f = sampleAt(s);
       const yaw = headingYawFromFrame(f);
 
-      // Low undulating coastal dunes filling the beige expanse (strictly outside |lat| >= 28.0 m in chicane & clear of parking bay)
-      const duneLat1 = -(inChicane
-        ? Math.max(28.0, f.wallHalfW + 17.0 + hash01(s * 0.41) * 20.0)
-        : f.wallHalfW + 11.5 + hash01(s * 0.41) * 26.0);
-      barraLeftDunes.push({
-        s,
-        x: f.posX + f.rightX * duneLat1,
-        y: f.posY - 0.38,
-        z: f.posZ + f.rightZ * duneLat1,
-        yaw: yaw + (hash01(s * 1.13) - 0.5) * 0.45,
-        sx: 5.5 + hash01(s * 0.67) * 5.2,
-        sy: 0.75 + hash01(s * 0.83) * 0.95,
-        sz: 8.5 + hash01(s * 0.97) * 6.8,
-        hex: dunePalette[Math.floor(hash01(s * 1.31) * dunePalette.length) % dunePalette.length],
-      });
+      // Low undulating coastal dunes filling the beige expanse (strictly outside |lat| >= 28.0 m in chicane, clear of parking bay & Barra access roads)
+      if (!isInCrossStreetMouth(s, 7.5, 'barra')) {
+        const duneLat1 = -(inChicane
+          ? Math.max(28.0, f.wallHalfW + 17.0 + hash01(s * 0.41) * 20.0)
+          : f.wallHalfW + 11.5 + hash01(s * 0.41) * 26.0);
+        barraLeftDunes.push({
+          s,
+          x: f.posX + f.rightX * duneLat1,
+          y: f.posY - 0.38,
+          z: f.posZ + f.rightZ * duneLat1,
+          yaw: yaw + (hash01(s * 1.13) - 0.5) * 0.45,
+          sx: 5.5 + hash01(s * 0.67) * 5.2,
+          sy: 0.75 + hash01(s * 0.83) * 0.95,
+          sz: 8.5 + hash01(s * 0.97) * 6.8,
+          hex: dunePalette[Math.floor(hash01(s * 1.31) * dunePalette.length) % dunePalette.length],
+        });
+      }
       if (inChicane) {
         // Second deeper dune row across the wide open chicane expanse (6120..6680 m)
         const duneLat2 = -(f.wallHalfW + 39.0 + hash01(s * 0.59 + 3) * 32.0);
@@ -8577,6 +9589,7 @@ export class RioWorld3D {
       const vegCount = inChicane ? 3 : 2;
       for (let v = 0; v < vegCount; v++) {
         const sv = s + (v === 0 ? -5 : v === 1 ? 5 : 0);
+        if (isInCrossStreetMouth(sv, 7.5, 'barra')) continue;
         const fv = sampleAt(sv);
         const vLat = -(inChicane
           ? Math.max(27.5, fv.wallHalfW + 15.0 + v * 17.5 + hash01(sv * 0.53 + v) * 14.0)
@@ -8597,6 +9610,7 @@ export class RioWorld3D {
       const shrubCount = inChicane ? 5 : 3;
       for (let b = 0; b < shrubCount; b++) {
         const sb = s + (b - 1.5) * 4.8 + (hash01(s * 0.61 + b * 19) - 0.5) * 2.8;
+        if (isInCrossStreetMouth(sb, 4.5, 'barra')) continue;
         const fb = sampleAt(sb);
         const sLat = -(inChicane
           ? Math.max(27.5, fb.wallHalfW + 14.5 + b * 11.0 + hash01(sb * 0.47 + b) * 10.5)
@@ -8774,6 +9788,7 @@ export class RioWorld3D {
         if (sL < 5580 || sL > 6840) continue;
         const f = sampleAt(sL);
         const isChicL = sL >= 6120 && sL <= 6680;
+        if (!isChicL && isInCrossStreetMouth(sL, 4.5, 'barra')) continue;
         let latL: number;
         if (isChicL) {
           // Outside |lat| >= 26.2 m so Barra Grass Chicane remains 100% open inside |lat| < 25.5 m
@@ -9914,26 +10929,13 @@ export class RioWorld3D {
     });
     this.group.add(vcAnchorGroup);
 
-    // 9d-quater. Full-Sector-2 Continuous Mountain Forest Skirt (Right Cliff & Left Ridge Back-Slope)
-    //            + Distant Zona Sul / Lagoa City Silhouette below Mirante & Tijuca
-    //            Starts at s = 2785 m (45 m clear of Tunnel 1 exit!) to s = 5090 m with DoubleSide terrain & chunked low-poly canopies
+    // 9d-quater. Sector-2 Cascading Rainforest Canopies grounded directly on the Continental Heightfield
+    //            (Legacy mirSkirtMesh & leftMtnMesh removed to eliminate z-fighting with rioContinentalTerrain)
     const mirSkirtStartRing = Math.round(2785 / WORLD_STEP_M);
     const mirSkirtEndRing = Math.round(5145 / WORLD_STEP_M);
     const mirSkirtRings = mirSkirtEndRing - mirSkirtStartRing + 1;
-    const mirSkirtCols = 6;
-    const mirSkirtPos = new Float32Array(mirSkirtRings * mirSkirtCols * 3);
-    const mirSkirtCol = new Float32Array(mirSkirtRings * mirSkirtCols * 3);
-    const mirSkirtMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.93,
-        metalness: 0.02,
-        flatShading: true,
-        side: THREE.DoubleSide,
-      })
-    );
 
-    // Helper: depress any distant mountain skirt vertex cleanly below OCEAN_Y if it approaches another track sector
+    // Helper: depress any distant lowland vertex cleanly below OCEAN_Y if it approaches another track sector
     const depressNearOtherTrack = (wx: number, wz: number, rawY: number, selfRing: number): number => {
       let minD2 = Infinity;
       for (let j = 0; j < WORLD_SEGMENTS; j += 8) {
@@ -9948,7 +10950,7 @@ export class RioWorld3D {
       if (minD2 < 52 * 52) {
         const d = Math.sqrt(minD2);
         const keep = smoothstep(24, 52, d);
-        return rawY * keep + -14.0 * (1 - keep);
+        return rawY * keep + -18.0 * (1 - keep);
       }
       return rawY;
     };
@@ -9969,70 +10971,24 @@ export class RioWorld3D {
       const globalRing = mirSkirtStartRing + li;
       const f = frames[globalRing];
       const endFade = smoothstep(0, 18, li) * smoothstep(0, 26, mirSkirtRings - 1 - li);
-      const openCliffBlend =
-        smoothstep(3770, 3830, f.s) * (1 - smoothstep(4470, 4530, f.s));
-      const lats = [
-        f.wallHalfW + 0.35,
-        f.wallHalfW + 22.0,
-        f.wallHalfW + 58.0,
-        f.wallHalfW + 108.0,
-        f.wallHalfW + 172.0,
-        f.wallHalfW + 255.0,
-      ];
-      const topY = f.posY - 0.55;
-      const farDropY = -14.0 - 34.0 * openCliffBlend; // plunges continuously to -48.0 m (<= -45 m) on open cliff!
-      const ys = [
-        topY * endFade + -14.0 * (1 - endFade),
-        (Math.max(-1.2, topY * 0.72 - 2.6)) * endFade + -14.0 * (1 - endFade),
-        (Math.max(-1.5, topY * 0.44 - 2.2)) * endFade + -14.0 * (1 - endFade),
-        (Math.max(-1.6, topY * 0.16 - 1.2)) * endFade + -14.0 * (1 - endFade),
-        (-0.9 - 14.0 * openCliffBlend) * endFade + -14.0 * (1 - endFade),
-        farDropY,
-      ];
-      const rBase = li * mirSkirtCols;
-      for (let k = 0; k < mirSkirtCols; k++) {
-        const p = (rBase + k) * 3;
-        const vx = f.posX + f.rightX * lats[k];
-        const vz = f.posZ + f.rightZ * lats[k];
-        const vy = k === 0 ? ys[k] : depressNearOtherTrack(vx, vz, ys[k], globalRing);
-        mirSkirtPos[p] = vx;
-        mirSkirtPos[p + 1] = vy;
-        mirSkirtPos[p + 2] = vz;
-        if (k <= 3) {
-          // Lush Atlantic rainforest slope tones (continuous dark-to-medium green carpet)
-          const vShade = 0.84 + hash01(f.s * 0.37 + k * 13) * 0.24;
-          mirSkirtCol[p] = 0.13 * vShade;
-          mirSkirtCol[p + 1] = 0.33 * vShade;
-          mirSkirtCol[p + 2] = 0.15 * vShade;
-        } else {
-          // Lowland coastal forest / urban waterfront ground beneath distant Zona Sul silhouette
-          mirSkirtCol[p] = k === 4 ? 0.34 : 0.28;
-          mirSkirtCol[p + 1] = k === 4 ? 0.44 : 0.38;
-          mirSkirtCol[p + 2] = k === 4 ? 0.32 : 0.30;
-        }
-      }
 
-      // Cascading forest canopy clusters embedded into right slope (pruned overlap & wider crowns for mobile FPS)
+      // Cascading forest canopy clusters embedded into the continental heightfield right slope
       if (li % 7 === 0 && endFade > 0.45 && f.s >= 3320 && f.s <= 4880) {
         const tierCount = 3;
         for (let t = 0; t < tierCount; t++) {
           const frac = (t + 0.3 + hash01(f.s * 0.53 + t * 19) * 0.42) / tierCount;
           const latC = f.wallHalfW + 19.0 + frac * 84.0;
-          // Exact piecewise-linear height on mirSkirtMesh at latC
-          let slopeYAtLat = ys[3];
-          for (let k = 0; k < 4; k++) {
-            if (latC >= lats[k] && latC <= lats[k + 1]) {
-              const u = (latC - lats[k]) / Math.max(1e-4, lats[k + 1] - lats[k]);
-              slopeYAtLat = ys[k] + (ys[k + 1] - ys[k]) * u;
-              break;
-            }
-          }
           const cx = f.posX + f.rightX * latC;
           const cz = f.posZ + f.rightZ * latC;
-          slopeYAtLat = depressNearOtherTrack(cx, cz, slopeYAtLat, globalRing);
+          const slopeYAtLat = depressNearOtherTrack(
+            cx,
+            cz,
+            continentalTerrain.sampleHeight(cx, cz),
+            globalRing
+          );
           const scW = 1.85 + hash01(f.s * 0.79 + t * 11) * 1.5;
           const scH = 0.96 + hash01(f.s * 1.13 + t * 7) * 0.72;
-          // Embed base firmly into mirSkirtMesh while keeping canopy tops strictly below Mirante sightline (f.posY - 2.0 m)
+          // Embed base firmly into continental slope while keeping canopy tops strictly below Mirante sightline (f.posY - 2.0 m)
           const clampedY = Math.min(f.posY - 2.0 - scH * 2.6, slopeYAtLat + scH * 0.12);
           if (clampedY < -0.25) continue;
           mirForestClusters.push({
@@ -10049,110 +11005,6 @@ export class RioWorld3D {
         }
       }
     }
-
-    const mirSkirtIdx = new Uint32Array((mirSkirtRings - 1) * (mirSkirtCols - 1) * 6);
-    let mPtr = 0;
-    for (let i = 0; i < mirSkirtRings - 1; i++) {
-      const r0 = i * mirSkirtCols;
-      const r1 = r0 + mirSkirtCols;
-      for (let k = 0; k < mirSkirtCols - 1; k++) {
-        const a0 = r0 + k;
-        const b0 = a0 + 1;
-        const a1 = r1 + k;
-        const b1 = a1 + 1;
-        mirSkirtIdx[mPtr++] = a0;
-        mirSkirtIdx[mPtr++] = b0;
-        mirSkirtIdx[mPtr++] = a1;
-        mirSkirtIdx[mPtr++] = b0;
-        mirSkirtIdx[mPtr++] = b1;
-        mirSkirtIdx[mPtr++] = a1;
-      }
-    }
-    const mirSkirtGeom = new THREE.BufferGeometry();
-    mirSkirtGeom.setAttribute('position', new THREE.BufferAttribute(mirSkirtPos, 3));
-    mirSkirtGeom.setAttribute('color', new THREE.BufferAttribute(mirSkirtCol, 3));
-    mirSkirtGeom.setIndex(new THREE.BufferAttribute(mirSkirtIdx, 1));
-    mirSkirtGeom.computeVertexNormals();
-    const mirSkirtMesh = new THREE.Mesh(this.trackGeo(mirSkirtGeom), mirSkirtMat);
-    mirSkirtMesh.renderOrder = -2;
-    mirSkirtMesh.castShadow = false;
-    mirSkirtMesh.receiveShadow = false;
-    mirSkirtMesh.matrixAutoUpdate = false;
-    mirSkirtMesh.updateMatrix();
-    this.group.add(mirSkirtMesh);
-
-    // Continuous Left Tijuca Mountain Ridge Extension & Back-Slope (seals the ridge beyond -48 m down to -14 m underwater)
-    const leftMtnCols = 4;
-    const leftMtnPos = new Float32Array(mirSkirtRings * leftMtnCols * 3);
-    const leftMtnCol = new Float32Array(mirSkirtRings * leftMtnCols * 3);
-    for (let li = 0; li < mirSkirtRings; li++) {
-      const globalRing = mirSkirtStartRing + li;
-      const f = frames[globalRing];
-      const s = f.s;
-      const endFade = smoothstep(0, 22, li) * smoothstep(0, 26, mirSkirtRings - 1 - li);
-      const s2RidgeClimb = smoothstep(2785, 2920, s);
-      const inS2 =
-        smoothstep(RIO_SECTOR_1_END - 130, RIO_SECTOR_1_END + 130, s) *
-        (1 - smoothstep(RIO_SECTOR_2_END - 140, RIO_SECTOR_2_END + 140, s));
-      const cristoDip = 1 - 0.42 * smoothstep(2930, 3040, s) * (1 - smoothstep(3540, 3660, s));
-      const edgeY = f.posY - 0.25 * (1 - inS2) + 14.5 * inS2 * s2RidgeClimb;
-      const latsL = [
-        -(f.wallHalfW + 44.0),
-        -(f.wallHalfW + 102.0),
-        -(f.wallHalfW + 180.0),
-        -(f.wallHalfW + 265.0),
-      ];
-      const ysL = [
-        (edgeY - 0.5) * endFade + -14.0 * (1 - endFade),
-        (edgeY + 12.5 * cristoDip) * endFade + -14.0 * (1 - endFade),
-        (edgeY * 0.42 + 2.5) * endFade + -14.0 * (1 - endFade),
-        -14.0,
-      ];
-      const rBase = li * leftMtnCols;
-      for (let k = 0; k < leftMtnCols; k++) {
-        const p = (rBase + k) * 3;
-        const vx = f.posX + f.rightX * latsL[k];
-        const vz = f.posZ + f.rightZ * latsL[k];
-        const vy = k === 0 ? ysL[k] : depressNearOtherTrack(vx, vz, ysL[k], globalRing);
-        leftMtnPos[p] = vx;
-        leftMtnPos[p + 1] = vy;
-        leftMtnPos[p + 2] = vz;
-        const vShade = 0.82 + hash01(s * 0.41 + k * 17) * 0.24;
-        leftMtnCol[p] = 0.14 * vShade;
-        leftMtnCol[p + 1] = 0.34 * vShade;
-        leftMtnCol[p + 2] = 0.16 * vShade;
-      }
-    }
-    const leftMtnIdx = new Uint32Array((mirSkirtRings - 1) * (leftMtnCols - 1) * 6);
-    let lmPtr = 0;
-    for (let i = 0; i < mirSkirtRings - 1; i++) {
-      const r0 = i * leftMtnCols;
-      const r1 = r0 + leftMtnCols;
-      for (let k = 0; k < leftMtnCols - 1; k++) {
-        const a0 = r0 + k;
-        const b0 = a0 + 1;
-        const a1 = r1 + k;
-        const b1 = a1 + 1;
-        leftMtnIdx[lmPtr++] = a0;
-        leftMtnIdx[lmPtr++] = a1;
-        leftMtnIdx[lmPtr++] = b0;
-        leftMtnIdx[lmPtr++] = b0;
-        leftMtnIdx[lmPtr++] = a1;
-        leftMtnIdx[lmPtr++] = b1;
-      }
-    }
-    const leftMtnGeom = new THREE.BufferGeometry();
-    leftMtnGeom.setAttribute('position', new THREE.BufferAttribute(leftMtnPos, 3));
-    leftMtnGeom.setAttribute('color', new THREE.BufferAttribute(leftMtnCol, 3));
-    leftMtnGeom.setIndex(new THREE.BufferAttribute(leftMtnIdx, 1));
-    leftMtnGeom.computeVertexNormals();
-    const leftMtnMesh = new THREE.Mesh(this.trackGeo(leftMtnGeom), mirSkirtMat);
-    leftMtnMesh.renderOrder = -2;
-    leftMtnMesh.castShadow = false;
-    leftMtnMesh.receiveShadow = false;
-    leftMtnMesh.matrixAutoUpdate = false;
-    leftMtnMesh.updateMatrix();
-    this.group.add(leftMtnMesh);
 
     // Split distant Mirante cascading forest canopies into 5 spatial frustum-culled chunks (20 tris/canopy)
     addChunkedCanopyMeshes(mirForestClusters, 5, distantSlopeCanopyGeom, fCanopyMat);
@@ -10178,8 +11030,8 @@ export class RioWorld3D {
     const dcCols = 6;
     const dcPos = new Float32Array(dcRows * dcCols * 3);
     const dcCol = new Float32Array(dcRows * dcCols * 3);
-    const dcMinFloorY = OCEAN_Y - 5.5; // -6.85 m (strictly >= OCEAN_Y - 6 m = -7.35 m)
-    const dcEdgeDropY = OCEAN_Y - 5.2; // -6.55 m (strictly >= OCEAN_Y - 6 m)
+    const dcMinFloorY = OCEAN_Y - 17.0; // -18.35 m (<= OCEAN_Y - 15 m = -16.35 m)
+    const dcEdgeDropY = OCEAN_Y - 16.5; // -17.85 m (<= OCEAN_Y - 15 m = -16.35 m)
     for (let ri = 0; ri < dcRows; ri++) {
       const globalRing = dcRingIndices[ri];
       const f = frames[globalRing];
@@ -10837,16 +11689,7 @@ export class RioWorld3D {
         flatShading: true,
       })
     );
-    const portalTuftMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.90,
-        metalness: 0.0,
-        flatShading: true,
-      })
-    );
     const portalOutcropGeom = this.trackGeo(new THREE.IcosahedronGeometry(1.0, 0));
-    const portalTuftGeom = this.trackGeo(new THREE.IcosahedronGeometry(1.0, 0));
     const portalOutcrops: Array<{
       x: number;
       y: number;
@@ -10859,7 +11702,6 @@ export class RioWorld3D {
       rz: number;
       hex: number;
     }> = [];
-    const portalTufts: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; hex: number }> = [];
     const reflectorMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xfef3c7,
@@ -10953,123 +11795,9 @@ export class RioWorld3D {
       innerMesh.receiveShadow = false;
       this.group.add(innerMesh);
 
-      // 10b. Exterior Low-Poly Rocky Mountain Shell following the exact curved spline (startRing..endRing)
-      //      Smooth 1 - smoothstep(0, 1, u) lateral falloff on BOTH Tunnel 1 & Tunnel 2 descending organically to y <= OCEAN_Y - 6.0 m
-      //      (outer buried toe at -10.4 m; zero sharp vertical cutoff over water/sand).
-      const rockStartRing = startRing;
-      const rockEndRing = endRing;
-      const rockRings = rockEndRing - rockStartRing + 1;
-      const rockPts = 11;
-      const rockVerts = rockRings * rockPts;
-      const rkPos = new Float32Array(rockVerts * 3);
-      const rkCol = new Float32Array(rockVerts * 3);
-
+      // 10b. Exterior segmented tunnel shell removed: replaced by the continuous organic continental massif
+      //      in rioTerrain3d.ts (>= 18.0 m crest height above yRoad, >= 8.5 m clearance above the 9.55 m vault).
       const isJoatinga = tIdx === 1;
-      const shellToeY = Math.min(-10.4, OCEAN_Y - 6.0);
-      const shellFalloff = (u: number, topY: number): number => {
-        const w = 1 - smoothstep(0, 1, u);
-        return shellToeY + (topY - shellToeY) * w;
-      };
-      for (let li = 0; li < rockRings; li++) {
-        const f = frames[rockStartRing + li];
-        const hw = f.wallHalfW + 1.8;
-        const env =
-          0.82 + 0.18 * smoothstep(0, 6, li) * smoothstep(0, 6, rockRings - 1 - li);
-        const ridgeH = ((isJoatinga ? 23.6 : 16.2) + hash01(f.s * 0.37 + tIdx * 91) * 5.2) * env;
-        const leftShoulderH = (isJoatinga ? 18.6 : 12.6) + hash01(f.s * 0.71) * 3.4;
-        const rightShoulderH = (isJoatinga ? 17.4 : 12.2) + hash01(f.s * 0.93) * 3.2;
-
-        const shoulderLatL = isJoatinga ? f.wallHalfW + 8.6 : hw + 5.2;
-        const shoulderLatR = isJoatinga ? f.wallHalfW + 7.2 : hw + 5.2;
-        const outerLatL = isJoatinga ? f.wallHalfW + 54.0 : hw + 44.0;
-        const outerLatR = isJoatinga ? f.wallHalfW + 54.0 : hw + 44.0;
-        const topLeftY = f.posY + leftShoulderH;
-        const topRightY = f.posY + rightShoulderH;
-
-        const rkLats = [
-          -outerLatL,
-          -(shoulderLatL + (outerLatL - shoulderLatL) * 0.68),
-          -(shoulderLatL + (outerLatL - shoulderLatL) * 0.34),
-          -shoulderLatL,
-          -(hw * 0.78),
-          0,
-          hw * 0.78,
-          shoulderLatR,
-          shoulderLatR + (outerLatR - shoulderLatR) * 0.34,
-          shoulderLatR + (outerLatR - shoulderLatR) * 0.68,
-          outerLatR,
-        ];
-        const rkAbsYs = [
-          shellToeY,
-          shellFalloff(0.68, topLeftY),
-          shellFalloff(0.34, topLeftY),
-          topLeftY,
-          f.posY + ridgeH - 1.1,
-          f.posY + ridgeH,
-          f.posY + ridgeH - 1.2,
-          topRightY,
-          shellFalloff(0.34, topRightY),
-          shellFalloff(0.68, topRightY),
-          shellToeY,
-        ];
-
-        const rBase = li * rockPts;
-        for (let k = 0; k < rockPts; k++) {
-          const jitterLat = k === 0 || k === rockPts - 1 ? 0 : (hash01(f.s * 1.13 + k * 7) - 0.5) * 1.0;
-          const lat = rkLats[k] + jitterLat;
-          const wx = f.posX + f.rightX * lat;
-          const wy = rkAbsYs[k];
-          const wz = f.posZ + f.rightZ * lat;
-          const p = (rBase + k) * 3;
-          rkPos[p] = wx;
-          rkPos[p + 1] = wy;
-          rkPos[p + 2] = wz;
-
-          // Dark granite (#4e5358 / #3f4348) on steep sides, dark Atlantic forest green (#274226 / #34542f) on upper crown
-          const greenMix =
-            k >= 4 && k <= 6
-              ? 0.52 + hash01(f.s * 0.53 + k) * 0.30
-              : k === 3 || k === 7
-                ? 0.30
-                : k === 2 || k === 8
-                  ? 0.16
-                  : 0.06;
-          const rockShade = 0.24 + hash01(f.s * 0.29 + k * 13) * 0.09;
-          rkCol[p] = rockShade * (1 - greenMix) + 0.14 * greenMix;
-          rkCol[p + 1] = (rockShade + 0.01) * (1 - greenMix) + 0.27 * greenMix;
-          rkCol[p + 2] = (rockShade + 0.02) * (1 - greenMix) + 0.14 * greenMix;
-        }
-      }
-
-      const rkSegs = rockRings - 1;
-      const rkQuads = rockPts - 1;
-      const rkIdx = new Uint32Array(rkSegs * rkQuads * 6);
-      let rkPtr = 0;
-      for (let i = 0; i < rkSegs; i++) {
-        const r0 = i * rockPts;
-        const r1 = r0 + rockPts;
-        for (let k = 0; k < rkQuads; k++) {
-          const a0 = r0 + k;
-          const b0 = a0 + 1;
-          const a1 = r1 + k;
-          const b1 = a1 + 1;
-          rkIdx[rkPtr++] = a0;
-          rkIdx[rkPtr++] = b0;
-          rkIdx[rkPtr++] = a1;
-          rkIdx[rkPtr++] = b0;
-          rkIdx[rkPtr++] = b1;
-          rkIdx[rkPtr++] = a1;
-        }
-      }
-      const rockGeom = new THREE.BufferGeometry();
-      rockGeom.setAttribute('position', new THREE.BufferAttribute(rkPos, 3));
-      rockGeom.setAttribute('color', new THREE.BufferAttribute(rkCol, 3));
-      rockGeom.setIndex(new THREE.BufferAttribute(rkIdx, 1));
-      rockGeom.computeVertexNormals();
-      const rockMesh = new THREE.Mesh(this.trackGeo(rockGeom), tunnelRockMat);
-      rockMesh.castShadow = false;
-      rockMesh.receiveShadow = false;
-      this.group.add(rockMesh);
 
       // 10c. Architectural Concrete Portal Frames + Dark Spandrel Seal Collar + Grounded Short-Chord Hillside Flanks
       const signTex = this.trackTex(createTunnelPortalSignTexture(tunnelSignLabels[tIdx]));
@@ -11280,26 +12008,27 @@ export class RioWorld3D {
           };
         };
 
-        // 1) Left & Right stepped granite flanks out to |lat| >= halfRoadW + 46 m on ALL 4 portals (base <= -10.5 m world)
+        // 1) Left & Right stepped granite flanks tucking cleanly (+24 m) into the continental mountain massif
         const flankSlices = isJoatinga
           ? [
               { dInto: -1.3, hMul: 0.92, wMul: 0.94, innerPad: 0.0 },
               { dInto: 1.5, hMul: 1.14, wMul: 1.04, innerPad: 0.0 },
-              { dInto: 6.4, hMul: 1.24, wMul: 1.08, innerPad: 1.4 },
-              { dInto: 11.4, hMul: 1.2, wMul: 1.1, innerPad: 2.2 },
+              { dInto: 10.5, hMul: 1.24, wMul: 1.08, innerPad: 1.4 },
+              { dInto: 24.0, hMul: 1.20, wMul: 1.10, innerPad: 2.2 },
             ]
           : [
               { dInto: -1.1, hMul: 0.88, wMul: 0.88, innerPad: 0.0 },
-              { dInto: 1.0, hMul: 1.04, wMul: 1.02, innerPad: 0.0 },
-              { dInto: 4.5, hMul: 1.08, wMul: 1.08, innerPad: 0.0 },
+              { dInto: 1.5, hMul: 1.04, wMul: 1.02, innerPad: 0.0 },
+              { dInto: 10.5, hMul: 1.12, wMul: 1.08, innerPad: 0.8 },
+              { dInto: 24.0, hMul: 1.10, wMul: 1.08, innerPad: 1.6 },
             ];
         const buildFlankMesh = (side: -1 | 1): THREE.Mesh => {
           const rings: MassifPt[][] = [];
           const sideInnerX = side < 0 ? innerXL : innerXR;
           const targetOuterReach = Math.max(48.0, fPortal.halfRoadW + 54.0 - sideInnerX);
           const peakH = isJoatinga ? 21.2 : 18.6;
-          // Smooth lateral falloff descending organically below OCEAN_Y - 5.5 m (zero abrupt cliff cutoff over water/sand)
-          const flankToeY = Math.min(groundFloorY, OCEAN_Y - 5.5 - fPortal.posY);
+          // Smooth lateral falloff descending organically below OCEAN_Y - 16.0 m (world y_base <= -17.35 m)
+          const flankToeY = Math.min(groundFloorY, OCEAN_Y - 16.0 - fPortal.posY);
           const smoothFalloffProfile = (u: number, hPeak: number): number => {
             const w = 1 - smoothstep(0, 1, clamp01(u));
             return flankToeY + (hPeak - flankToeY) * w;
@@ -11342,18 +12071,19 @@ export class RioWorld3D {
           return buildLoftedMassif(rings);
         };
 
-        // 2) Continuous over-portal granite & Atlantic-forest hill crown resting solidly on the lintel
+        // 2) Continuous over-portal granite & Atlantic-forest hill crown resting solidly on the lintel and tucking +24 m into the massif
         const crownSlices = isJoatinga
           ? [
               { dInto: -0.9, hMul: 0.96 },
               { dInto: 1.5, hMul: 1.16 },
-              { dInto: 6.0, hMul: 1.28 },
-              { dInto: 10.5, hMul: 1.24 },
+              { dInto: 11.0, hMul: 1.28 },
+              { dInto: 24.0, hMul: 1.24 },
             ]
           : [
               { dInto: -0.8, hMul: 0.92 },
-              { dInto: 1.1, hMul: 1.04 },
-              { dInto: 4.2, hMul: 1.08 },
+              { dInto: 1.5, hMul: 1.06 },
+              { dInto: 11.0, hMul: 1.14 },
+              { dInto: 24.0, hMul: 1.12 },
             ];
         const crownRings: MassifPt[][] = [];
         for (let si = 0; si < crownSlices.length; si++) {
@@ -11443,47 +12173,6 @@ export class RioWorld3D {
             });
           }
 
-          // Flank forest canopy tufts deeply sunk (>= 1.5 m buried) into the front flank hillside (zero floating bushes)
-          const flankTuftDefs = [
-            { dx: 8.4, dz: 3.1, sc: 4.1 },
-            { dx: 15.6, dz: 4.1, sc: 4.5 },
-            { dx: 23.4, dz: 4.6, sc: 4.1 },
-          ];
-          for (let fi = 0; fi < flankTuftDefs.length; fi++) {
-            const ft = flankTuftDefs[fi];
-            const tuftY = Math.max(groundFloorY + 1.4, flankSurfaceFrontY(ft.dx) - 1.85);
-            const wPos = toPortalWorld(side * (baseX + ft.dx), tuftY, ft.dz * zDir);
-            portalTufts.push({
-              x: wPos.x,
-              y: wPos.y,
-              z: wPos.z,
-              sx: ft.sc * 1.15,
-              sy: ft.sc * 0.72,
-              sz: ft.sc * 1.05,
-              ry: hash01(seedBase + fi * 7.9 + side) * Math.PI * 2,
-              hex: (fi + pIdx + (side > 0 ? 1 : 0)) % 2 === 0 ? 0x345a30 : 0x426e3a,
-            });
-          }
-        }
-        // Crown forest tufts deeply seated (>= 1.5 m sunk) into hillCrown crest (zero detached/floating ridge bushes)
-        const crownLintelTopY = portalClearH + lintelH - 0.15;
-        for (const cx of [-8.6, -3.0, 3.2, 8.8]) {
-          const isOuterCrown = Math.abs(cx) > 4.5;
-          const crownSurfaceY =
-            (crownLintelTopY + (isOuterCrown ? 5.6 : 7.5)) *
-            (isJoatinga ? (isOuterCrown ? 1.04 : 1.08) : isOuterCrown ? 0.94 : 0.98);
-          const tuftCenterY = crownSurfaceY - 1.55 + hash01(seedBase + cx) * 0.35;
-          const wPos = toPortalWorld(cx, tuftCenterY, 2.35 * zDir);
-          portalTufts.push({
-            x: wPos.x,
-            y: wPos.y,
-            z: wPos.z,
-            sx: 4.7,
-            sy: 2.85,
-            sz: 4.1,
-            ry: hash01(seedBase + cx * 2.1) * Math.PI * 2,
-            hex: cx < 0 ? 0x345a30 : 0x426e3a,
-          });
         }
 
         portalGroup.add(pLeft, pRight, lintel, flankLeft, flankRight, hillCrown);
@@ -11989,28 +12678,6 @@ export class RioWorld3D {
       portalOutcropInst.updateMatrix();
       this.group.add(portalOutcropInst);
     }
-    if (portalTufts.length > 0) {
-      const portalTuftInst = new THREE.InstancedMesh(portalTuftGeom, portalTuftMat, portalTufts.length);
-      for (let i = 0; i < portalTufts.length; i++) {
-        const pt = portalTufts[i];
-        this.dummy.position.set(pt.x, pt.y, pt.z);
-        this.dummy.rotation.set(0, pt.ry, 0);
-        this.dummy.scale.set(pt.sx, pt.sy, pt.sz);
-        this.dummy.updateMatrix();
-        portalTuftInst.setMatrixAt(i, this.dummy.matrix);
-        this.tempColor.setHex(pt.hex);
-        portalTuftInst.setColorAt(i, this.tempColor);
-      }
-      portalTuftInst.instanceMatrix.needsUpdate = true;
-      if (portalTuftInst.instanceColor) portalTuftInst.instanceColor.needsUpdate = true;
-      portalTuftInst.computeBoundingSphere();
-      portalTuftInst.castShadow = false;
-      portalTuftInst.receiveShadow = false;
-      portalTuftInst.frustumCulled = true;
-      portalTuftInst.matrixAutoUpdate = false;
-      portalTuftInst.updateMatrix();
-      this.group.add(portalTuftInst);
-    }
 
     // ------------------------------------------------------------------------
     // 12. ILHA DOS PESCADORES (OUTER LAGOON AT s = 5300 m, lat = +(wallHalfW + 56 m))
@@ -12035,13 +12702,13 @@ export class RioWorld3D {
       new THREE.MeshStandardMaterial({ color: 0xcbb794, roughness: 0.92, metalness: 0.0, flatShading: true })
     );
 
-    // Organic faceted rocky island hull buried down to local y = -13.0 m (worldY = -14.35 m = waterY - 13.0 m)
+    // Organic faceted rocky island hull buried down to local y = -18.0 m (worldY = -19.35 m = waterY - 18.0 m <= waterY - 15 m)
     const islRockHullGeom = this.trackGeo(
       buildFacetedPeakLathe(
         [
-          [29.0, -13.0],
-          [25.5, -5.0],
-          [20.8, -0.4],
+          [34.0, -18.0],
+          [27.5, -6.5],
+          [21.0, -0.4],
           [17.8, 1.05],
           [14.2, 2.05],
           [0.01, 2.15],
@@ -12051,7 +12718,7 @@ export class RioWorld3D {
         -0.11,
         0.0,
         0.0,
-        -13.0,
+        -18.0,
         89
       )
     );
@@ -12079,15 +12746,49 @@ export class RioWorld3D {
     const islCrown = new THREE.Mesh(islCrownGeom, islCrownMat);
     islCrown.position.set(-2.4, 0, -1.6);
 
-    // Small sandy cove strip (#cbb794) hugging the calm eastern pier cove (+X/+Z shore)
-    const islSandCoveGeom = this.trackGeo(new THREE.CylinderGeometry(7.2, 10.6, 1.55, 9));
+    // Organic sloped sandy cove (#cbb794) hugging the eastern pier shore & plunging continuously to local y = -18.0 m (worldY = -19.35 m)
+    const islSandCoveGeom = this.trackGeo(
+      buildFacetedPeakLathe(
+        [
+          [15.5, -18.0],
+          [12.2, -3.5],
+          [10.2, -0.45],
+          [7.4, 0.85],
+          [0.01, 1.02],
+        ],
+        10,
+        0.10,
+        -0.06,
+        0.0,
+        0.0,
+        -18.0,
+        191
+      )
+    );
     islSandCoveGeom.scale(1.12, 1.0, 1.38);
     const islSandCove = new THREE.Mesh(islSandCoveGeom, islSandMat);
-    islSandCove.position.set(10.8, 0.25, 3.2);
+    islSandCove.position.set(10.8, 0, 3.2);
     islSandCove.rotation.y = 0.35;
 
-    // 3 Anchored faceted coastal granite outcrops along the outer west/north/south rocky shores
-    const islOutcropGeom = this.trackGeo(new THREE.IcosahedronGeometry(1.0, 0));
+    // 3 Anchored faceted coastal granite outcrops along the outer shores with deep submerged roots (worldY <= -19.8 m)
+    const islOutcropGeom = this.trackGeo(
+      buildFacetedPeakLathe(
+        [
+          [1.45, -7.5],
+          [1.22, -1.5],
+          [1.02, 0.0],
+          [0.72, 0.65],
+          [0.01, 1.0],
+        ],
+        7,
+        0.16,
+        -0.10,
+        0.0,
+        0.0,
+        -7.5,
+        197
+      )
+    );
     const islOutcrops = [
       { x: -16.8, y: 0.4, z: 7.4, sx: 4.8, sy: 2.8, sz: 4.2, ry: 0.4 },
       { x: -14.2, y: 0.6, z: -10.6, sx: 5.4, sy: 3.1, sz: 4.0, ry: 1.5 },
@@ -12341,7 +13042,25 @@ export class RioWorld3D {
       }
     }
 
-    const waterRockGeom = this.trackGeo(new THREE.DodecahedronGeometry(1.15, 0));
+    // Deeply rooted coastal headland rocks (local y_bot = -16.0 => world y_base <= -18.5 m <= OCEAN_Y - 15 m)
+    const waterRockGeom = this.trackGeo(
+      buildFacetedPeakLathe(
+        [
+          [1.38, -16.0],
+          [1.24, -2.5],
+          [1.15, 0.0],
+          [0.78, 0.72],
+          [0.01, 1.15],
+        ],
+        7,
+        0.16,
+        -0.11,
+        0.0,
+        0.0,
+        -16.0,
+        211
+      )
+    );
     const waterRockMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0, flatShading: true })
     );
@@ -12679,13 +13398,13 @@ export class RioWorld3D {
     this.oceanMat.color.setRGB(seaR, seaG, seaB, THREE.SRGBColorSpace);
 
     this.oceanMat.emissive.setRGB(
-      clamp01(atmosphere.skyHorR * 0.28),
-      clamp01(atmosphere.skyMidG * 0.28 + 0.12),
-      clamp01(atmosphere.skyTopB * 0.34 + 0.16),
+      clamp01(atmosphere.skyHorR * 0.14),
+      clamp01(atmosphere.skyMidG * 0.16 + 0.05),
+      clamp01(atmosphere.skyTopB * 0.20 + 0.08),
       THREE.SRGBColorSpace
     );
     this.oceanMat.emissiveIntensity =
-      0.14 + atmosphere.headlightOpacity * 0.08 + 0.03 * Math.sin(elapsedSec * 1.6);
+      0.05 + atmosphere.headlightOpacity * 0.04 + 0.012 * Math.sin(elapsedSec * 1.6);
 
     // 1b. Slow sky cloud & Corcovado low-mist drift + Copacabana -> Barra sunset tint (ZERO per-frame allocations)
     this.skyCloudTex.offset.set((elapsedSec * 0.0022) % 1, (elapsedSec * 0.0006) % 1);

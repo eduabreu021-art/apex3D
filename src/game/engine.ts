@@ -1452,6 +1452,10 @@ export class RoadFighterEngine {
   private weatherOverride: WeatherOverrideMode = 'auto';
   private readonly raceAudioCtxScratch = { sector: 1, wantedLevel: 0, policeActive: false };
   private overlay2DHasContent = false;
+  private freeCamActive = false;
+  private freeCamSpeedMult: 1 | 3 = 1;
+  private freeCamAscend = false;
+  private freeCamDescend = false;
 
   constructor(canvas: HTMLCanvasElement, onSnapshot: (snap: HudSnapshot) => void) {
     this.canvas = canvas;
@@ -1877,7 +1881,55 @@ export class RoadFighterEngine {
     this.emitSnapshot(true);
   }
 
+  public isFreeCamActive(): boolean {
+    return this.freeCamActive;
+  }
+
+  public setFreeCamActive(active: boolean): boolean {
+    const next = active && this.phase === 'playing';
+    if (this.freeCamActive === next) return this.freeCamActive;
+    this.freeCamActive = next;
+    this.freeCamAscend = false;
+    this.freeCamDescend = false;
+    this.resetInputs();
+    this.audio.playUiToggle();
+    return this.freeCamActive;
+  }
+
+  public toggleFreeCam(): boolean {
+    return this.setFreeCamActive(!this.freeCamActive);
+  }
+
+  public getFreeCamSpeedMult(): 1 | 3 {
+    return this.freeCamSpeedMult;
+  }
+
+  public setFreeCamSpeedMult(mult: 1 | 3): 1 | 3 {
+    this.freeCamSpeedMult = mult === 3 ? 3 : 1;
+    this.audio.playUiToggle();
+    return this.freeCamSpeedMult;
+  }
+
+  public toggleFreeCamSpeedMult(): 1 | 3 {
+    return this.setFreeCamSpeedMult(this.freeCamSpeedMult === 1 ? 3 : 1);
+  }
+
+  public setFreeCamAltitudeInput(dir: 'up' | 'down', pressed: boolean): void {
+    if (dir === 'up') {
+      this.freeCamAscend = pressed;
+    } else {
+      this.freeCamDescend = pressed;
+    }
+  }
+
+  public rotateFreeCamera(deltaYawRad: number, deltaPitchRad: number): void {
+    if (!this.freeCamActive || this.phase !== 'playing') return;
+    this.renderer3d?.rotateFreeCamera(deltaYawRad, deltaPitchRad);
+  }
+
   public resetInputs(): void {
+    this.freeCamAscend = false;
+    this.freeCamDescend = false;
     resetInputs();
   }
 
@@ -1886,6 +1938,7 @@ export class RoadFighterEngine {
   }
 
   public startNewGame(options?: { silentAudio?: boolean }): void {
+    this.freeCamActive = false;
     this.isRunValid = true;
     this.resetInputs();
     if (!options?.silentAudio) {
@@ -1906,6 +1959,7 @@ export class RoadFighterEngine {
   }
 
   public startNextStage(): void {
+    this.freeCamActive = false;
     this.isRunValid = true;
     this.resetInputs();
     this.audio.unlock();
@@ -2029,6 +2083,7 @@ export class RoadFighterEngine {
   }
 
   public openGarage(): void {
+    this.freeCamActive = false;
     this.audio.unlock();
     this.clearHeldInputs();
     this.phase = 'garage';
@@ -2036,6 +2091,7 @@ export class RoadFighterEngine {
   }
 
   public returnToTitle(): void {
+    this.freeCamActive = false;
     this.flushCareerStats(true);
     this.phase = 'title';
     this.clearHeldInputs();
@@ -2550,6 +2606,11 @@ export class RoadFighterEngine {
     }
 
     if (this.phase !== 'playing') {
+      return;
+    }
+
+    // Freeze car physics and race timers cleanly while inspecting with Free Camera
+    if (this.freeCamActive) {
       return;
     }
 
@@ -4882,6 +4943,23 @@ export class RoadFighterEngine {
         ? (!pOut.rushActive || pOut.rushIsGrounded) &&
           this.rioSurfaceScratch.surfaceKind !== 'asphalt'
         : onCurb;
+
+    const freeCamOn = this.freeCamActive && this.phase === 'playing';
+    cOut.freeCamActive = freeCamOn;
+    if (freeCamOn) {
+      cOut.freeCamMoveForward = (this.input.accelerate ? 1 : 0) - (this.input.brake ? 1 : 0);
+      cOut.freeCamMoveRight =
+        Math.abs(this.input.steerAxis) > 0.05
+          ? this.input.steerAxis
+          : (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
+      cOut.freeCamMoveUp = (this.freeCamAscend ? 1 : 0) - (this.freeCamDescend ? 1 : 0);
+      cOut.freeCamSpeedMult = this.freeCamSpeedMult;
+    } else {
+      cOut.freeCamMoveForward = 0;
+      cOut.freeCamMoveRight = 0;
+      cOut.freeCamMoveUp = 0;
+      cOut.freeCamSpeedMult = 1;
+    }
 
     const vfxOut = f.vfx;
     if (useRioFreeWorld) {

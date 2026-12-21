@@ -139,6 +139,11 @@ export interface Camera3DInputState {
   currentRoadSlope: number;
   currentCurvature: number;
   onCurb: boolean;
+  freeCamActive: boolean;
+  freeCamMoveForward: number;
+  freeCamMoveRight: number;
+  freeCamMoveUp: number;
+  freeCamSpeedMult: number;
 }
 
 export interface Player3DVfxState {
@@ -249,6 +254,11 @@ export function createRenderer3DFrameState(
       currentRoadSlope: 0,
       currentCurvature: 0,
       onCurb: false,
+      freeCamActive: false,
+      freeCamMoveForward: 0,
+      freeCamMoveRight: 0,
+      freeCamMoveUp: 0,
+      freeCamSpeedMult: 1,
     },
   };
 }
@@ -1099,6 +1109,20 @@ export class CelShadedRenderer3D {
   private lastCameraS = 0;
   private hasRaceCamInitialized = false;
   private lastCameraPhase: GamePhase = 'title';
+
+  // Zero-allocation Free Inspection Camera state (yaw/pitch clamped to ±1.45 rad)
+  private static readonly FREE_CAM_BASE_SPEED_MPS = 42;
+  private static readonly FREE_CAM_PITCH_LIMIT_RAD = 1.45;
+  private freeCamInitialized = false;
+  private freeCamYaw = 0;
+  private freeCamPitch = 0;
+  private freeCamNearestS = 0;
+  private readonly freeCamPos = new THREE.Vector3();
+  private readonly freeCamEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly freeCamQuat = new THREE.Quaternion();
+  private readonly freeCamForward = new THREE.Vector3(0, 0, -1);
+  private readonly freeCamRight = new THREE.Vector3(1, 0, 0);
+  private readonly freeCamProbeFrame: RioSplineFrame = createRioSplineFrame();
 
   // Exclusive 3D Garage Showroom scene isolation & interactive turntable rig
   private readonly raceWorldGroup = new THREE.Group();
@@ -3036,20 +3060,108 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     }
   }
 
+  public rotateFreeCamera(deltaYawRad: number, deltaPitchRad: number): void {
+    if (!Number.isFinite(deltaYawRad) || !Number.isFinite(deltaPitchRad)) return;
+    this.freeCamYaw += deltaYawRad;
+    this.freeCamPitch = THREE.MathUtils.clamp(
+      this.freeCamPitch + deltaPitchRad,
+      -CelShadedRenderer3D.FREE_CAM_PITCH_LIMIT_RAD,
+      CelShadedRenderer3D.FREE_CAM_PITCH_LIMIT_RAD
+    );
+  }
+
+  private updateFreeCamNearestS(): void {
+    const cx = this.freeCamPos.x;
+    const cz = this.freeCamPos.z;
+    const lapLen = RIO_SPLINE_LENGTH_METERS;
+    const probe = this.freeCamProbeFrame;
+
+    // Coarse scan around Rio spline (80 m step) + fine refinement (10 m step), zero allocations
+    let bestS = this.freeCamNearestS;
+    let bestDistSq = Infinity;
+    for (let s = 0; s < lapLen; s += 80) {
+      sampleRioSplineInto(probe, s);
+      const dx = probe.posX - cx;
+      const dz = probe.posZ - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestS = s;
+      }
+    }
+
+    let refinedS = bestS;
+    for (let offset = -70; offset <= 70; offset += 10) {
+      const s = ((bestS + offset) % lapLen + lapLen) % lapLen;
+      sampleRioSplineInto(probe, s);
+      const dx = probe.posX - cx;
+      const dz = probe.posZ - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        refinedS = s;
+      }
+    }
+    this.freeCamNearestS = refinedS;
+  }
+
   // ==================== WORLD-SPACE ATMOSPHERE & BIOME UPDATES ====================
 
   private updateBiomePalette(state: Renderer3DFrameState): void {
     if (isRioCircuitTrack(state.trackId)) {
       this.isRioTrackActive = true;
       this.biomePaletteDirty = true;
-      sampleRioAtmosphereInto(this.rioAtmosScratch, state.distanceMeters);
+      const effectiveS =
+        state.camera.freeCamActive && this.freeCamInitialized
+          ? this.freeCamNearestS
+          : state.distanceMeters;
+      sampleRioAtmosphereInto(this.rioAtmosScratch, effectiveS);
       const a = this.rioAtmosScratch;
-      const tunnelFactor = getRioTunnelFactor(wrapRioLapMeters(state.distanceMeters));
+      const wrappedS = wrapRioLapMeters(effectiveS);
+      const tunnelFactor = getRioTunnelFactor(wrappedS);
       this.rioTunnelFactor = tunnelFactor;
+
+      // Calibrated Rio atmosphere (zero mint/aqua haze, crisp aerial perspective, natural daylight contrast)
+      const s2EnterT = THREE.MathUtils.clamp((wrappedS - 2450) / 400, 0, 1);
+      const s2Enter = s2EnterT * s2EnterT * (3 - 2 * s2EnterT);
+      const s2ExitT = THREE.MathUtils.clamp((wrappedS - 5050) / 400, 0, 1);
+      const s2Exit = s2ExitT * s2ExitT * (3 - 2 * s2ExitT);
+      const inS2 = s2Enter * (1 - s2Exit);
+
+      const s3EnterT = THREE.MathUtils.clamp((wrappedS - 5050) / 450, 0, 1);
+      const s3Enter = s3EnterT * s3EnterT * (3 - 2 * s3EnterT);
+      const s3ExitT = THREE.MathUtils.clamp((wrappedS - 6920) / 360, 0, 1);
+      const s3Exit = s3ExitT * s3ExitT * (3 - 2 * s3ExitT);
+      const inS3 = s3Enter * (1 - s3Exit);
+      const inS1 = Math.max(0, 1 - inS2 - inS3);
+
+      // Fog color: atmospheric sky blue in S1 (#a8ccf0) & S2 (#9ec4e8), warm coastal haze in S3 (#dfcab4)
+      a.fogR = inS1 * 0.659 + inS2 * 0.620 + inS3 * 0.875;
+      a.fogG = inS1 * 0.800 + inS2 * 0.769 + inS3 * 0.792;
+      a.fogB = inS1 * 0.941 + inS2 * 0.910 + inS3 * 0.706;
+      let rioFogDensity = inS1 * 0.00028 + inS2 * 0.00035 + inS3 * 0.00030;
+
+      // HemisphereLight: clean sky blue (#8abce8) & warm earth (#5c5145), intensity 0.70..0.76 (<= 0.80)
+      a.hemiSkyR = inS1 * 0.541 + inS2 * 0.541 + inS3 * 0.698;
+      a.hemiSkyG = inS1 * 0.737 + inS2 * 0.737 + inS3 * 0.769;
+      a.hemiSkyB = inS1 * 0.910 + inS2 * 0.910 + inS3 * 0.855;
+      a.hemiGndR = inS1 * 0.361 + inS2 * 0.361 + inS3 * 0.416;
+      a.hemiGndG = inS1 * 0.318 + inS2 * 0.318 + inS3 * 0.357;
+      a.hemiGndB = inS1 * 0.271 + inS2 * 0.271 + inS3 * 0.298;
+      a.hemiIntensity = inS1 * 0.72 + inS2 * 0.70 + inS3 * 0.76;
+
+      // DirectionalLight (sun): warm white daylight (#fff0d4 -> #ffe0b2 in S3 sunset), intensity 2.20..2.38
+      a.sunR = 1.0;
+      a.sunG = inS1 * 0.941 + inS2 * 0.941 + inS3 * 0.878;
+      a.sunB = inS1 * 0.831 + inS2 * 0.831 + inS3 * 0.698;
+      a.sunIntensity = inS1 * 2.30 + inS2 * 2.20 + inS3 * 2.38;
+
+      // ACESFilmic exposure strictly calibrated within [1.00 .. 1.08]
+      a.exposure = inS1 * 1.04 + inS2 * 1.05 + inS3 * 1.06;
 
       if (tunnelFactor > 0.0005) {
         a.sunIntensity *= 1 - tunnelFactor * 0.9;
-        a.hemiIntensity = Math.max(0.76, a.hemiIntensity + (0.88 - a.hemiIntensity) * tunnelFactor);
+        a.hemiIntensity = a.hemiIntensity + (0.84 - a.hemiIntensity) * tunnelFactor;
         a.hemiSkyR = a.hemiSkyR + (0.78 - a.hemiSkyR) * tunnelFactor;
         a.hemiSkyG = a.hemiSkyG + (0.62 - a.hemiSkyG) * tunnelFactor;
         a.hemiSkyB = a.hemiSkyB + (0.38 - a.hemiSkyB) * tunnelFactor;
@@ -3059,7 +3171,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         a.fogR = a.fogR + (0.24 - a.fogR) * tunnelFactor;
         a.fogG = a.fogG + (0.22 - a.fogG) * tunnelFactor;
         a.fogB = a.fogB + (0.20 - a.fogB) * tunnelFactor;
-        a.fogFar = a.fogFar + (260 - a.fogFar) * tunnelFactor;
+        rioFogDensity = rioFogDensity + (0.0018 - rioFogDensity) * tunnelFactor;
         a.exposure = a.exposure + (0.98 - a.exposure) * tunnelFactor;
         a.headlightOpacity = a.headlightOpacity + (1.0 - a.headlightOpacity) * tunnelFactor;
         a.taillightBoost = a.taillightBoost + (1.65 - a.taillightBoost) * tunnelFactor;
@@ -3120,6 +3232,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.hemiLight.intensity = a.hemiIntensity;
       this.dirLight.color.setRGB(a.sunR, a.sunG, a.sunB, THREE.SRGBColorSpace);
       this.dirLight.intensity = a.sunIntensity;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = a.exposure;
 
       this.rioRoadMat.color.setRGB(
@@ -3139,13 +3252,13 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.playerRimUniforms.uRimStrength.value = a.rimStrength;
 
       this.fog.color.setRGB(a.fogR, a.fogG, a.fogB, THREE.SRGBColorSpace);
-      this.fog.density = THREE.MathUtils.clamp(1.25 / Math.max(95, a.fogFar), 0.0024, 0.0115);
+      this.fog.density = rioFogDensity;
       if (this.scene.background instanceof THREE.Color) {
         this.scene.background.setRGB(a.fogR, a.fogG, a.fogB, THREE.SRGBColorSpace);
       }
 
       this.rioWorld.setVisible(true);
-      this.rioWorld.update(state.animTime, state.distanceMeters, this.rioAtmosScratch);
+      this.rioWorld.update(state.animTime, effectiveS, this.rioAtmosScratch);
       return;
     }
 
@@ -3748,6 +3861,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const camIn = state.camera;
 
     if (state.phase === 'title' || state.phase === 'garage') {
+      this.freeCamInitialized = false;
       // Elevated 3/4 Garage Showroom framing dead-center on the rotating turntable (adapts cleanly to resize/fullscreen)
       const rig = this.getShowroomCameraTargets();
       const enteringShowroom =
@@ -3777,6 +3891,66 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.camera.lookAt(0, this.camLookY, 0);
       this.lastCameraPhase = state.phase;
       return;
+    }
+
+    // Free Inspection Camera (zero per-frame allocations, seamless entry/exit)
+    if (camIn.freeCamActive) {
+      if (!this.freeCamInitialized) {
+        this.freeCamPos.copy(this.camera.position);
+        this.freeCamEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+        this.freeCamYaw = this.freeCamEuler.y;
+        this.freeCamPitch = THREE.MathUtils.clamp(
+          this.freeCamEuler.x,
+          -CelShadedRenderer3D.FREE_CAM_PITCH_LIMIT_RAD,
+          CelShadedRenderer3D.FREE_CAM_PITCH_LIMIT_RAD
+        );
+        this.freeCamNearestS = state.distanceMeters;
+        this.freeCamInitialized = true;
+      }
+
+      this.freeCamEuler.set(this.freeCamPitch, this.freeCamYaw, 0, 'YXZ');
+      this.freeCamQuat.setFromEuler(this.freeCamEuler);
+
+      this.freeCamForward.set(0, 0, -1).applyQuaternion(this.freeCamQuat);
+      this.freeCamRight.set(1, 0, 0).applyQuaternion(this.freeCamQuat);
+
+      const moveSpeed =
+        CelShadedRenderer3D.FREE_CAM_BASE_SPEED_MPS * Math.max(1, camIn.freeCamSpeedMult);
+      if (camIn.freeCamMoveForward !== 0) {
+        this.freeCamPos.addScaledVector(
+          this.freeCamForward,
+          camIn.freeCamMoveForward * moveSpeed * dt
+        );
+      }
+      if (camIn.freeCamMoveRight !== 0) {
+        this.freeCamPos.addScaledVector(
+          this.freeCamRight,
+          camIn.freeCamMoveRight * moveSpeed * dt
+        );
+      }
+      if (camIn.freeCamMoveUp !== 0) {
+        this.freeCamPos.y += camIn.freeCamMoveUp * moveSpeed * 0.78 * dt;
+      }
+      this.freeCamPos.y = THREE.MathUtils.clamp(this.freeCamPos.y, -4, 650);
+
+      this.camera.position.copy(this.freeCamPos);
+      this.camera.quaternion.copy(this.freeCamQuat);
+      const inspectFov = 58;
+      if (Math.abs(this.camera.fov - inspectFov) > 0.02) {
+        this.camera.fov = inspectFov;
+        this.camera.updateProjectionMatrix();
+      }
+      this.skyGroup.position.copy(this.camera.position);
+      if (this.isRioTrackActive) {
+        this.updateFreeCamNearestS();
+      }
+      this.lastCameraPhase = state.phase;
+      return;
+    }
+
+    if (this.freeCamInitialized) {
+      this.freeCamInitialized = false;
+      this.hasRaceCamInitialized = false;
     }
 
     if (p.freeWorldActive) {

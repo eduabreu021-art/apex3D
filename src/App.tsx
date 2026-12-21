@@ -1,20 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Maximize2, RotateCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Maximize2,
+  RotateCw,
+} from 'lucide-react';
 import {
   GameHud,
   RadioOnAirToast,
-  TouchControlsDeck,
 } from './components/GameHud';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { RadioStateSnapshot } from './game/audio';
-import { RoadFighterEngine } from './game/engine';
+import {
+  RoadFighterEngine,
+  directEngineInput,
+  getActiveRoadFighterEngine,
+  registerInputResetListener,
+} from './game/engine';
 import { GamepadMappedControls, pollFirstConnectedGamepad } from './game/gamepad';
 import { loadHighScore } from './game/physics';
 import {
   SteerSensitivity,
   cycleSteerSensitivity,
   isValidSteerSensitivity,
+  triggerMicroHaptic,
 } from './game/touchControls';
 import {
   PlayableVehicleId,
@@ -172,6 +186,602 @@ function loadUserPreferences(): UserPreferences {
   }
 }
 
+interface ErgonomicTouchDeckProps {
+  hud: HudSnapshot;
+  vibrationEnabled: boolean;
+  freeCamActive: boolean;
+  freeCamSpeedMult: 1 | 3;
+  onControlPress: (key: 'left' | 'right' | 'accelerate' | 'brake', down: boolean) => void;
+  onSteerAxis: (axis: number) => void;
+  onShiftTap: () => void;
+  onNitroTap: () => void;
+  onFreeCamAltitude: (dir: 'up' | 'down', down: boolean) => void;
+  onToggleFreeCamSpeed: () => void;
+}
+
+const NO_NATIVE_TOUCH_STYLE = {
+  touchAction: 'none' as const,
+  userSelect: 'none' as const,
+  WebkitUserSelect: 'none' as const,
+  WebkitTouchCallout: 'none' as const,
+};
+
+function ErgonomicTouchDeck({
+  hud,
+  vibrationEnabled,
+  freeCamActive,
+  freeCamSpeedMult,
+  onControlPress,
+  onSteerAxis,
+  onShiftTap,
+  onNitroTap,
+  onFreeCamAltitude,
+  onToggleFreeCamSpeed,
+}: ErgonomicTouchDeckProps) {
+  const isPlaying = hud.phase === 'playing';
+  const showManualShift = !freeCamActive && hud.transmission === 'MANUAL';
+  const nosPct = Math.round(Math.max(0, Math.min(100, hud.nos)));
+  const nosReady = nosPct >= 15 || hud.nosActive;
+
+  const steerLeftBtnRef = useRef<HTMLButtonElement | null>(null);
+  const steerRightBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const [leftDown, setLeftDown] = useState(false);
+  const [rightDown, setRightDown] = useState(false);
+  const [gasDown, setGasDown] = useState(false);
+  const [brakeDown, setBrakeDown] = useState(false);
+  const [nitroDown, setNitroDown] = useState(false);
+  const [shiftDown, setShiftDown] = useState(false);
+  const [ascendDown, setAscendDown] = useState(false);
+  const [descendDown, setDescendDown] = useState(false);
+  const [tcsEnabled, setTcsEnabled] = useState(
+    () => getActiveRoadFighterEngine()?.isTcsEnabled() ?? true
+  );
+
+  // Per-action pointerId tracking for true simultaneous multi-touch without drops
+  const pointersRef = useRef({
+    steerLeftPid: null as number | null,
+    steerRightPid: null as number | null,
+    gasPid: null as number | null,
+    brakePid: null as number | null,
+    nitroPid: null as number | null,
+    shiftPid: null as number | null,
+    ascendPid: null as number | null,
+    descendPid: null as number | null,
+  });
+
+  const syncSteerFromPointers = useCallback(() => {
+    const p = pointersRef.current;
+    const leftActive = p.steerLeftPid !== null;
+    const rightActive = p.steerRightPid !== null;
+    directEngineInput.left = leftActive;
+    directEngineInput.right = rightActive;
+    const axis = (rightActive ? 1 : 0) - (leftActive ? 1 : 0);
+    directEngineInput.steerAxis = axis;
+    onControlPress('left', leftActive);
+    onControlPress('right', rightActive);
+    onSteerAxis(axis);
+    setLeftDown(leftActive);
+    setRightDown(rightActive);
+  }, [onControlPress, onSteerAxis]);
+
+  const releaseAllPointers = useCallback(() => {
+    const p = pointersRef.current;
+    p.steerLeftPid = null;
+    p.steerRightPid = null;
+    p.gasPid = null;
+    p.brakePid = null;
+    p.nitroPid = null;
+    p.shiftPid = null;
+    p.ascendPid = null;
+    p.descendPid = null;
+
+    directEngineInput.left = false;
+    directEngineInput.right = false;
+    directEngineInput.steerAxis = 0;
+    directEngineInput.accelerate = false;
+    directEngineInput.brake = false;
+
+    onControlPress('left', false);
+    onControlPress('right', false);
+    onControlPress('accelerate', false);
+    onControlPress('brake', false);
+    onSteerAxis(0);
+    onFreeCamAltitude('up', false);
+    onFreeCamAltitude('down', false);
+
+    setLeftDown(false);
+    setRightDown(false);
+    setGasDown(false);
+    setBrakeDown(false);
+    setNitroDown(false);
+    setShiftDown(false);
+    setAscendDown(false);
+    setDescendDown(false);
+  }, [onControlPress, onFreeCamAltitude, onSteerAxis]);
+
+  const releaseSinglePointer = useCallback(
+    (pointerId: number) => {
+      const p = pointersRef.current;
+      let steerChanged = false;
+      if (p.steerLeftPid === pointerId) {
+        p.steerLeftPid = null;
+        steerChanged = true;
+      }
+      if (p.steerRightPid === pointerId) {
+        p.steerRightPid = null;
+        steerChanged = true;
+      }
+      if (steerChanged) {
+        syncSteerFromPointers();
+      }
+      if (p.gasPid === pointerId) {
+        p.gasPid = null;
+        directEngineInput.accelerate = false;
+        onControlPress('accelerate', false);
+        setGasDown(false);
+      }
+      if (p.brakePid === pointerId) {
+        p.brakePid = null;
+        directEngineInput.brake = false;
+        onControlPress('brake', false);
+        setBrakeDown(false);
+      }
+      if (p.nitroPid === pointerId) {
+        p.nitroPid = null;
+        setNitroDown(false);
+      }
+      if (p.shiftPid === pointerId) {
+        p.shiftPid = null;
+        setShiftDown(false);
+      }
+      if (p.ascendPid === pointerId) {
+        p.ascendPid = null;
+        onFreeCamAltitude('up', false);
+        setAscendDown(false);
+      }
+      if (p.descendPid === pointerId) {
+        p.descendPid = null;
+        onFreeCamAltitude('down', false);
+        setDescendDown(false);
+      }
+    },
+    [onControlPress, onFreeCamAltitude, syncSteerFromPointers]
+  );
+
+  useEffect(() => {
+    if (!isPlaying) {
+      releaseAllPointers();
+    }
+  }, [isPlaying, releaseAllPointers]);
+
+  useEffect(() => {
+    const unregisterReset = registerInputResetListener(() => {
+      const p = pointersRef.current;
+      p.steerLeftPid = null;
+      p.steerRightPid = null;
+      p.gasPid = null;
+      p.brakePid = null;
+      p.nitroPid = null;
+      p.shiftPid = null;
+      p.ascendPid = null;
+      p.descendPid = null;
+      setLeftDown(false);
+      setRightDown(false);
+      setGasDown(false);
+      setBrakeDown(false);
+      setNitroDown(false);
+      setShiftDown(false);
+      setAscendDown(false);
+      setDescendDown(false);
+    });
+
+    const onGlobalPointerEnd = (ev: PointerEvent) => {
+      releaseSinglePointer(ev.pointerId);
+    };
+    const onGlobalBlur = () => {
+      releaseAllPointers();
+    };
+
+    window.addEventListener('pointerup', onGlobalPointerEnd, true);
+    window.addEventListener('pointercancel', onGlobalPointerEnd, true);
+    window.addEventListener('blur', onGlobalBlur);
+    return () => {
+      unregisterReset();
+      window.removeEventListener('pointerup', onGlobalPointerEnd, true);
+      window.removeEventListener('pointercancel', onGlobalPointerEnd, true);
+      window.removeEventListener('blur', onGlobalBlur);
+    };
+  }, [releaseAllPointers, releaseSinglePointer]);
+
+  const tryCapture = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointer capture
+    }
+  };
+
+  const handleSteerDown = (dir: 'left' | 'right') => (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tryCapture(e);
+    const p = pointersRef.current;
+    if (dir === 'left') {
+      p.steerLeftPid = e.pointerId;
+      if (p.steerRightPid === e.pointerId) p.steerRightPid = null;
+    } else {
+      p.steerRightPid = e.pointerId;
+      if (p.steerLeftPid === e.pointerId) p.steerLeftPid = null;
+    }
+    syncSteerFromPointers();
+    if (vibrationEnabled) triggerMicroHaptic(8);
+  };
+
+  // Smooth thumb-slide transition between Left and Right without dropping input on slight drift
+  const handleSteerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const p = pointersRef.current;
+    const isLeftOwner = p.steerLeftPid === e.pointerId;
+    const isRightOwner = p.steerRightPid === e.pointerId;
+    if (!isLeftOwner && !isRightOwner) return;
+    e.preventDefault();
+    const leftRect = steerLeftBtnRef.current?.getBoundingClientRect();
+    const rightRect = steerRightBtnRef.current?.getBoundingClientRect();
+    if (!leftRect || !rightRect) return;
+    const midX = (leftRect.right + rightRect.left) * 0.5;
+    if (isLeftOwner && e.clientX > midX + 6) {
+      p.steerLeftPid = null;
+      p.steerRightPid = e.pointerId;
+      syncSteerFromPointers();
+    } else if (isRightOwner && e.clientX < midX - 6) {
+      p.steerRightPid = null;
+      p.steerLeftPid = e.pointerId;
+      syncSteerFromPointers();
+    }
+  };
+
+  const handlePointerRelease = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    releaseSinglePointer(e.pointerId);
+  };
+
+  const handleGasDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tryCapture(e);
+    pointersRef.current.gasPid = e.pointerId;
+    directEngineInput.accelerate = true;
+    onControlPress('accelerate', true);
+    setGasDown(true);
+    if (vibrationEnabled) triggerMicroHaptic(10);
+  };
+
+  const handleBrakeDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tryCapture(e);
+    pointersRef.current.brakePid = e.pointerId;
+    directEngineInput.brake = true;
+    onControlPress('brake', true);
+    setBrakeDown(true);
+    if (vibrationEnabled) triggerMicroHaptic(10);
+  };
+
+  const handleNitroDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tryCapture(e);
+    pointersRef.current.nitroPid = e.pointerId;
+    setNitroDown(true);
+    onNitroTap();
+    if (vibrationEnabled) triggerMicroHaptic(14);
+  };
+
+  const handleShiftDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tryCapture(e);
+    pointersRef.current.shiftPid = e.pointerId;
+    setShiftDown(true);
+    onShiftTap();
+    if (vibrationEnabled) triggerMicroHaptic(10);
+  };
+
+  const handleAltitudeDown = (dir: 'up' | 'down') => (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying || !freeCamActive) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tryCapture(e);
+    if (dir === 'up') {
+      pointersRef.current.ascendPid = e.pointerId;
+      setAscendDown(true);
+    } else {
+      pointersRef.current.descendPid = e.pointerId;
+      setDescendDown(true);
+    }
+    onFreeCamAltitude(dir, true);
+    if (vibrationEnabled) triggerMicroHaptic(8);
+  };
+
+  const handleToggleTcs = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const eng = getActiveRoadFighterEngine();
+    if (eng) {
+      setTcsEnabled(eng.toggleTcs());
+    }
+  };
+
+  const handleSpeedTap = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onToggleFreeCamSpeed();
+    if (vibrationEnabled) triggerMicroHaptic(8);
+  };
+
+  return (
+    <div
+      data-testid="touch-controls-deck"
+      onContextMenu={(e) => e.preventDefault()}
+      style={{
+        ...NO_NATIVE_TOUCH_STYLE,
+        paddingLeft: 'max(14px, env(safe-area-inset-left))',
+        paddingRight: 'max(14px, env(safe-area-inset-right))',
+        paddingBottom: 'max(20px, calc(env(safe-area-inset-bottom) + 12px))',
+      }}
+      className={`pointer-events-none fixed inset-x-0 bottom-0 z-[25] flex items-end justify-between ${
+        isPlaying ? 'opacity-100' : 'opacity-0'
+      }`}
+    >
+      {/* BOTTOM-LEFT THUMB CLUSTER: Direction (>= 72x72 px, 14 px gap) + Free-Cam Altitude */}
+      <div
+        style={NO_NATIVE_TOUCH_STYLE}
+        className="pointer-events-auto flex flex-col items-start gap-2.5"
+      >
+        {freeCamActive ? (
+          <div className="flex items-center gap-[14px]">
+            <button
+              type="button"
+              data-testid="freecam-ascend-button"
+              aria-label="Subir câmera"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={handleAltitudeDown('up')}
+              onPointerUp={handlePointerRelease}
+              onPointerCancel={handlePointerRelease}
+              onLostPointerCapture={handlePointerRelease}
+              style={NO_NATIVE_TOUCH_STYLE}
+              className={`flex h-[48px] w-[76px] sm:h-[50px] sm:w-[82px] items-center justify-center gap-1 rounded-xl border-2 border-emerald-400/70 bg-slate-950/75 font-arcade text-[10px] font-black uppercase tracking-wider text-emerald-200 backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+                ascendDown ? 'scale-[0.94] bg-emerald-500/35 opacity-100' : 'scale-100 opacity-90'
+              }`}
+            >
+              <ArrowUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>SUBIR</span>
+            </button>
+            <button
+              type="button"
+              data-testid="freecam-descend-button"
+              aria-label="Descer câmera"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={handleAltitudeDown('down')}
+              onPointerUp={handlePointerRelease}
+              onPointerCancel={handlePointerRelease}
+              onLostPointerCapture={handlePointerRelease}
+              style={NO_NATIVE_TOUCH_STYLE}
+              className={`flex h-[48px] w-[76px] sm:h-[50px] sm:w-[82px] items-center justify-center gap-1 rounded-xl border-2 border-sky-400/70 bg-slate-950/75 font-arcade text-[10px] font-black uppercase tracking-wider text-sky-200 backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+                descendDown ? 'scale-[0.94] bg-sky-500/35 opacity-100' : 'scale-100 opacity-90'
+              }`}
+            >
+              <ArrowDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>DESCER</span>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            data-testid="tcs-toggle-button"
+            aria-label="Alternar controle de tração"
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleToggleTcs}
+            style={NO_NATIVE_TOUCH_STYLE}
+            className={`flex h-[28px] items-center gap-1.5 rounded-lg border px-2.5 font-arcade text-[9px] font-black uppercase tracking-widest backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 active:scale-95 ${
+              tcsEnabled
+                ? 'border-emerald-400/60 bg-slate-950/70 text-emerald-300 opacity-90'
+                : 'border-amber-400/70 bg-amber-950/70 text-amber-200 opacity-95'
+            }`}
+          >
+            <span>TCS</span>
+            <span>{tcsEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+        )}
+
+        <div className="flex items-center gap-[14px]">
+          <button
+            ref={steerLeftBtnRef}
+            type="button"
+            data-testid="steer-left-zone"
+            aria-label="Esquerda"
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleSteerDown('left')}
+            onPointerMove={handleSteerMove}
+            onPointerUp={handlePointerRelease}
+            onPointerCancel={handlePointerRelease}
+            onLostPointerCapture={handlePointerRelease}
+            style={NO_NATIVE_TOUCH_STYLE}
+            className={`flex h-[76px] w-[76px] sm:h-[82px] sm:w-[82px] flex-col items-center justify-center rounded-2xl border-2 backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+              leftDown
+                ? 'scale-[0.94] border-sky-300 bg-sky-500/40 text-white opacity-100 shadow-[0_0_18px_rgba(56,189,248,0.45)]'
+                : 'scale-100 border-white/25 bg-slate-950/70 text-slate-100 opacity-90'
+            }`}
+          >
+            <ChevronLeft className="h-9 w-9 stroke-[2.75]" aria-hidden="true" />
+            <span className="font-arcade text-[9px] font-black tracking-widest opacity-80">ESQ</span>
+          </button>
+
+          <button
+            ref={steerRightBtnRef}
+            type="button"
+            data-testid="steer-right-zone"
+            aria-label="Direita"
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleSteerDown('right')}
+            onPointerMove={handleSteerMove}
+            onPointerUp={handlePointerRelease}
+            onPointerCancel={handlePointerRelease}
+            onLostPointerCapture={handlePointerRelease}
+            style={NO_NATIVE_TOUCH_STYLE}
+            className={`flex h-[76px] w-[76px] sm:h-[82px] sm:w-[82px] flex-col items-center justify-center rounded-2xl border-2 backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+              rightDown
+                ? 'scale-[0.94] border-sky-300 bg-sky-500/40 text-white opacity-100 shadow-[0_0_18px_rgba(56,189,248,0.45)]'
+                : 'scale-100 border-white/25 bg-slate-950/70 text-slate-100 opacity-90'
+            }`}
+          >
+            <ChevronRight className="h-9 w-9 stroke-[2.75]" aria-hidden="true" />
+            <span className="font-arcade text-[9px] font-black tracking-widest opacity-80">DIR</span>
+          </button>
+        </div>
+      </div>
+
+      {/* BOTTOM-RIGHT THUMB CLUSTER: Nitro/Speed above + Brake (>= 64x64) left of Gas (>= 76x84) */}
+      <div
+        style={NO_NATIVE_TOUCH_STYLE}
+        className="pointer-events-auto flex flex-col items-end gap-2.5"
+      >
+        {freeCamActive ? (
+          <button
+            type="button"
+            data-testid="freecam-speed-touch-button"
+            aria-label="Alternar velocidade da câmera livre"
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleSpeedTap}
+            style={NO_NATIVE_TOUCH_STYLE}
+            className={`flex h-[44px] w-[160px] sm:w-[172px] items-center justify-between rounded-xl border-2 px-3 font-arcade text-[10px] font-black uppercase tracking-wider backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 active:scale-[0.94] ${
+              freeCamSpeedMult === 3
+                ? 'border-amber-300 bg-amber-500/35 text-amber-100 opacity-100'
+                : 'border-emerald-400/65 bg-slate-950/75 text-emerald-200 opacity-90'
+            }`}
+          >
+            <span>VELOCIDADE</span>
+            <span className="rounded bg-black/45 px-2 py-0.5 text-[11px]">
+              {freeCamSpeedMult}x
+            </span>
+          </button>
+        ) : (
+          <div className="flex w-[160px] sm:w-[172px] items-center gap-2">
+            <button
+              type="button"
+              data-testid="nitro-cylinder"
+              aria-label="Nitro"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={handleNitroDown}
+              onPointerUp={handlePointerRelease}
+              onPointerCancel={handlePointerRelease}
+              onLostPointerCapture={handlePointerRelease}
+              style={NO_NATIVE_TOUCH_STYLE}
+              className={`relative flex h-[44px] flex-1 items-center justify-between overflow-hidden rounded-xl border-2 px-3 font-arcade text-[10px] font-black uppercase tracking-wider backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+                nitroDown || hud.nosActive
+                  ? 'scale-[0.94] border-cyan-200 bg-cyan-500/45 text-white opacity-100 shadow-[0_0_16px_rgba(34,211,238,0.5)]'
+                  : nosReady
+                    ? 'scale-100 border-cyan-400/75 bg-slate-950/75 text-cyan-200 opacity-95'
+                    : 'scale-100 border-white/20 bg-slate-950/65 text-slate-400 opacity-75'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                style={{ transform: `scaleX(${nosPct / 100})`, transformOrigin: 'left center' }}
+                className="pointer-events-none absolute inset-0 bg-cyan-400/25 transform-gpu transition-transform duration-100"
+              />
+              <span className="relative z-[1] flex items-center gap-1">
+                <Flame className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>NITRO</span>
+              </span>
+              <span className="relative z-[1] text-[10px]">{nosPct}%</span>
+            </button>
+
+            {showManualShift && (
+              <button
+                type="button"
+                data-testid="manual-shift-button"
+                aria-label="Trocar marcha"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={handleShiftDown}
+                onPointerUp={handlePointerRelease}
+                onPointerCancel={handlePointerRelease}
+                onLostPointerCapture={handlePointerRelease}
+                style={NO_NATIVE_TOUCH_STYLE}
+                className={`flex h-[44px] min-w-[54px] items-center justify-center rounded-xl border-2 px-2 font-arcade text-[10px] font-black uppercase tracking-wider backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+                  shiftDown
+                    ? 'scale-[0.94] border-amber-300 bg-amber-500/45 text-white opacity-100'
+                    : 'scale-100 border-amber-400/70 bg-slate-950/75 text-amber-200 opacity-90'
+                }`}
+              >
+                {hud.gear}
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-end gap-[12px]">
+          <button
+            type="button"
+            data-testid="brake-drift-button"
+            aria-label={freeCamActive ? 'Recuar câmera' : 'Freio e ré'}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleBrakeDown}
+            onPointerUp={handlePointerRelease}
+            onPointerCancel={handlePointerRelease}
+            onLostPointerCapture={handlePointerRelease}
+            style={NO_NATIVE_TOUCH_STYLE}
+            className={`flex h-[68px] w-[68px] sm:h-[74px] sm:w-[74px] flex-col items-center justify-center rounded-2xl border-2 backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+              brakeDown
+                ? 'scale-[0.94] border-rose-300 bg-rose-600/55 text-white opacity-100 shadow-[0_0_18px_rgba(244,63,94,0.45)]'
+                : 'scale-100 border-rose-400/65 bg-slate-950/75 text-rose-200 opacity-90'
+            }`}
+          >
+            <span className="font-arcade text-[11px] font-black uppercase tracking-wider">
+              {freeCamActive ? 'TRÁS' : 'FREIO'}
+            </span>
+            {!freeCamActive && (
+              <span className="mt-0.5 font-arcade text-[8px] font-bold tracking-widest opacity-80">
+                RÉ
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="gas-pedal-button"
+            aria-label={freeCamActive ? 'Avançar câmera' : 'Acelerar'}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleGasDown}
+            onPointerUp={handlePointerRelease}
+            onPointerCancel={handlePointerRelease}
+            onLostPointerCapture={handlePointerRelease}
+            style={NO_NATIVE_TOUCH_STYLE}
+            className={`flex h-[88px] w-[80px] sm:h-[94px] sm:w-[86px] flex-col items-center justify-center rounded-2xl border-2 backdrop-blur-sm transform-gpu will-change-transform transition-[transform,opacity] duration-75 ${
+              gasDown
+                ? 'scale-[0.94] border-emerald-200 bg-emerald-500/55 text-white opacity-100 shadow-[0_0_20px_rgba(16,185,129,0.5)]'
+                : 'scale-100 border-emerald-400/75 bg-slate-950/75 text-emerald-200 opacity-90'
+            }`}
+          >
+            <span className="font-arcade text-[11px] font-black uppercase tracking-wider">
+              {freeCamActive ? 'FRENTE' : 'ACEL'}
+            </span>
+            <span className="mt-1 h-1.5 w-8 rounded-full bg-current opacity-65" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const playfieldRef = useRef<HTMLDivElement | null>(null);
@@ -213,6 +823,13 @@ export default function App() {
   const [isMobilePortrait, setIsMobilePortrait] = useState<boolean>(detectMobilePortrait);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(readFullscreenActive);
   const [gamepadActive, setGamepadActive] = useState(false);
+  const [freeCamActive, setFreeCamActive] = useState(false);
+  const [freeCamSpeedMult, setFreeCamSpeedMult] = useState<1 | 3>(1);
+  const freeCamLookDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
+    pointerId: null,
+    lastX: 0,
+    lastY: 0,
+  });
   const [selectedVehicleId, setSelectedVehicleId] = useState<PlayableVehicleId>(INITIAL_VEHICLE_ID);
   const selectedVehicleIdRef = useRef<PlayableVehicleId>(selectedVehicleId);
   selectedVehicleIdRef.current = selectedVehicleId;
@@ -506,12 +1123,16 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     (document.activeElement as HTMLElement | null)?.blur?.();
+    setFreeCamActive(false);
+    freeCamLookDragRef.current.pointerId = null;
     engine.audio.playUiStart();
     engine.startNewGame();
   }, []);
 
   const handleNextStage = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
+    setFreeCamActive(false);
+    freeCamLookDragRef.current.pointerId = null;
     engineRef.current?.audio.playUiStart();
     engineRef.current?.startNextStage();
   }, []);
@@ -528,6 +1149,8 @@ export default function App() {
 
   const handleTitle = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
+    setFreeCamActive(false);
+    freeCamLookDragRef.current.pointerId = null;
     engineRef.current?.audio.playUiToggle();
     engineRef.current?.returnToTitle();
   }, []);
@@ -699,6 +1322,56 @@ export default function App() {
     engineRef.current?.audio.unlock();
   }, []);
 
+  const handleToggleFreeCam = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng || eng.getPhase() !== 'playing') return;
+    const next = eng.toggleFreeCam();
+    setFreeCamActive(next);
+    freeCamLookDragRef.current.pointerId = null;
+  }, []);
+
+  const handleToggleFreeCamSpeed = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const next = eng.toggleFreeCamSpeedMult();
+    setFreeCamSpeedMult(next);
+  }, []);
+
+  const handleFreeCamAltitude = useCallback((dir: 'up' | 'down', down: boolean) => {
+    engineRef.current?.setFreeCamAltitudeInput(dir, down);
+  }, []);
+
+  const handleLookSurfaceDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!engineRef.current?.isFreeCamActive()) return;
+    if (freeCamLookDragRef.current.pointerId !== null) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events
+    }
+    freeCamLookDragRef.current.pointerId = e.pointerId;
+    freeCamLookDragRef.current.lastX = e.clientX;
+    freeCamLookDragRef.current.lastY = e.clientY;
+  }, []);
+
+  const handleLookSurfaceMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = freeCamLookDragRef.current;
+    if (drag.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const dx = e.clientX - drag.lastX;
+    const dy = e.clientY - drag.lastY;
+    drag.lastX = e.clientX;
+    drag.lastY = e.clientY;
+    engineRef.current?.rotateFreeCamera(-dx * 0.0052, -dy * 0.0046);
+  }, []);
+
+  const handleLookSurfaceEnd = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = freeCamLookDragRef.current;
+    if (drag.pointerId !== e.pointerId) return;
+    drag.pointerId = null;
+  }, []);
+
   const handleTopHudHeightChange = useCallback((topPx: number) => {
     const h = playfieldRef.current?.clientHeight ?? 0;
     engineRef.current?.setTopHudInset(Math.max(0, Math.round(topPx)), h);
@@ -854,6 +1527,12 @@ export default function App() {
 
       if (phase !== 'playing') return;
 
+      if (e.code === 'KeyC' && !e.repeat) {
+        e.preventDefault();
+        handleToggleFreeCam();
+        return;
+      }
+
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         e.preventDefault();
         engine.setInputKey('left', true);
@@ -866,9 +1545,24 @@ export default function App() {
       } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
         e.preventDefault();
         engine.setInputKey('brake', true);
+      } else if (engine.isFreeCamActive() && e.code === 'KeyE') {
+        e.preventDefault();
+        engine.setFreeCamAltitudeInput('up', true);
+      } else if (engine.isFreeCamActive() && e.code === 'KeyQ') {
+        e.preventDefault();
+        engine.setFreeCamAltitudeInput('down', true);
+      } else if (
+        engine.isFreeCamActive() &&
+        (e.code === 'KeyV' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') &&
+        !e.repeat
+      ) {
+        e.preventDefault();
+        handleToggleFreeCamSpeed();
       } else if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
-        engine.triggerManualShift();
+        if (!engine.isFreeCamActive()) {
+          engine.triggerManualShift();
+        }
       } else if ((e.code === 'KeyN' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
         e.preventDefault();
         engine.triggerNitro();
@@ -882,6 +1576,8 @@ export default function App() {
       else if (e.code === 'ArrowRight' || e.code === 'KeyD') engine.setInputKey('right', false);
       else if (e.code === 'ArrowUp' || e.code === 'KeyW') engine.setInputKey('accelerate', false);
       else if (e.code === 'ArrowDown' || e.code === 'KeyS') engine.setInputKey('brake', false);
+      else if (e.code === 'KeyE') engine.setFreeCamAltitudeInput('up', false);
+      else if (e.code === 'KeyQ') engine.setFreeCamAltitudeInput('down', false);
     };
 
     const pauseAndMuteBackground = () => {
@@ -933,7 +1629,14 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [handleNextStage, handleSelectVehicle, handleStart, handleToggleBgm]);
+  }, [
+    handleNextStage,
+    handleSelectVehicle,
+    handleStart,
+    handleToggleBgm,
+    handleToggleFreeCam,
+    handleToggleFreeCamSpeed,
+  ]);
 
   const inPreRaceMenu = hud.phase === 'title' || hud.phase === 'garage';
   const inActiveRun = !inPreRaceMenu;
@@ -942,7 +1645,11 @@ export default function App() {
     if (!inActiveRun) {
       engineRef.current?.setTopHudInset(0, 0);
     }
-  }, [inActiveRun]);
+    if (hud.phase !== 'playing' && hud.phase !== 'paused') {
+      setFreeCamActive(false);
+      freeCamLookDragRef.current.pointerId = null;
+    }
+  }, [hud.phase, inActiveRun]);
 
   return (
     <main
@@ -1027,6 +1734,62 @@ export default function App() {
             />
           )}
 
+          {/* Center-Screen Look Drag Surface (active only in Free Inspection Camera mode) */}
+          {hud.phase === 'playing' && freeCamActive && (
+            <div
+              data-testid="freecam-look-surface"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={handleLookSurfaceDown}
+              onPointerMove={handleLookSurfaceMove}
+              onPointerUp={handleLookSurfaceEnd}
+              onPointerCancel={handleLookSurfaceEnd}
+              onLostPointerCapture={handleLookSurfaceEnd}
+              style={NO_NATIVE_TOUCH_STYLE}
+              className="fixed inset-0 z-[15] cursor-grab active:cursor-grabbing"
+            />
+          )}
+
+          {/* Discreet Top-Right Free Inspection Camera Controls */}
+          {hud.phase === 'playing' && (
+            <div
+              style={{
+                ...NO_NATIVE_TOUCH_STYLE,
+                right: 'max(10px, env(safe-area-inset-right))',
+              }}
+              className="fixed top-[46px] z-[35] flex items-center gap-1.5"
+            >
+              {freeCamActive && (
+                <button
+                  type="button"
+                  data-testid="freecam-speed-button"
+                  onClick={handleToggleFreeCamSpeed}
+                  style={NO_NATIVE_TOUCH_STYLE}
+                  className={`cursor-pointer flex h-[28px] items-center rounded-md border px-2 font-arcade text-[10px] font-black uppercase tracking-wider backdrop-blur-sm transform-gpu transition-[transform,opacity] duration-75 active:scale-95 ${
+                    freeCamSpeedMult === 3
+                      ? 'border-amber-300 bg-amber-500/35 text-amber-100'
+                      : 'border-emerald-400/70 bg-slate-950/75 text-emerald-200'
+                  }`}
+                >
+                  {freeCamSpeedMult}x
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="freecam-toggle-button"
+                onClick={handleToggleFreeCam}
+                style={NO_NATIVE_TOUCH_STYLE}
+                className={`cursor-pointer flex h-[28px] items-center gap-1.5 rounded-md border px-2.5 font-arcade text-[10px] font-black uppercase tracking-wider backdrop-blur-sm transform-gpu transition-[transform,opacity] duration-75 active:scale-95 ${
+                  freeCamActive
+                    ? 'border-emerald-300 bg-emerald-600/80 text-white shadow-[0_0_12px_rgba(16,185,129,0.45)]'
+                    : 'border-white/25 bg-slate-950/70 text-slate-200 opacity-85 hover:opacity-100'
+                }`}
+              >
+                <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{freeCamActive ? 'SAIR CAM' : 'CAM LIVRE'}</span>
+              </button>
+            </div>
+          )}
+
           <RadioOnAirToast
             trackTitle={radioState.currentTitle}
             trackChangeSeq={radioState.trackChangeSeq}
@@ -1035,17 +1798,19 @@ export default function App() {
           />
         </div>
 
-        {/* Compact Landscape Bottom Touch Deck (hidden while a Gamepad is active) */}
-        {inActiveRun && !gamepadActive && (
-          <TouchControlsDeck
+        {/* Ergonomic Landscape Bottom Touch Deck (kept active in Free Cam even with gamepad) */}
+        {inActiveRun && (!gamepadActive || freeCamActive) && (
+          <ErgonomicTouchDeck
             hud={hud}
-            autoGas={autoGas}
             vibrationEnabled={vibrationEnabled}
-            onToggleAutoGas={handleToggleAutoGas}
+            freeCamActive={freeCamActive}
+            freeCamSpeedMult={freeCamSpeedMult}
             onControlPress={handleControlPress}
             onSteerAxis={handleSteerAxis}
             onShiftTap={handleShiftTap}
             onNitroTap={handleNitroTap}
+            onFreeCamAltitude={handleFreeCamAltitude}
+            onToggleFreeCamSpeed={handleToggleFreeCamSpeed}
           />
         )}
 
