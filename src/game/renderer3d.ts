@@ -1110,6 +1110,8 @@ export class CelShadedRenderer3D {
   private garageTurntableDragVel = 0;
   private garageIsDragging = false;
   private wasShowroomMode = false;
+  private readonly isMobile: boolean;
+  private readonly showroomCamScratch = { camY: 2.08, camZ: 6.45, lookY: 0.54, fov: 35 };
 
   // Tracked resources for clean dispose()
   private readonly disposableGeometries: THREE.BufferGeometry[] = [];
@@ -1147,10 +1149,11 @@ export class CelShadedRenderer3D {
       softwareGl = false;
     }
     this.isSoftwareGl = softwareGl;
+    this.isMobile = this.detectMobileDevice();
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: !softwareGl,
+      antialias: !softwareGl && !this.isMobile,
       alpha: false,
       powerPreference: 'high-performance',
       stencil: false,
@@ -1186,7 +1189,7 @@ export class CelShadedRenderer3D {
     this.cssHeight = initH;
     this.dynamicPixelRatio = this.getMaxPixelRatio();
     this.updateQualityTier();
-    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 3200);
+    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 2600);
     this.camera.position.set(3.6, 1.92, -4.6);
     this.camera.lookAt(0, 0.78, 0);
 
@@ -2037,12 +2040,11 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const lookY = 0.54;
     const baseCamY = 2.08 * Math.pow(distScale, 0.58);
     const baseCamZ = 6.45 * distScale;
-    return {
-      camY: lookY + (baseCamY - lookY) * fovDistFactor,
-      camZ: baseCamZ * fovDistFactor,
-      lookY,
-      fov,
-    };
+    this.showroomCamScratch.camY = lookY + (baseCamY - lookY) * fovDistFactor;
+    this.showroomCamScratch.camZ = baseCamZ * fovDistFactor;
+    this.showroomCamScratch.lookY = lookY;
+    this.showroomCamScratch.fov = fov;
+    return this.showroomCamScratch;
   }
 
   private initGarageShowroom(maxAniso: number): void {
@@ -2545,6 +2547,22 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
       showroom.add(jackGroup);
     }
+
+    // Freeze static garage showroom meshes & disable shadow flags (skip rotating turntable group)
+    const turntable = this.garageTurntableGroup;
+    showroom.traverse((obj) => {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      if (obj === showroom || obj === turntable) return;
+      let ancestor = obj.parent;
+      while (ancestor && ancestor !== showroom) {
+        if (ancestor === turntable) return;
+        ancestor = ancestor.parent;
+      }
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+    });
+    showroom.updateMatrixWorld(true);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
@@ -2887,17 +2905,23 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
   // ==================== DYNAMIC RESOLUTION, QUALITY TIER & OUTLINE CULLING ====================
 
+  private detectMobileDevice(): boolean {
+    if (typeof window === 'undefined') return false;
+    const isCoarsePointer =
+      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    const isMobileUa =
+      typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const hasTouch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+    const compactShortSide = Math.min(window.innerWidth, window.innerHeight) <= 920;
+    return isCoarsePointer || isMobileUa || hasTouch || compactShortSide;
+  }
+
   private getMaxPixelRatio(): number {
     if (this.isSoftwareGl) return 1;
     if (typeof window === 'undefined') return 1;
     const rawDpr = window.devicePixelRatio || 1;
-    const isCoarsePointer =
-      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    const isTouchOrCompact =
-      isCoarsePointer ||
-      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
-      Math.min(window.innerWidth, window.innerHeight) <= 920;
-    const cap = isTouchOrCompact ? 1.25 : 1.5;
+    const isMobileNow = this.isMobile || this.detectMobileDevice();
+    const cap = isMobileNow ? 1.25 : 1.5;
     return Math.min(rawDpr, cap);
   }
 

@@ -374,7 +374,16 @@ export default function App() {
       const safeW = Math.max(1, displayW);
       const safeH = Math.max(1, displayH);
       engine.resize(safeW, safeH);
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const isCoarsePointer =
+        typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+      const isMobileUa =
+        typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+      const isMobileViewport =
+        isCoarsePointer ||
+        isMobileUa ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+        Math.min(window.innerWidth, window.innerHeight) <= 920;
+      const dpr = Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.25 : 1.5);
       const targetPhysicalW = Math.max(1, Math.round(safeW * dpr));
       const targetPhysicalH = Math.max(1, Math.round(safeH * dpr));
       if (canvas.width !== targetPhysicalW || canvas.height !== targetPhysicalH) {
@@ -414,6 +423,7 @@ export default function App() {
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('orientationchange', onViewportChange);
     document.addEventListener('fullscreenchange', onViewportChange);
+    document.addEventListener('webkitfullscreenchange', onViewportChange);
 
     const preventTouchMenu = (ev: Event) => {
       ev.preventDefault();
@@ -428,6 +438,7 @@ export default function App() {
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('orientationchange', onViewportChange);
       document.removeEventListener('fullscreenchange', onViewportChange);
+      document.removeEventListener('webkitfullscreenchange', onViewportChange);
       canvas.removeEventListener('contextmenu', preventTouchMenu);
       canvas.removeEventListener('touchstart', preventTouchMenu);
       canvas.removeEventListener('touchmove', preventTouchMenu);

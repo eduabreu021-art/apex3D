@@ -2921,7 +2921,8 @@ export class RioWorld3D {
     asphaltGeom.setAttribute('uv', new THREE.BufferAttribute(aUv, 2));
     asphaltGeom.setIndex(new THREE.BufferAttribute(aIdx, 1));
     const asphaltMesh = new THREE.Mesh(this.trackGeo(asphaltGeom), options.asphaltMaterial);
-    asphaltMesh.receiveShadow = true;
+    asphaltMesh.castShadow = false;
+    asphaltMesh.receiveShadow = false;
     asphaltMesh.renderOrder = 0;
     this.group.add(asphaltMesh);
 
@@ -5606,7 +5607,7 @@ export class RioWorld3D {
     // Pure natural Rio coastal greens (eliminates autumn brown-orange 0x8c4a2b / 0x6e5c2e)
     const almondPalette = [0x23592a, 0x2d6a30, 0x3b7234, 0x1e4d26, 0x456b32];
     const almondPlacements: Array<{ s: number; x: number; y: number; z: number; rotY: number; scale: number; colorHex: number }> = [];
-    const treePitPlacements: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+    const treePitPlacements: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
 
     // Sector 1: Amendoeiras seated cleanly on -R building sidewalk (lat = -(halfRoadW + 5.00 m), clear of parking bay & facades)
     for (let s = 65; s <= 2360; s += 75) {
@@ -5626,6 +5627,7 @@ export class RioWorld3D {
         colorHex: col,
       });
       treePitPlacements.push({
+        s,
         x: wx,
         y: f.posY + 0.06,
         z: wz,
@@ -5648,6 +5650,7 @@ export class RioWorld3D {
         colorHex: col,
       });
       treePitPlacements.push({
+        s,
         x: wx,
         y: f.posY + 0.06,
         z: wz,
@@ -5674,6 +5677,7 @@ export class RioWorld3D {
         colorHex: col,
       });
       treePitPlacements.push({
+        s,
         x: wx,
         y: f.posY + 0.04,
         z: wz,
@@ -5697,6 +5701,7 @@ export class RioWorld3D {
         scale: 1.05 + hash01(s * 0.7) * 0.12,
       });
       treePitPlacements.push({
+        s,
         x: wx,
         y: f.posY + 0.04,
         z: wz,
@@ -5718,6 +5723,7 @@ export class RioWorld3D {
           scale: 1.0 + hash01((s + dLat) * 0.9) * 0.15,
         });
         treePitPlacements.push({
+          s,
           x: wx,
           y: f.posY + 0.04,
           z: wz,
@@ -5728,7 +5734,7 @@ export class RioWorld3D {
 
     // Beachfront & Kiosk Benches ONLY (ZERO benches on left/building side of Copacabana or loose outside kiosks!)
     // Bench geometry local front = +Z -> rotation.y = atan2(f.rightX, f.rightZ) faces strictly +R (ocean/horizon!)
-    const benchPlacements: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+    const benchPlacements: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
     const addOceanFacingBenchPair = (sCenter: number, latRightOffset: number, yLift = 0.06): void => {
       for (const ds of [-1.7, 1.7]) {
         const s = sCenter + ds;
@@ -5736,6 +5742,7 @@ export class RioWorld3D {
         const f = sampleAt(s);
         const yawFaceOcean = Math.atan2(f.rightX, f.rightZ);
         benchPlacements.push({
+          s,
           x: f.posX + f.rightX * latRightOffset,
           y: f.posY + yLift,
           z: f.posZ + f.rightZ * latRightOffset,
@@ -5785,74 +5792,43 @@ export class RioWorld3D {
       { hasColor: true }
     );
 
-    const imperialTrunkInst = new THREE.InstancedMesh(imperialTrunkGeom, imperialTrunkMat, imperialPlacements.length);
-    const imperialCrownInst = new THREE.InstancedMesh(imperialFrondsGeom, imperialFrondsMat, imperialPlacements.length);
-    for (let i = 0; i < imperialPlacements.length; i++) {
-      const p = imperialPlacements[i];
+    const fillImperialPalm = (
+      p: { x: number; y: number; z: number; rotY: number; scale: number },
+      inst: THREE.InstancedMesh,
+      i: number
+    ) => {
       this.dummy.position.set(p.x, p.y, p.z);
       this.dummy.rotation.set(0, p.rotY, 0);
       this.dummy.scale.set(p.scale, p.scale, p.scale);
       this.dummy.updateMatrix();
-      imperialTrunkInst.setMatrixAt(i, this.dummy.matrix);
-      imperialCrownInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    imperialTrunkInst.instanceMatrix.needsUpdate = true;
-    imperialCrownInst.instanceMatrix.needsUpdate = true;
+      inst.setMatrixAt(i, this.dummy.matrix);
+    };
+    addSpatialInstancedChunks(imperialPlacements, 400, imperialTrunkGeom, imperialTrunkMat, fillImperialPalm);
+    addSpatialInstancedChunks(imperialPlacements, 400, imperialFrondsGeom, imperialFrondsMat, fillImperialPalm);
 
-    const benchWoodInst = new THREE.InstancedMesh(benchWoodGeom, benchWoodMat, Math.max(1, benchPlacements.length));
-    const benchLegsInst = new THREE.InstancedMesh(benchConcreteGeom, benchConcreteMat, Math.max(1, benchPlacements.length));
-    for (let i = 0; i < benchPlacements.length; i++) {
-      const b = benchPlacements[i];
-      this.dummy.position.set(b.x, b.y, b.z);
-      this.dummy.rotation.set(0, b.yaw, 0);
+    const fillUnitYaw = (
+      item: { x: number; y: number; z: number; yaw: number },
+      inst: THREE.InstancedMesh,
+      i: number
+    ) => {
+      this.dummy.position.set(item.x, item.y, item.z);
+      this.dummy.rotation.set(0, item.yaw, 0);
       this.dummy.scale.set(1, 1, 1);
       this.dummy.updateMatrix();
-      benchWoodInst.setMatrixAt(i, this.dummy.matrix);
-      benchLegsInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    benchWoodInst.visible = benchPlacements.length > 0;
-    benchLegsInst.visible = benchPlacements.length > 0;
-    benchWoodInst.instanceMatrix.needsUpdate = true;
-    benchLegsInst.instanceMatrix.needsUpdate = true;
-
-    const treePitRimInst = new THREE.InstancedMesh(treePitRimGeom, treePitRimMat, Math.max(1, treePitPlacements.length));
-    const treePitSoilInst = new THREE.InstancedMesh(treePitSoilGeom, treePitSoilMat, Math.max(1, treePitPlacements.length));
-    for (let i = 0; i < treePitPlacements.length; i++) {
-      const tp = treePitPlacements[i];
-      this.dummy.position.set(tp.x, tp.y, tp.z);
-      this.dummy.rotation.set(0, tp.yaw, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      treePitRimInst.setMatrixAt(i, this.dummy.matrix);
-      treePitSoilInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    treePitRimInst.visible = treePitPlacements.length > 0;
-    treePitSoilInst.visible = treePitPlacements.length > 0;
-    treePitRimInst.instanceMatrix.needsUpdate = true;
-    treePitSoilInst.instanceMatrix.needsUpdate = true;
-
-    for (const inst of [
-      imperialTrunkInst,
-      imperialCrownInst,
-      benchWoodInst,
-      benchLegsInst,
-      treePitRimInst,
-      treePitSoilInst,
-    ]) {
-      inst.computeBoundingSphere();
-      inst.castShadow = false;
-      inst.receiveShadow = false;
-      inst.matrixAutoUpdate = false;
-      inst.updateMatrix();
-    }
-    this.group.add(
-      imperialTrunkInst,
-      imperialCrownInst,
-      benchWoodInst,
-      benchLegsInst,
-      treePitRimInst,
-      treePitSoilInst
-    );
+      inst.setMatrixAt(i, this.dummy.matrix);
+    };
+    addSpatialInstancedChunks(benchPlacements, 400, benchWoodGeom, benchWoodMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(benchPlacements, 400, benchConcreteGeom, benchConcreteMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(treePitPlacements, 400, treePitRimGeom, treePitRimMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(treePitPlacements, 400, treePitSoilGeom, treePitSoilMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
 
     // 9a. Coconut Palms (Zona Sul + organic Barra restinga + Condo gardens + Island, excluding tunnels & bridge)
     const palmPlacements: Array<{
@@ -6101,32 +6077,12 @@ export class RioWorld3D {
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.0, flatShading: false })
     );
 
-    const medianPoleInst = new THREE.InstancedMesh(medianPoleGeom, medianPoleMat, Math.max(1, medianPoles.length));
-    const medianLedInst = new THREE.InstancedMesh(medianLedGeom, medianLedMat, Math.max(1, medianPoles.length));
-    for (let i = 0; i < medianPoles.length; i++) {
-      const mp = medianPoles[i];
-      this.dummy.position.set(mp.x, mp.y, mp.z);
-      this.dummy.rotation.set(0, mp.yaw, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      medianPoleInst.setMatrixAt(i, this.dummy.matrix);
-      medianLedInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    medianPoleInst.visible = medianPoles.length > 0;
-    medianLedInst.visible = medianPoles.length > 0;
-    medianPoleInst.instanceMatrix.needsUpdate = true;
-    medianLedInst.instanceMatrix.needsUpdate = true;
-    medianPoleInst.computeBoundingSphere();
-    medianLedInst.computeBoundingSphere();
-    medianPoleInst.castShadow = false;
-    medianPoleInst.receiveShadow = false;
-    medianLedInst.castShadow = false;
-    medianLedInst.receiveShadow = false;
-    medianPoleInst.matrixAutoUpdate = false;
-    medianPoleInst.updateMatrix();
-    medianLedInst.matrixAutoUpdate = false;
-    medianLedInst.updateMatrix();
-    this.group.add(medianPoleInst, medianLedInst);
+    addSpatialInstancedChunks(medianPoles, 400, medianPoleGeom, medianPoleMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(medianPoles, 400, medianLedGeom, medianLedMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
 
     addSpatialInstancedChunks(medianLandscaping, 350, medianBedGeom, medianBedMat, (ml, inst, i) => {
       this.dummy.position.set(ml.x, ml.y + 0.06, ml.z);
@@ -6153,12 +6109,13 @@ export class RioWorld3D {
     );
 
     // 9a-ter. Copacabana Beachfront Quiosques & Colorful Umbrellas (Right beach edge outside 5.20m calçadão: >= +halfRoadW + 8.6 m)
-    const copaKiosks: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+    const copaKiosks: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
     for (let s = 125; s <= 2360; s += 172) {
       if (isNearTunnel(s, 30)) continue;
       const f = sampleAt(s);
       const latR = f.halfRoadW + 8.6 + hash01(s * 0.47) * 1.4;
       copaKiosks.push({
+        s,
         x: f.posX + f.rightX * latR,
         y: f.posY - 0.16,
         z: f.posZ + f.rightZ * latR,
@@ -6168,6 +6125,7 @@ export class RioWorld3D {
     if (!isNearTunnel(7335, 30)) {
       const fEndK = sampleAt(7335);
       copaKiosks.push({
+        s: 7335,
         x: fEndK.posX + fEndK.rightX * (fEndK.halfRoadW + 8.7),
         y: fEndK.posY - 0.16,
         z: fEndK.posZ + fEndK.rightZ * (fEndK.halfRoadW + 8.7),
@@ -6202,95 +6160,105 @@ export class RioWorld3D {
       })
     );
 
-    const kCount = copaKiosks.length;
-    const kDeckInst = new THREE.InstancedMesh(deckGeom, deckMat, kCount);
-    const kPergolaInst = new THREE.InstancedMesh(pergolaGeom, pergolaMat, kCount);
-    const kCounterInst = new THREE.InstancedMesh(counterGeom, counterMat, kCount);
-    const kWarmInst = new THREE.InstancedMesh(warmStripGeom, this.kioskWarmMat, kCount);
-    const kPostInst = new THREE.InstancedMesh(kPostGeom, pergolaMat, kCount * 4);
-    const kTableInst = new THREE.InstancedMesh(tableGeom, pergolaMat, kCount * 3);
-    const kUmPoleInst = new THREE.InstancedMesh(poleUmGeom, counterMat, kCount * 3);
-    const kUmbrellaInst = new THREE.InstancedMesh(umbrellaGeom, umbrellaMat, kCount * 3);
-
     const umbrellaPalette = [0xef4444, 0x0ea5e9, 0xfacc15, 0x10b981, 0xf97316];
-    let pCursor = 0;
-    let uCursor = 0;
-    for (let i = 0; i < kCount; i++) {
+    const copaKioskPosts: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
+    const copaKioskTables: Array<{
+      s: number;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      poleY: number;
+      topY: number;
+      hex: number;
+    }> = [];
+    for (let i = 0; i < copaKiosks.length; i++) {
       const k = copaKiosks[i];
       const cosY = Math.cos(k.yaw);
       const sinY = Math.sin(k.yaw);
-      const toW = (lx: number, ly: number, lz: number) => ({
-        x: k.x + lx * cosY + lz * sinY,
-        y: k.y + ly,
-        z: k.z - lx * sinY + lz * cosY,
-      });
-
-      this.dummy.position.set(k.x, k.y + 0.12, k.z);
-      this.dummy.rotation.set(0, k.yaw, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      kDeckInst.setMatrixAt(i, this.dummy.matrix);
-
-      this.dummy.position.set(k.x, k.y + 2.72, k.z);
-      this.dummy.updateMatrix();
-      kPergolaInst.setMatrixAt(i, this.dummy.matrix);
-
-      this.dummy.position.set(k.x, k.y + 0.78, k.z);
-      this.dummy.updateMatrix();
-      kCounterInst.setMatrixAt(i, this.dummy.matrix);
-
-      this.dummy.position.set(k.x, k.y + 1.02, k.z);
-      this.dummy.updateMatrix();
-      kWarmInst.setMatrixAt(i, this.dummy.matrix);
-
       for (const px of [-1.9, 1.9]) {
         for (const pz of [-3.4, 3.4]) {
-          const wp = toW(px, 1.4, pz);
-          this.dummy.position.set(wp.x, wp.y, wp.z);
-          this.dummy.updateMatrix();
-          kPostInst.setMatrixAt(pCursor++, this.dummy.matrix);
+          copaKioskPosts.push({
+            s: k.s,
+            x: k.x + px * cosY + pz * sinY,
+            y: k.y + 1.4,
+            z: k.z - px * sinY + pz * cosY,
+            yaw: k.yaw,
+          });
         }
       }
-
       for (let t = 0; t < 3; t++) {
         const tz = (t - 1) * 2.55;
         const tx = t === 1 ? 3.55 : 2.9;
-        const wt = toW(tx, 0.74, tz);
-        this.dummy.position.set(wt.x, wt.y, wt.z);
-        this.dummy.updateMatrix();
-        kTableInst.setMatrixAt(uCursor, this.dummy.matrix);
-
-        this.dummy.position.set(wt.x, k.y + 1.15, wt.z);
-        this.dummy.updateMatrix();
-        kUmPoleInst.setMatrixAt(uCursor, this.dummy.matrix);
-
-        this.dummy.position.set(wt.x, k.y + 2.28, wt.z);
-        this.dummy.updateMatrix();
-        kUmbrellaInst.setMatrixAt(uCursor, this.dummy.matrix);
-
-        this.tempColor.setHex(umbrellaPalette[(i + t) % umbrellaPalette.length]);
-        kUmbrellaInst.setColorAt(uCursor, this.tempColor);
-        uCursor++;
+        copaKioskTables.push({
+          s: k.s,
+          x: k.x + tx * cosY + tz * sinY,
+          y: k.y + 0.74,
+          z: k.z - tx * sinY + tz * cosY,
+          yaw: k.yaw,
+          poleY: k.y + 1.15,
+          topY: k.y + 2.28,
+          hex: umbrellaPalette[(i + t) % umbrellaPalette.length],
+        });
       }
     }
-    kDeckInst.instanceMatrix.needsUpdate = true;
-    kPergolaInst.instanceMatrix.needsUpdate = true;
-    kCounterInst.instanceMatrix.needsUpdate = true;
-    kWarmInst.instanceMatrix.needsUpdate = true;
-    kPostInst.instanceMatrix.needsUpdate = true;
-    kTableInst.instanceMatrix.needsUpdate = true;
-    kUmPoleInst.instanceMatrix.needsUpdate = true;
-    kUmbrellaInst.instanceMatrix.needsUpdate = true;
-    if (kUmbrellaInst.instanceColor) kUmbrellaInst.instanceColor.needsUpdate = true;
-    this.group.add(
-      kDeckInst,
-      kPergolaInst,
-      kCounterInst,
-      kWarmInst,
-      kPostInst,
-      kTableInst,
-      kUmPoleInst,
-      kUmbrellaInst
+
+    const fillKioskPart =
+      (dy: number) =>
+      (k: { x: number; y: number; z: number; yaw: number }, inst: THREE.InstancedMesh, i: number) => {
+        this.dummy.position.set(k.x, k.y + dy, k.z);
+        this.dummy.rotation.set(0, k.yaw, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      };
+    addSpatialInstancedChunks(copaKiosks, 420, deckGeom, deckMat, fillKioskPart(0.12), {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(copaKiosks, 420, pergolaGeom, pergolaMat, fillKioskPart(2.72), {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(copaKiosks, 420, counterGeom, counterMat, fillKioskPart(0.78), {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(copaKiosks, 420, warmStripGeom, this.kioskWarmMat, fillKioskPart(1.02), {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(copaKioskPosts, 420, kPostGeom, pergolaMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(copaKioskTables, 420, tableGeom, pergolaMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(
+      copaKioskTables,
+      420,
+      poleUmGeom,
+      counterMat,
+      (kt, inst, i) => {
+        this.dummy.position.set(kt.x, kt.poleY, kt.z);
+        this.dummy.rotation.set(0, kt.yaw, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(
+      copaKioskTables,
+      420,
+      umbrellaGeom,
+      umbrellaMat,
+      (kt, inst, i) => {
+        this.dummy.position.set(kt.x, kt.topY, kt.z);
+        this.dummy.rotation.set(0, kt.yaw, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+        this.tempColor.setHex(kt.hex);
+        inst.setColorAt(i, this.tempColor);
+      },
+      { hasColor: true, registerCanopyChunk: true }
     );
 
     // 9b. Authentic 2-Layer Copacabana Skyline (LEFT side of Sector 1, varied colors, balconies, awnings & rooftop penthouses)
@@ -7017,7 +6985,7 @@ export class RioWorld3D {
 
     // Pre-compute street & mountain lamp post placements (used both by 9e rendering & parked-car >= 4.5m clearance)
     // In Copacabana (Sector 1), poles sit cleanly at lat = -(halfRoadW + 2.75 m) on the parking-bay / sidewalk border
-    const lampPlacements: Array<{ px: number; py: number; pz: number; gx: number; gy: number; gz: number }> = [];
+    const lampPlacements: Array<{ s: number; px: number; py: number; pz: number; gx: number; gy: number; gz: number }> = [];
     for (let s = 48; s < RIO_SPLINE_LENGTH_METERS - 24; s += 46) {
       if (isNearTunnel(s, 22)) continue;
       // Suppress lamp posts across Copacabana Palace facade (468..632m) so none crosses the entrance marquee
@@ -7041,6 +7009,7 @@ export class RioWorld3D {
       const px = f.posX + f.rightX * lat;
       const pz = f.posZ + f.rightZ * lat;
       lampPlacements.push({
+        s,
         px,
         py: f.posY - 0.1,
         pz,
@@ -7072,8 +7041,8 @@ export class RioWorld3D {
 
     // 9b-ter. Parallel-Lane Sculpted Parked Cars in Copacabana & Barra
     //         Standardized L=4.30m on +Z, W=1.80m on X, H=1.42m on Y, tire bottom y=0.00; |dot(carForwardXZ, T_xz)| = 1.000
-    const parkedSedanList: Array<{ x: number; y: number; z: number; yaw: number; colorHex: number }> = [];
-    const parkedSuvList: Array<{ x: number; y: number; z: number; yaw: number; colorHex: number }> = [];
+    const parkedSedanList: Array<{ s: number; x: number; y: number; z: number; yaw: number; colorHex: number }> = [];
+    const parkedSuvList: Array<{ s: number; x: number; y: number; z: number; yaw: number; colorHex: number }> = [];
     const carColorPalette = [0xf8fafc, 0xcbd5e1, 0x475569, 0x0f172a, 0x1e3a8a, 0x881337];
 
     // Sector 1: Parked cars centered strictly inside -R gray parallel-parking bay: lat = -(halfRoadW + 1.30 m), spacing >= 7.6 m
@@ -7091,6 +7060,7 @@ export class RioWorld3D {
         const isSuv = hash01(sCar * 0.83) > 0.55;
         const colorHex = carColorPalette[Math.floor(hash01(sCar * 1.79) * carColorPalette.length) % carColorPalette.length];
         const entry = {
+          s: sCar,
           x: wx,
           y: fC.posY + 0.038,
           z: wz,
@@ -7116,6 +7086,7 @@ export class RioWorld3D {
         const isSuv = hash01(sCar * 0.91) > 0.6;
         const colorHex = carColorPalette[Math.floor(hash01(sCar * 2.11) * carColorPalette.length) % carColorPalette.length];
         const entry = {
+          s: sCar,
           x: wx,
           y: fC.posY + 0.038,
           z: wz,
@@ -7166,6 +7137,7 @@ export class RioWorld3D {
         const isSuv = hash01(sCar * 1.13) > 0.45;
         const colorHex = carColorPalette[Math.floor(hash01(sCar * 3.41) * carColorPalette.length) % carColorPalette.length];
         const entry = {
+          s: sCar,
           x: wx,
           y: fC.posY + 0.072,
           z: wz,
@@ -7245,79 +7217,62 @@ export class RioWorld3D {
     barraBayMarkInst.receiveShadow = false;
     this.group.add(barraBayPaveInst, barraBayMarkInst);
 
-    const sedanCount = Math.max(1, parkedSedanList.length);
-    const suvCount = Math.max(1, parkedSuvList.length);
-    const parkedSedanInst = new THREE.InstancedMesh(parkedSedanGeom, parkedCarMat, sedanCount);
-    const parkedSedanGlassInst = new THREE.InstancedMesh(parkedSedanGlassGeom, parkedGlassMat, sedanCount);
-    const parkedSedanWheelsInst = new THREE.InstancedMesh(parkedSedanWheelsGeom, parkedWheelMat, sedanCount);
-    const parkedSedanRimsInst = new THREE.InstancedMesh(parkedSedanRimsGeom, parkedRimMat, sedanCount);
-    const parkedSedanHeadInst = new THREE.InstancedMesh(parkedSedanHeadGeom, parkedHeadlightMat, sedanCount);
-    const parkedSedanTailInst = new THREE.InstancedMesh(parkedSedanTailGeom, parkedTaillightMat, sedanCount);
-
-    const parkedSuvInst = new THREE.InstancedMesh(parkedSuvGeom, parkedCarMat, suvCount);
-    const parkedSuvGlassInst = new THREE.InstancedMesh(parkedSuvGlassGeom, parkedGlassMat, suvCount);
-    const parkedSuvWheelsInst = new THREE.InstancedMesh(parkedSuvWheelsGeom, parkedWheelMat, suvCount);
-    const parkedSuvRimsInst = new THREE.InstancedMesh(parkedSuvRimsGeom, parkedRimMat, suvCount);
-    const parkedSuvHeadInst = new THREE.InstancedMesh(parkedSuvHeadGeom, parkedHeadlightMat, suvCount);
-    const parkedSuvTailInst = new THREE.InstancedMesh(parkedSuvTailGeom, parkedTaillightMat, suvCount);
-
-    for (let i = 0; i < parkedSedanList.length; i++) {
-      const c = parkedSedanList[i];
+    const fillParkedCarBody = (
+      c: { x: number; y: number; z: number; yaw: number; colorHex: number },
+      inst: THREE.InstancedMesh,
+      i: number
+    ) => {
       this.dummy.position.set(c.x, c.y, c.z);
       this.dummy.rotation.set(0, c.yaw, 0);
       this.dummy.scale.set(1, 1, 1);
       this.dummy.updateMatrix();
-      parkedSedanInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSedanGlassInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSedanWheelsInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSedanRimsInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSedanHeadInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSedanTailInst.setMatrixAt(i, this.dummy.matrix);
+      inst.setMatrixAt(i, this.dummy.matrix);
       this.tempColor.setHex(c.colorHex);
-      parkedSedanInst.setColorAt(i, this.tempColor);
-    }
-    for (let i = 0; i < parkedSuvList.length; i++) {
-      const c = parkedSuvList[i];
-      this.dummy.position.set(c.x, c.y, c.z);
-      this.dummy.rotation.set(0, c.yaw, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      parkedSuvInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSuvGlassInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSuvWheelsInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSuvRimsInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSuvHeadInst.setMatrixAt(i, this.dummy.matrix);
-      parkedSuvTailInst.setMatrixAt(i, this.dummy.matrix);
-      this.tempColor.setHex(c.colorHex);
-      parkedSuvInst.setColorAt(i, this.tempColor);
-    }
-    const parkedInsts = [
-      parkedSedanInst,
-      parkedSedanGlassInst,
-      parkedSedanWheelsInst,
-      parkedSedanRimsInst,
-      parkedSedanHeadInst,
-      parkedSedanTailInst,
-      parkedSuvInst,
-      parkedSuvGlassInst,
-      parkedSuvWheelsInst,
-      parkedSuvRimsInst,
-      parkedSuvHeadInst,
-      parkedSuvTailInst,
-    ];
-    for (let i = 0; i < parkedInsts.length; i++) {
-      const inst = parkedInsts[i];
-      inst.visible = i < 6 ? parkedSedanList.length > 0 : parkedSuvList.length > 0;
-      inst.instanceMatrix.needsUpdate = true;
-      inst.castShadow = false;
-      inst.receiveShadow = false;
-    }
-    if (parkedSedanInst.instanceColor) parkedSedanInst.instanceColor.needsUpdate = true;
-    if (parkedSuvInst.instanceColor) parkedSuvInst.instanceColor.needsUpdate = true;
-    this.group.add(...parkedInsts);
+      inst.setColorAt(i, this.tempColor);
+    };
+    addSpatialInstancedChunks(parkedSedanList, 400, parkedSedanGeom, parkedCarMat, fillParkedCarBody, {
+      hasColor: true,
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSedanList, 400, parkedSedanGlassGeom, parkedGlassMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSedanList, 400, parkedSedanWheelsGeom, parkedWheelMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSedanList, 400, parkedSedanRimsGeom, parkedRimMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSedanList, 400, parkedSedanHeadGeom, parkedHeadlightMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSedanList, 400, parkedSedanTailGeom, parkedTaillightMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+
+    addSpatialInstancedChunks(parkedSuvList, 400, parkedSuvGeom, parkedCarMat, fillParkedCarBody, {
+      hasColor: true,
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSuvList, 400, parkedSuvGlassGeom, parkedGlassMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSuvList, 400, parkedSuvWheelsGeom, parkedWheelMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSuvList, 400, parkedSuvRimsGeom, parkedRimMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSuvList, 400, parkedSuvHeadGeom, parkedHeadlightMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(parkedSuvList, 400, parkedSuvTailGeom, parkedTaillightMat, fillUnitYaw, {
+      registerCanopyChunk: true,
+    });
 
     // 9c. Barra da Tijuca Spaced Modern Condo Complexes & Setback Gardens (Setor 3: 5525..6905 m)
     const barraPlacements: Array<{
+      s: number;
       x: number;
       y: number;
       z: number;
@@ -7327,9 +7282,9 @@ export class RioWorld3D {
       d: number;
       colorHex: number;
     }> = [];
-    const barraGardens: Array<{ x: number; y: number; z: number; yaw: number; len: number }> = [];
-    const barraWallSegments: Array<{ x: number; y: number; z: number; yaw: number; len: number }> = [];
-    const barraShrubs: Array<{ x: number; y: number; z: number; s: number }> = [];
+    const barraGardens: Array<{ s: number; x: number; y: number; z: number; yaw: number; len: number }> = [];
+    const barraWallSegments: Array<{ s: number; x: number; y: number; z: number; yaw: number; len: number }> = [];
+    const barraShrubs: Array<{ s: number; x: number; y: number; z: number; scale: number; rotY: number }> = [];
     const barraPalette = [0xeff3f7, 0xdce4ee, 0xd3dde8, 0xe5e3dc, 0xc7d2df, 0xd8dfe6];
 
     for (let s = 5555; s <= 6875; s += 72) {
@@ -7343,6 +7298,7 @@ export class RioWorld3D {
       // Garden setback strip + low perimeter wall + guardhouse ("guarita")
       const gardenLat = -(f.wallHalfW + 14.5);
       barraGardens.push({
+        s,
         x: f.posX + f.rightX * gardenLat,
         y: f.posY - 0.16,
         z: f.posZ + f.rightZ * gardenLat,
@@ -7351,6 +7307,7 @@ export class RioWorld3D {
       });
       const wallLat = -(f.wallHalfW + 8.5);
       barraWallSegments.push({
+        s,
         x: f.posX + f.rightX * wallLat,
         y: f.posY + 0.55,
         z: f.posZ + f.rightZ * wallLat,
@@ -7365,13 +7322,16 @@ export class RioWorld3D {
         const fg = sampleAt(sg);
         const sLat = -(fg.wallHalfW + 11.5 + ((g + 1) % 2) * 3.5);
         barraShrubs.push({
+          s: sg,
           x: fg.posX + fg.rightX * sLat,
           y: fg.posY + 0.75,
           z: fg.posZ + fg.rightZ * sLat,
-          s: 1.2 + hash01(sg * 0.61) * 0.85,
+          scale: 1.2 + hash01(sg * 0.61) * 0.85,
+          rotY: barraShrubs.length * 1.1,
         });
         if (g !== 0) {
           palmPlacements.push({
+            s: sg,
             x: fg.posX + fg.rightX * (sLat - 2.2),
             y: fg.posY - 0.1,
             z: fg.posZ + fg.rightZ * (sLat - 2.2),
@@ -7393,6 +7353,7 @@ export class RioWorld3D {
       const t1Yaw = yaw + towerFlip1;
       if (isBuildingFootprintClearOfTunnels(t1X, t1Z, t1Yaw, t1W, t1D)) {
         barraPlacements.push({
+          s,
           x: t1X,
           y: f.posY + t1H * 0.5 - 0.5,
           z: t1Z,
@@ -7416,6 +7377,7 @@ export class RioWorld3D {
         const t2Yaw = headingYawFromFrame(fBack) + ((Math.floor(s / 72) + 1) % 2) * Math.PI;
         if (isBuildingFootprintClearOfTunnels(t2X, t2Z, t2Yaw, t2W, t2D)) {
           barraPlacements.push({
+            s: s + 32,
             x: t2X,
             y: fBack.posY + t2H * 0.5 - 0.5,
             z: t2Z,
@@ -7431,63 +7393,33 @@ export class RioWorld3D {
 
     const barraGroupA = barraPlacements.filter((_, idx) => idx % 2 === 0);
     const barraGroupB = barraPlacements.filter((_, idx) => idx % 2 === 1);
-    const barraBldgInst = new THREE.InstancedMesh(
-      bldgGeom,
-      this.barraBldgMat,
-      Math.max(1, barraGroupA.length)
-    );
-    const barraBldgAltInst = new THREE.InstancedMesh(
-      bldgGeom,
-      this.barraBldgAltMat,
-      Math.max(1, barraGroupB.length)
-    );
-    const barraCapInst = new THREE.InstancedMesh(bldgGeom, copaCrownMat, Math.max(1, barraPlacements.length));
-
-    let curA = 0;
-    let curB = 0;
-    for (let i = 0; i < barraPlacements.length; i++) {
-      const b = barraPlacements[i];
+    const fillBarraTower = (
+      b: { x: number; y: number; z: number; yaw: number; w: number; h: number; d: number; colorHex: number },
+      inst: THREE.InstancedMesh,
+      i: number
+    ) => {
       this.dummy.position.set(b.x, b.y, b.z);
       this.dummy.rotation.set(0, b.yaw, 0);
       this.dummy.scale.set(b.w, b.h, b.d);
       this.dummy.updateMatrix();
+      inst.setMatrixAt(i, this.dummy.matrix);
       this.tempColor.setHex(b.colorHex);
-      if (i % 2 === 0) {
-        barraBldgInst.setMatrixAt(curA, this.dummy.matrix);
-        barraBldgInst.setColorAt(curA, this.tempColor);
-        curA++;
-      } else {
-        barraBldgAltInst.setMatrixAt(curB, this.dummy.matrix);
-        barraBldgAltInst.setColorAt(curB, this.tempColor);
-        curB++;
-      }
-
+      inst.setColorAt(i, this.tempColor);
+    };
+    addSpatialInstancedChunks(barraGroupA, 420, bldgGeom, this.barraBldgMat, fillBarraTower, {
+      hasColor: true,
+    });
+    addSpatialInstancedChunks(barraGroupB, 420, bldgGeom, this.barraBldgAltMat, fillBarraTower, {
+      hasColor: true,
+    });
+    addSpatialInstancedChunks(barraPlacements, 420, bldgGeom, copaCrownMat, (b, inst, i) => {
       // Sleek helipad / penthouse crown
       this.dummy.position.set(b.x, b.y + b.h * 0.5 + 1.1, b.z);
+      this.dummy.rotation.set(0, b.yaw, 0);
       this.dummy.scale.set(b.w * 0.58, 2.2, b.d * 0.58);
       this.dummy.updateMatrix();
-      barraCapInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    barraBldgInst.visible = barraGroupA.length > 0;
-    barraBldgAltInst.visible = barraGroupB.length > 0;
-    barraBldgInst.frustumCulled = true;
-    barraBldgAltInst.frustumCulled = true;
-    barraCapInst.frustumCulled = true;
-    barraBldgInst.castShadow = false;
-    barraBldgInst.receiveShadow = false;
-    barraBldgAltInst.castShadow = false;
-    barraBldgAltInst.receiveShadow = false;
-    barraCapInst.castShadow = false;
-    barraCapInst.receiveShadow = false;
-    barraBldgInst.instanceMatrix.needsUpdate = true;
-    barraBldgAltInst.instanceMatrix.needsUpdate = true;
-    barraCapInst.instanceMatrix.needsUpdate = true;
-    if (barraBldgInst.instanceColor) barraBldgInst.instanceColor.needsUpdate = true;
-    if (barraBldgAltInst.instanceColor) barraBldgAltInst.instanceColor.needsUpdate = true;
-    barraBldgInst.computeBoundingSphere();
-    barraBldgAltInst.computeBoundingSphere();
-    barraCapInst.computeBoundingSphere();
-    this.group.add(barraBldgInst, barraBldgAltInst, barraCapInst);
+      inst.setMatrixAt(i, this.dummy.matrix);
+    });
 
     // Barra Condo Gardens, Low Walls & Guardhouses
     const lawnMat = this.trackMat(
@@ -7500,47 +7432,64 @@ export class RioWorld3D {
     const shrubMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.88, flatShading: true })
     );
-    const lawnInst = new THREE.InstancedMesh(bldgGeom, lawnMat, barraGardens.length);
-    const wallCondoInst = new THREE.InstancedMesh(bldgGeom, wallCondoMat, barraWallSegments.length);
-    const guaritaInst = new THREE.InstancedMesh(bldgGeom, pergolaMat, barraWallSegments.length);
-    const shrubInst = new THREE.InstancedMesh(shrubGeom, shrubMat, barraShrubs.length);
-
-    for (let i = 0; i < barraGardens.length; i++) {
-      const g = barraGardens[i];
-      this.dummy.position.set(g.x, g.y, g.z);
-      this.dummy.rotation.set(0, g.yaw, 0);
-      this.dummy.scale.set(12.5, 0.25, g.len);
-      this.dummy.updateMatrix();
-      lawnInst.setMatrixAt(i, this.dummy.matrix);
-
-      const w = barraWallSegments[i];
-      this.dummy.position.set(w.x, w.y, w.z);
-      this.dummy.rotation.set(0, w.yaw, 0);
-      this.dummy.scale.set(0.45, 1.35, w.len);
-      this.dummy.updateMatrix();
-      wallCondoInst.setMatrixAt(i, this.dummy.matrix);
-
-      // Guarita box at entrance
-      const fwdX = -Math.sin(w.yaw);
-      const fwdZ = -Math.cos(w.yaw);
-      this.dummy.position.set(w.x - fwdX * 4, w.y + 1.0, w.z - fwdZ * 4);
-      this.dummy.scale.set(3.2, 2.9, 3.8);
-      this.dummy.updateMatrix();
-      guaritaInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    for (let i = 0; i < barraShrubs.length; i++) {
-      const sh = barraShrubs[i];
-      this.dummy.position.set(sh.x, sh.y, sh.z);
-      this.dummy.rotation.set(0, i * 1.1, 0);
-      this.dummy.scale.set(sh.s * 1.2, sh.s * 0.85, sh.s * 1.2);
-      this.dummy.updateMatrix();
-      shrubInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    lawnInst.instanceMatrix.needsUpdate = true;
-    wallCondoInst.instanceMatrix.needsUpdate = true;
-    guaritaInst.instanceMatrix.needsUpdate = true;
-    shrubInst.instanceMatrix.needsUpdate = true;
-    this.group.add(lawnInst, wallCondoInst, guaritaInst, shrubInst);
+    addSpatialInstancedChunks(
+      barraGardens,
+      420,
+      bldgGeom,
+      lawnMat,
+      (g, inst, i) => {
+        this.dummy.position.set(g.x, g.y, g.z);
+        this.dummy.rotation.set(0, g.yaw, 0);
+        this.dummy.scale.set(12.5, 0.25, g.len);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(
+      barraWallSegments,
+      420,
+      bldgGeom,
+      wallCondoMat,
+      (w, inst, i) => {
+        this.dummy.position.set(w.x, w.y, w.z);
+        this.dummy.rotation.set(0, w.yaw, 0);
+        this.dummy.scale.set(0.45, 1.35, w.len);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(
+      barraWallSegments,
+      420,
+      bldgGeom,
+      pergolaMat,
+      (w, inst, i) => {
+        const fwdX = -Math.sin(w.yaw);
+        const fwdZ = -Math.cos(w.yaw);
+        this.dummy.position.set(w.x - fwdX * 4, w.y + 1.0, w.z - fwdZ * 4);
+        this.dummy.rotation.set(0, w.yaw, 0);
+        this.dummy.scale.set(3.2, 2.9, 3.8);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(
+      barraShrubs,
+      420,
+      shrubGeom,
+      shrubMat,
+      (sh, inst, i) => {
+        this.dummy.position.set(sh.x, sh.y, sh.z);
+        this.dummy.rotation.set(0, sh.rotY, 0);
+        this.dummy.scale.set(sh.scale * 1.2, sh.scale * 0.85, sh.scale * 1.2);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
 
     // 9c-bis. Vibrant Barra Beachfront: 7 Rustic Thatch Kiosks (with sunset glow), 5 Lifeguard Towers,
     //         66 Colorful Umbrellas & 6 Beach Volleyball/Futevôlei Nets (RIO_GRASS_CHICANE_RANGE 6120..6680 m 100% clear)
@@ -7827,7 +7776,7 @@ export class RioWorld3D {
     const copaBeachUmPalette = [0x0ea5e9, 0xef4444, 0xfacc15, 0xf8fafc]; // azul, vermelho, amarelo, branco
     const copaLifeguardSs = [220, 550, 880, 1210, 1540]; // 5 postos espaçados de 330 m em s = 120..1650 m
     const copaCourtSs = [360, 740, 1100, 1460]; // 4 quadras demarcadas em s = 120..1650 m
-    const copaBeachUmbrellas: Array<{ x: number; y: number; z: number; hex: number; rotY: number }> = [];
+    const copaBeachUmbrellas: Array<{ s: number; x: number; y: number; z: number; hex: number; rotY: number }> = [];
 
     const clusterOffsets: Array<[number, number]> = [
       [-2.3, -1.8],
@@ -7867,6 +7816,7 @@ export class RioWorld3D {
         const latU = fU.halfRoadW + dLatU;
         const sandY = getCopaSandY(fU, dLatU);
         copaBeachUmbrellas.push({
+          s: sU,
           x: fU.posX + fU.rightX * latU,
           y: sandY,
           z: fU.posZ + fU.rightZ * latU,
@@ -7876,42 +7826,37 @@ export class RioWorld3D {
       }
     }
 
-    const copaBeachUmPoleInst = new THREE.InstancedMesh(
+    addSpatialInstancedChunks(
+      copaBeachUmbrellas,
+      400,
       poleUmGeom,
       counterMat,
-      Math.max(1, copaBeachUmbrellas.length)
+      (u, inst, i) => {
+        // poleUmGeom height = 2.15 m * 1.05 => bottom cravado em sandY - 0.25 m
+        this.dummy.position.set(u.x, u.y + 0.88, u.z);
+        this.dummy.rotation.set(0, u.rotY, 0);
+        this.dummy.scale.set(1.06, 1.05, 1.06);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
     );
-    const copaBeachUmTopInst = new THREE.InstancedMesh(
+    addSpatialInstancedChunks(
+      copaBeachUmbrellas,
+      400,
       umbrellaGeom,
       umbrellaMat,
-      Math.max(1, copaBeachUmbrellas.length)
+      (u, inst, i) => {
+        this.dummy.position.set(u.x, u.y + 2.04, u.z);
+        this.dummy.rotation.set(0, u.rotY, 0);
+        this.dummy.scale.set(1.06, 1.05, 1.06);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+        this.tempColor.setHex(u.hex);
+        inst.setColorAt(i, this.tempColor);
+      },
+      { hasColor: true, registerCanopyChunk: true }
     );
-    for (let i = 0; i < copaBeachUmbrellas.length; i++) {
-      const u = copaBeachUmbrellas[i];
-      // poleUmGeom height = 2.15 m * 1.05 => bottom cravado em sandY - 0.25 m
-      this.dummy.position.set(u.x, u.y + 0.88, u.z);
-      this.dummy.rotation.set(0, u.rotY, 0);
-      this.dummy.scale.set(1.06, 1.05, 1.06);
-      this.dummy.updateMatrix();
-      copaBeachUmPoleInst.setMatrixAt(i, this.dummy.matrix);
-
-      this.dummy.position.set(u.x, u.y + 2.04, u.z);
-      this.dummy.updateMatrix();
-      copaBeachUmTopInst.setMatrixAt(i, this.dummy.matrix);
-      this.tempColor.setHex(u.hex);
-      copaBeachUmTopInst.setColorAt(i, this.tempColor);
-    }
-    copaBeachUmPoleInst.frustumCulled = true;
-    copaBeachUmTopInst.frustumCulled = true;
-    copaBeachUmPoleInst.instanceMatrix.needsUpdate = true;
-    copaBeachUmTopInst.instanceMatrix.needsUpdate = true;
-    if (copaBeachUmTopInst.instanceColor) copaBeachUmTopInst.instanceColor.needsUpdate = true;
-    copaBeachUmPoleInst.computeBoundingSphere();
-    copaBeachUmTopInst.computeBoundingSphere();
-    copaBeachUmPoleInst.castShadow = false;
-    copaBeachUmPoleInst.receiveShadow = false;
-    copaBeachUmTopInst.castShadow = false;
-    copaBeachUmTopInst.receiveShadow = false;
 
     // 5 Copacabana Lifeguard Posts (Postos Salva-Vidas a cada 330 m, base apoiada/cravada em sandY - 0.25 m) + Painéis Posto 2..6 (padrão Posto 5)
     const copaLgStiltInst = new THREE.InstancedMesh(lgStiltGeom, deckMat, copaLifeguardSs.length);
@@ -8068,8 +8013,6 @@ export class RioWorld3D {
     copaCourtPostInst.receiveShadow = false;
 
     this.group.add(
-      copaBeachUmPoleInst,
-      copaBeachUmTopInst,
       copaLgStiltInst,
       copaLgCabinInst,
       copaLgRoofInst,
@@ -10521,31 +10464,34 @@ export class RioWorld3D {
       new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.52 })
     );
     const glowGeom = this.trackGeo(new THREE.SphereGeometry(0.42, 8, 6));
-    const lampCount = Math.max(1, lampPlacements.length);
-    const lampPoleInst = new THREE.InstancedMesh(poleGeom, poleMat, lampCount);
-    const lampGlowInst = new THREE.InstancedMesh(glowGeom, this.lampGlowMat, lampCount);
-
-    for (let i = 0; i < lampPlacements.length; i++) {
-      const l = lampPlacements[i];
-      this.dummy.position.set(l.px, l.py, l.pz);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      lampPoleInst.setMatrixAt(i, this.dummy.matrix);
-
-      this.dummy.position.set(l.gx, l.gy, l.gz);
-      this.dummy.updateMatrix();
-      lampGlowInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    lampPoleInst.visible = lampPlacements.length > 0;
-    lampGlowInst.visible = lampPlacements.length > 0;
-    lampPoleInst.instanceMatrix.needsUpdate = true;
-    lampGlowInst.instanceMatrix.needsUpdate = true;
-    lampPoleInst.castShadow = false;
-    lampPoleInst.receiveShadow = false;
-    lampGlowInst.castShadow = false;
-    lampGlowInst.receiveShadow = false;
-    this.group.add(lampPoleInst, lampGlowInst);
+    addSpatialInstancedChunks(
+      lampPlacements,
+      400,
+      poleGeom,
+      poleMat,
+      (l, inst, i) => {
+        this.dummy.position.set(l.px, l.py, l.pz);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(
+      lampPlacements,
+      400,
+      glowGeom,
+      this.lampGlowMat,
+      (l, inst, i) => {
+        this.dummy.position.set(l.gx, l.gy, l.gz);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
 
     // 9f. Arcade Yellow/Black Chevron Curve Warning Signs (outer edge of sharp & medium-tight curves)
     //     - Realistically scaled: ~1.35m W x 0.95m H, eye-level center height ~1.65m
@@ -10553,8 +10499,9 @@ export class RioWorld3D {
     //     - Spacing: 15m in hairpins (|k| >= 0.017), 20m in standard curves
     //     - Strict exclusion zones: tunnels (±30m), bridge, Crest 1 (3520±95m), Crest 2 (4680±95m),
     //       Mirante right cliff, and inside cut of Barra grass chicane
-    const chevRightPlacements: Array<{ x: number; y: number; z: number; yaw: number }> = [];
-    const chevLeftPlacements: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+    const chevRightPlacements: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
+    const chevLeftPlacements: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
+    const allChevronPlacements: Array<{ s: number; x: number; y: number; z: number; yaw: number }> = [];
     let lastChevronS = -100;
     for (let s = 120; s < RIO_SPLINE_LENGTH_METERS - 120; s += 2) {
       if (isNearTunnel(s, 30)) continue;
@@ -10590,11 +10537,13 @@ export class RioWorld3D {
 
       const lat = side * (f.wallHalfW + 0.65);
       const item = {
+        s,
         x: f.posX + f.rightX * lat,
         y: f.posY,
         z: f.posZ + f.rightZ * lat,
         yaw: headingYawFromFrame(f) + side * 0.16,
       };
+      allChevronPlacements.push(item);
       if (isRightTurn) {
         chevRightPlacements.push(item);
       } else {
@@ -10629,59 +10578,54 @@ export class RioWorld3D {
     const chevPostGeom = this.trackGeo(new THREE.CylinderGeometry(0.045, 0.06, 1.75, 6));
     chevPostGeom.translate(0, 0.875, 0);
 
-    const totalChevrons = chevRightPlacements.length + chevLeftPlacements.length;
-    const chevBackInst = new THREE.InstancedMesh(chevBackGeom, poleMat, Math.max(1, totalChevrons));
-    const chevPostInst = new THREE.InstancedMesh(chevPostGeom, poleMat, Math.max(1, totalChevrons));
-    const chevRightInst = new THREE.InstancedMesh(
-      chevFaceGeom,
-      chevRightMat,
-      Math.max(1, chevRightPlacements.length)
-    );
-    const chevLeftInst = new THREE.InstancedMesh(
-      chevFaceGeom,
-      chevLeftMat,
-      Math.max(1, chevLeftPlacements.length)
-    );
-
-    let chevCursor = 0;
-    const writeChevronList = (
-      list: Array<{ x: number; y: number; z: number; yaw: number }>,
-      faceInst: THREE.InstancedMesh
-    ): void => {
-      for (let i = 0; i < list.length; i++) {
-        const c = list[i];
-        const sinY = Math.sin(c.yaw);
-        const cosY = Math.cos(c.yaw);
-
+    addSpatialInstancedChunks(
+      allChevronPlacements,
+      400,
+      chevPostGeom,
+      poleMat,
+      (c, inst, i) => {
         this.dummy.position.set(c.x, c.y - 0.05, c.z);
         this.dummy.rotation.set(0, c.yaw, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        chevPostInst.setMatrixAt(chevCursor, this.dummy.matrix);
-
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    addSpatialInstancedChunks(
+      allChevronPlacements,
+      400,
+      chevBackGeom,
+      poleMat,
+      (c, inst, i) => {
         this.dummy.position.set(c.x, c.y + 1.65, c.z);
+        this.dummy.rotation.set(0, c.yaw, 0);
+        this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        chevBackInst.setMatrixAt(chevCursor, this.dummy.matrix);
-
-        // Front face (+Z in local frame -> points toward oncoming driver!)
-        this.dummy.position.set(c.x + sinY * 0.04, c.y + 1.65, c.z + cosY * 0.04);
-        this.dummy.updateMatrix();
-        faceInst.setMatrixAt(i, this.dummy.matrix);
-        chevCursor++;
-      }
+        inst.setMatrixAt(i, this.dummy.matrix);
+      },
+      { registerCanopyChunk: true }
+    );
+    const fillChevronFace = (
+      c: { x: number; y: number; z: number; yaw: number },
+      inst: THREE.InstancedMesh,
+      i: number
+    ) => {
+      const sinY = Math.sin(c.yaw);
+      const cosY = Math.cos(c.yaw);
+      // Front face (+Z in local frame -> points toward oncoming driver!)
+      this.dummy.position.set(c.x + sinY * 0.04, c.y + 1.65, c.z + cosY * 0.04);
+      this.dummy.rotation.set(0, c.yaw, 0);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+      inst.setMatrixAt(i, this.dummy.matrix);
     };
-    writeChevronList(chevRightPlacements, chevRightInst);
-    writeChevronList(chevLeftPlacements, chevLeftInst);
-
-    chevBackInst.visible = totalChevrons > 0;
-    chevPostInst.visible = totalChevrons > 0;
-    chevRightInst.visible = chevRightPlacements.length > 0;
-    chevLeftInst.visible = chevLeftPlacements.length > 0;
-    chevBackInst.instanceMatrix.needsUpdate = true;
-    chevPostInst.instanceMatrix.needsUpdate = true;
-    chevRightInst.instanceMatrix.needsUpdate = true;
-    chevLeftInst.instanceMatrix.needsUpdate = true;
-    this.group.add(chevPostInst, chevBackInst, chevRightInst, chevLeftInst);
+    addSpatialInstancedChunks(chevRightPlacements, 400, chevFaceGeom, chevRightMat, fillChevronFace, {
+      registerCanopyChunk: true,
+    });
+    addSpatialInstancedChunks(chevLeftPlacements, 400, chevFaceGeom, chevLeftMat, fillChevronFace, {
+      registerCanopyChunk: true,
+    });
 
     // 9f-bis. "FIM DE PISTA DUPLA / ESTREITAMENTO" Highway Warning Sign at s = 2760 m (ahead of Serra narrowing 2770..2850 m)
     const fNarrowSign = sampleAt(2760);
@@ -12040,7 +11984,9 @@ export class RioWorld3D {
       portalOutcropInst.computeBoundingSphere();
       portalOutcropInst.castShadow = false;
       portalOutcropInst.receiveShadow = false;
-      portalOutcropInst.frustumCulled = false;
+      portalOutcropInst.frustumCulled = true;
+      portalOutcropInst.matrixAutoUpdate = false;
+      portalOutcropInst.updateMatrix();
       this.group.add(portalOutcropInst);
     }
     if (portalTufts.length > 0) {
@@ -12060,7 +12006,9 @@ export class RioWorld3D {
       portalTuftInst.computeBoundingSphere();
       portalTuftInst.castShadow = false;
       portalTuftInst.receiveShadow = false;
-      portalTuftInst.frustumCulled = false;
+      portalTuftInst.frustumCulled = true;
+      portalTuftInst.matrixAutoUpdate = false;
+      portalTuftInst.updateMatrix();
       this.group.add(portalTuftInst);
     }
 
@@ -12648,6 +12596,41 @@ export class RioWorld3D {
       obj.receiveShadow = false;
     });
     this.group.add(islandGroup);
+
+    // Final static-scene hygiene pass: disable shadows on all scenery, ensure InstancedMesh bounding spheres,
+    // and freeze static transform matrices (skipping animated sky/mist/floating-boat nodes & their parents)
+    const dynamicNodes = new Set<THREE.Object3D>([
+      this.group,
+      this.skyCloudRingGroup,
+      this.cristoMistGroup,
+      islandGroup,
+    ]);
+    const markDynamicWithAncestors = (node: THREE.Object3D): void => {
+      let cur: THREE.Object3D | null = node;
+      while (cur) {
+        dynamicNodes.add(cur);
+        if (cur === this.group) break;
+        cur = cur.parent;
+      }
+    };
+    markDynamicWithAncestors(this.skyCloudRingGroup);
+    markDynamicWithAncestors(this.cristoMistGroup);
+    for (let i = 0; i < this.floatingProps.length; i++) {
+      markDynamicWithAncestors(this.floatingProps[i].mesh);
+    }
+
+    this.group.traverse((obj) => {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      if (obj instanceof THREE.InstancedMesh && obj.boundingSphere === null) {
+        obj.computeBoundingSphere();
+      }
+      if (!dynamicNodes.has(obj)) {
+        obj.matrixAutoUpdate = false;
+        obj.updateMatrix();
+      }
+    });
+    this.group.updateMatrixWorld(true);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {

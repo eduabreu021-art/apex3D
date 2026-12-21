@@ -1075,23 +1075,42 @@ export function stepWarningQueue(state: UnifiedWarningQueueState, dt: number): v
     }
   }
 
-  sortPendingWarnings(state.pending);
+  if (state.pending.length > 1) {
+    sortPendingWarnings(state.pending);
+  }
 
-  for (const targetSlot of [0, 1] as const) {
-    if (state.active.some((w) => w.row === targetSlot)) continue;
-    const pendIdx = state.pending.findIndex((p) => p.slot === targetSlot);
-    if (pendIdx === -1) continue;
-    const [next] = state.pending.splice(pendIdx, 1);
-    state.active.push({
-      id: next.id,
-      row: targetSlot,
-      text: next.text,
-      color: next.color,
-      priority: next.priority,
-      life: WARNING_DISPLAY_DURATION_SEC,
-      maxLife: WARNING_DISPLAY_DURATION_SEC,
-      isTutorial: next.isTutorial,
-    });
+  if (state.pending.length > 0) {
+    for (let slotNum = 0; slotNum < 2; slotNum++) {
+      const targetSlot: WarningSlot = slotNum === 0 ? 0 : 1;
+      let rowOccupied = false;
+      for (let i = 0; i < state.active.length; i++) {
+        if (state.active[i].row === targetSlot) {
+          rowOccupied = true;
+          break;
+        }
+      }
+      if (rowOccupied) continue;
+      let pendIdx = -1;
+      for (let i = 0; i < state.pending.length; i++) {
+        if (state.pending[i].slot === targetSlot) {
+          pendIdx = i;
+          break;
+        }
+      }
+      if (pendIdx === -1) continue;
+      const next = state.pending[pendIdx];
+      state.pending.splice(pendIdx, 1);
+      state.active.push({
+        id: next.id,
+        row: targetSlot,
+        text: next.text,
+        color: next.color,
+        priority: next.priority,
+        life: WARNING_DISPLAY_DURATION_SEC,
+        maxLife: WARNING_DISPLAY_DURATION_SEC,
+        isTutorial: next.isTutorial,
+      });
+    }
   }
 }
 
@@ -1431,6 +1450,8 @@ export class RoadFighterEngine {
   private cachedBiomeTrackId: AnyTrackId | null = null;
   private cachedBiomeKind: Biome3DKind = 'coast';
   private weatherOverride: WeatherOverrideMode = 'auto';
+  private readonly raceAudioCtxScratch = { sector: 1, wantedLevel: 0, policeActive: false };
+  private overlay2DHasContent = false;
 
   constructor(canvas: HTMLCanvasElement, onSnapshot: (snap: HudSnapshot) => void) {
     this.canvas = canvas;
@@ -2594,7 +2615,6 @@ export class RoadFighterEngine {
         this.curvePushVx = 0;
         this.cameraOffsetX = 0;
         this.updateParticles(dt);
-        this.syncTelemetrySnapshot();
         this.audio.updateEngine(this.player.rpm, 0, false, false, nowMs);
         this.emitSnapshot(false, nowMs);
         return;
@@ -3933,11 +3953,10 @@ export class RoadFighterEngine {
 
     // 12. Audio Engine Update (continuous NOS turbine + clean solo BGM context)
     const lowFuel = false;
-    this.audio.setRaceContext({
-      sector: Math.max(this.sectorCount, this.stageId),
-      wantedLevel: 0,
-      policeActive: false,
-    });
+    this.raceAudioCtxScratch.sector = Math.max(this.sectorCount, this.stageId);
+    this.raceAudioCtxScratch.wantedLevel = 0;
+    this.raceAudioCtxScratch.policeActive = false;
+    this.audio.setRaceContext(this.raceAudioCtxScratch);
     const throttleActiveNow =
       !this.input.brake && (this.input.accelerate || this.input.autoGas || this.player.nosActive);
     this.audio.updateEngine(
@@ -3980,7 +3999,6 @@ export class RoadFighterEngine {
     }
 
     this.stepVisualRotations(dt);
-    this.syncTelemetrySnapshot();
     this.flushCareerStats(false);
     this.emitSnapshot(false, nowMs);
   }
@@ -4258,11 +4276,10 @@ export class RoadFighterEngine {
     stepExplosionShake(this.explosionShake, dt);
 
     // 7. Continuous engine, turbo/NOS and progressive tire squeal audio
-    this.audio.setRaceContext({
-      sector: Math.max(this.sectorCount, this.stageId),
-      wantedLevel: 0,
-      policeActive: false,
-    });
+    this.raceAudioCtxScratch.sector = Math.max(this.sectorCount, this.stageId);
+    this.raceAudioCtxScratch.wantedLevel = 0;
+    this.raceAudioCtxScratch.policeActive = false;
+    this.audio.setRaceContext(this.raceAudioCtxScratch);
     this.audio.updateEngine(
       this.player.rpm,
       rc.speedKmh,
@@ -4291,7 +4308,6 @@ export class RoadFighterEngine {
 
     void stage;
     this.stepVisualRotations(dt);
-    this.syncTelemetrySnapshot();
     this.flushCareerStats(false);
     this.emitSnapshot(false, nowMs);
   }
@@ -4652,12 +4668,14 @@ export class RoadFighterEngine {
       stageDist
     );
 
-    this.activePalette = resolveS05TropicalSunsetPalette(
-      trackId,
-      this.activeTrackProfile.id,
-      this.activePalette
-    );
     if (isS05ZonaSulTrack(trackId, this.activeTrackProfile.id)) {
+      if (this.activePalette.groundBase !== S05_TROPICAL_SUNSET_PALETTE_OVERRIDE.groundBase) {
+        this.activePalette = resolveS05TropicalSunsetPalette(
+          trackId,
+          this.activeTrackProfile.id,
+          this.activePalette
+        );
+      }
       this.activeNightAlpha = 0;
       this.activeSkyTopOverride = S05_TROPICAL_SUNSET_PALETTE_OVERRIDE.skyTop;
     }
@@ -4665,7 +4683,8 @@ export class RoadFighterEngine {
 
     const horizonTopY = this.getHorizonTopY();
     const horizonBottomY = horizonTopY + HORIZON_HEIGHT_PX;
-    const expShake = getExplosionShakeOffset(this.explosionShake);
+    const expShakeX = this.explosionShake.shakeOffsetX;
+    const expShakeY = this.explosionShake.shakeOffsetY;
 
     const carSpecForCam = CAR_SPECS[this.settings.carId]?.physics ?? CAR_SPECS.apex_gt96.physics;
     const maxSpeedForCam = Math.max(
@@ -4705,7 +4724,8 @@ export class RoadFighterEngine {
         curveDistForRender,
         horizonBottomY,
         maxSpeedForCam,
-        expShake
+        expShakeX,
+        expShakeY
       );
     }
   }
@@ -4718,7 +4738,8 @@ export class RoadFighterEngine {
     curveDistForRender: number,
     horizonBottomY: number,
     maxSpeedForCam: number,
-    expShake: { x: number; y: number }
+    expShakeX: number,
+    expShakeY: number
   ): void {
     if (!this.renderer3d) return;
 
@@ -4850,8 +4871,8 @@ export class RoadFighterEngine {
     cOut.shakeTrauma = this.shakeTrauma;
     cOut.shakeDirX = this.shakeDirX;
     cOut.shakeDirY = this.shakeDirY;
-    cOut.explosionShakeX = expShake.x;
-    cOut.explosionShakeY = expShake.y;
+    cOut.explosionShakeX = expShakeX;
+    cOut.explosionShakeY = expShakeY;
     cOut.zoomScale = this.cameraZoomScale;
     cOut.currentRoadSlope = this.currentRoadSlope;
     cOut.currentCurvature = useRioFreeWorld ? 0 : sampleCurveCurvatureLut(this.player.y);
@@ -4894,12 +4915,20 @@ export class RoadFighterEngine {
     this.renderer3d.render(f);
 
     // Keep the top 2D canvas strictly transparent and render ONLY essential screen-space cues
+    // Skip full-screen clearRect + 2D compositor upload on frames with no active 2D cue
+    const hasSkidHint =
+      this.phase === 'playing' && this.player.skidDir !== 0 && this.player.crashTimer <= 0;
+    const hasCountdownCue = this.phase === 'playing' && this.launchSequence.displayText !== null;
+    const needsOverlayDraw = hasSkidHint || hasCountdownCue;
+    if (!needsOverlayDraw && !this.overlay2DHasContent) return;
+
     const ctx = this.ctx;
     ctx.clearRect(0, 0, CANVAS_W, this.canvasH);
-    if (this.phase !== 'playing') return;
+    this.overlay2DHasContent = needsOverlayDraw;
+    if (!needsOverlayDraw) return;
 
     ctx.save();
-    if (this.player.skidDir !== 0 && this.player.crashTimer <= 0) {
+    if (hasSkidHint) {
       const blink = Math.floor(this.animTime * 16) % 2 === 0;
       const hintDir = -this.player.skidDir;
       const arrowX = Math.round(CANVAS_W * 0.5 + hintDir * 44);
@@ -4920,7 +4949,7 @@ export class RoadFighterEngine {
       ctx.fillText('CONTRA-ESTERÇO!', CANVAS_W * 0.5, arrowY - 22);
     }
 
-    if (this.launchSequence.displayText !== null) {
+    if (hasCountdownCue) {
       renderLaunchCountdownOverlay(
         ctx,
         this.launchSequence,
