@@ -1374,9 +1374,9 @@ export class CelShadedRenderer3D {
         roughnessMap: asphaltPbr.roughnessMap,
         bumpMap: asphaltPbr.bumpMap,
         bumpScale: 0.028,
-        roughness: 0.84,
+        roughness: 0.88,
         metalness: 0.0,
-        envMapIntensity: 0.22,
+        envMapIntensity: 0.18,
         emissive: 0x000000,
         emissiveIntensity: 0.0,
         fog: true,
@@ -3121,65 +3121,78 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       const tunnelFactor = getRioTunnelFactor(wrappedS);
       this.rioTunnelFactor = tunnelFactor;
 
-      // Calibrated Rio atmosphere (zero mint/aqua haze, crisp aerial perspective, natural daylight contrast)
-      const s2EnterT = THREE.MathUtils.clamp((wrappedS - 2450) / 400, 0, 1);
-      const s2Enter = s2EnterT * s2EnterT * (3 - 2 * s2EnterT);
-      const s2ExitT = THREE.MathUtils.clamp((wrappedS - 5050) / 400, 0, 1);
-      const s2Exit = s2ExitT * s2ExitT * (3 - 2 * s2ExitT);
-      const inS2 = s2Enter * (1 - s2Exit);
+      // Atmosfera Noturna Carioca (Street Racing): azul-marinho profundo, luar suave, sem preto chapado
+      // SkyDome gradient: zênite #040814, meio #0a172e, horizonte urbano #182640
+      a.skyTopR = 0.0157;
+      a.skyTopG = 0.0314;
+      a.skyTopB = 0.0784;
+      a.skyMidR = 0.0392;
+      a.skyMidG = 0.0902;
+      a.skyMidB = 0.1804;
+      a.skyHorR = 0.0941;
+      a.skyHorG = 0.1490;
+      a.skyHorB = 0.2510;
 
-      const s3EnterT = THREE.MathUtils.clamp((wrappedS - 5050) / 450, 0, 1);
-      const s3Enter = s3EnterT * s3EnterT * (3 - 2 * s3EnterT);
-      const s3ExitT = THREE.MathUtils.clamp((wrappedS - 6920) / 360, 0, 1);
-      const s3Exit = s3ExitT * s3ExitT * (3 - 2 * s3ExitT);
-      const inS3 = s3Enter * (1 - s3Exit);
-      const inS1 = Math.max(0, 1 - inS2 - inS3);
+      // FogExp2 azul-noturno profundo (#081122, density = 0.00046)
+      a.fogR = 0.0314;
+      a.fogG = 0.0667;
+      a.fogB = 0.1333;
+      let rioFogDensity = 0.00046;
 
-      // Fog color: atmospheric sky blue in S1 (#a8ccf0) & S2 (#9ec4e8), warm coastal haze in S3 (#dfcab4)
-      a.fogR = inS1 * 0.659 + inS2 * 0.620 + inS3 * 0.875;
-      a.fogG = inS1 * 0.800 + inS2 * 0.769 + inS3 * 0.792;
-      a.fogB = inS1 * 0.941 + inS2 * 0.910 + inS3 * 0.706;
-      let rioFogDensity = inS1 * 0.00028 + inS2 * 0.00035 + inS3 * 0.00030;
+      // HemisphereLight: céu noturno (#243d6b) + bounce urbano quente (#1c1614), intensidade 0.62
+      a.hemiSkyR = 0.1412;
+      a.hemiSkyG = 0.2392;
+      a.hemiSkyB = 0.4196;
+      a.hemiGndR = 0.1098;
+      a.hemiGndG = 0.0863;
+      a.hemiGndB = 0.0784;
+      a.hemiIntensity = 0.62;
 
-      // HemisphereLight: clean sky blue (#8abce8) & warm earth (#5c5145), intensity 0.70..0.76 (<= 0.80)
-      a.hemiSkyR = inS1 * 0.541 + inS2 * 0.541 + inS3 * 0.698;
-      a.hemiSkyG = inS1 * 0.737 + inS2 * 0.737 + inS3 * 0.769;
-      a.hemiSkyB = inS1 * 0.910 + inS2 * 0.910 + inS3 * 0.855;
-      a.hemiGndR = inS1 * 0.361 + inS2 * 0.361 + inS3 * 0.416;
-      a.hemiGndG = inS1 * 0.318 + inS2 * 0.318 + inS3 * 0.357;
-      a.hemiGndB = inS1 * 0.271 + inS2 * 0.271 + inS3 * 0.298;
-      a.hemiIntensity = inS1 * 0.72 + inS2 * 0.70 + inS3 * 0.76;
+      // DirectionalLight (luar): azul-prateado suave (#a8c4f0), intensidade 0.95
+      a.sunR = 0.6588;
+      a.sunG = 0.7686;
+      a.sunB = 0.9412;
+      a.sunIntensity = 0.95;
+      a.sunPosX = 38;
+      a.sunPosY = 62;
+      a.sunPosZ = -52;
 
-      // DirectionalLight (sun): warm white daylight (#fff0d4 -> #ffe0b2 in S3 sunset), intensity 2.20..2.38
-      a.sunR = 1.0;
-      a.sunG = inS1 * 0.941 + inS2 * 0.941 + inS3 * 0.878;
-      a.sunB = inS1 * 0.831 + inS2 * 0.831 + inS3 * 0.698;
-      a.sunIntensity = inS1 * 2.30 + inS2 * 2.20 + inS3 * 2.38;
-
-      // ACESFilmic exposure strictly calibrated within [1.00 .. 1.08]
-      a.exposure = inS1 * 1.04 + inS2 * 1.05 + inS3 * 1.06;
+      // ACESFilmicToneMapping exposure = 1.08
+      a.exposure = 1.08;
+      a.headlightOpacity = 0.34;
+      a.taillightBoost = 1.35;
+      a.asphaltRoughness = 0.88;
+      a.asphaltReflectTintR = 0.86;
+      a.asphaltReflectTintG = 0.89;
+      a.asphaltReflectTintB = 0.94;
+      a.rimR = 0.62;
+      a.rimG = 0.76;
+      a.rimB = 0.96;
+      a.rimStrength = 0.22;
+      a.starOpacity = 0.85;
 
       if (tunnelFactor > 0.0005) {
-        a.sunIntensity *= 1 - tunnelFactor * 0.9;
-        a.hemiIntensity = a.hemiIntensity + (0.84 - a.hemiIntensity) * tunnelFactor;
-        a.hemiSkyR = a.hemiSkyR + (0.78 - a.hemiSkyR) * tunnelFactor;
-        a.hemiSkyG = a.hemiSkyG + (0.62 - a.hemiSkyG) * tunnelFactor;
-        a.hemiSkyB = a.hemiSkyB + (0.38 - a.hemiSkyB) * tunnelFactor;
-        a.hemiGndR = a.hemiGndR + (0.28 - a.hemiGndR) * tunnelFactor;
-        a.hemiGndG = a.hemiGndG + (0.25 - a.hemiGndG) * tunnelFactor;
-        a.hemiGndB = a.hemiGndB + (0.22 - a.hemiGndB) * tunnelFactor;
-        a.fogR = a.fogR + (0.24 - a.fogR) * tunnelFactor;
-        a.fogG = a.fogG + (0.22 - a.fogG) * tunnelFactor;
-        a.fogB = a.fogB + (0.20 - a.fogB) * tunnelFactor;
+        a.sunIntensity *= 1 - tunnelFactor * 0.88;
+        a.hemiIntensity = a.hemiIntensity + (0.78 - a.hemiIntensity) * tunnelFactor;
+        a.hemiSkyR = a.hemiSkyR + (0.74 - a.hemiSkyR) * tunnelFactor;
+        a.hemiSkyG = a.hemiSkyG + (0.54 - a.hemiSkyG) * tunnelFactor;
+        a.hemiSkyB = a.hemiSkyB + (0.30 - a.hemiSkyB) * tunnelFactor;
+        a.hemiGndR = a.hemiGndR + (0.24 - a.hemiGndR) * tunnelFactor;
+        a.hemiGndG = a.hemiGndG + (0.20 - a.hemiGndG) * tunnelFactor;
+        a.hemiGndB = a.hemiGndB + (0.16 - a.hemiGndB) * tunnelFactor;
+        a.fogR = a.fogR + (0.14 - a.fogR) * tunnelFactor;
+        a.fogG = a.fogG + (0.12 - a.fogG) * tunnelFactor;
+        a.fogB = a.fogB + (0.10 - a.fogB) * tunnelFactor;
         rioFogDensity = rioFogDensity + (0.0018 - rioFogDensity) * tunnelFactor;
-        a.exposure = a.exposure + (0.98 - a.exposure) * tunnelFactor;
-        a.headlightOpacity = a.headlightOpacity + (1.0 - a.headlightOpacity) * tunnelFactor;
+        a.exposure = a.exposure + (1.02 - a.exposure) * tunnelFactor;
+        a.headlightOpacity = a.headlightOpacity + (0.52 - a.headlightOpacity) * tunnelFactor;
         a.taillightBoost = a.taillightBoost + (1.65 - a.taillightBoost) * tunnelFactor;
-        a.asphaltRoughness = a.asphaltRoughness + (0.76 - a.asphaltRoughness) * tunnelFactor;
+        a.asphaltRoughness = 0.88;
         a.rimR = a.rimR + (1.0 - a.rimR) * tunnelFactor;
         a.rimG = a.rimG + (0.72 - a.rimG) * tunnelFactor;
         a.rimB = a.rimB + (0.32 - a.rimB) * tunnelFactor;
         a.rimStrength = a.rimStrength + (0.28 - a.rimStrength) * tunnelFactor;
+        a.starOpacity *= 1 - tunnelFactor;
       }
 
       const uniforms = this.skyDomeMat.uniforms;
@@ -3201,23 +3214,13 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         a.skyTopB,
         THREE.SRGBColorSpace
       );
-      (uniforms.uGlowColor.value as THREE.Color).setRGB(
-        a.sunR,
-        a.sunG,
-        a.sunB,
-        THREE.SRGBColorSpace
-      );
-      (uniforms.uSecondaryGlowColor.value as THREE.Color).setRGB(
-        a.skyHorR,
-        a.skyHorG,
-        a.skyHorB,
-        THREE.SRGBColorSpace
-      );
+      (uniforms.uGlowColor.value as THREE.Color).setHex(0x2d4a78);
+      (uniforms.uSecondaryGlowColor.value as THREE.Color).setHex(0x4a3628);
       (uniforms.uGlowDir.value as THREE.Vector3)
         .set(a.sunPosX, a.sunPosY, a.sunPosZ)
         .normalize();
-      uniforms.uGlowStrength.value = 0.85 * (1 - tunnelFactor * 0.85);
-      uniforms.uMaxLuma.value = 1.35;
+      uniforms.uGlowStrength.value = 0.42 * (1 - tunnelFactor * 0.85);
+      uniforms.uMaxLuma.value = 0.72;
       uniforms.uStarOpacity.value = a.starOpacity;
       uniforms.uUseSkyboxTex.value = 0.0;
 
@@ -3242,6 +3245,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         THREE.SRGBColorSpace
       );
       this.rioRoadMat.roughness = a.asphaltRoughness;
+      this.rioRoadMat.metalness = 0.0;
+      this.rioRoadMat.envMapIntensity = 0.18;
 
       this.playerRimUniforms.uRimColor.value.setRGB(
         a.rimR,

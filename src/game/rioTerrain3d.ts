@@ -82,22 +82,6 @@ export interface RioHorizonOptions {
   readonly oceanY?: number;
 }
 
-export interface RioHorizonBridgeInfo {
-  readonly centerX: number;
-  readonly centerZ: number;
-  readonly startX: number;
-  readonly startZ: number;
-  readonly endX: number;
-  readonly endZ: number;
-  readonly lengthM: number;
-  readonly widthM: number;
-  readonly approachDeckY: number;
-  readonly centralSpanY: number;
-  readonly pierSpacingM: number;
-  readonly pierPairCount: number;
-  readonly pierBaseY: number;
-}
-
 export interface RioHorizonResult {
   readonly group: THREE.Group;
   readonly geometries: readonly THREE.BufferGeometry[];
@@ -107,7 +91,6 @@ export interface RioHorizonResult {
   readonly mountainRadiusM: number;
   readonly mountainMinPeakM: number;
   readonly mountainMaxPeakM: number;
-  readonly bridge: RioHorizonBridgeInfo;
 }
 
 const DEFAULT_OCEAN_Y = -1.35;
@@ -782,14 +765,15 @@ export function createRioContinentalTerrain(
   // 5. Slope & Altitude Vertex Colors (Three.js sRGB -> Linear via THREE.Color.setHex)
   const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
 
-  const cSand = new THREE.Color(0xd8c69c);
-  const cUrbanGray = new THREE.Color(0x6d7278);
-  const cUrbanGreen = new THREE.Color(0x4e6b48);
-  const cForestDark = new THREE.Color(0x2c5726);
-  const cForestMid = new THREE.Color(0x3e6d31);
-  const cRockDark = new THREE.Color(0x4b4f54);
-  const cRockLight = new THREE.Color(0x5e6166);
-  const cSeaBed = new THREE.Color(0x274449);
+  // Nocturnal-calibrated terrain albedo palette (preserves Atlantic Forest, granite & coastal sand contrast under moonlight)
+  const cSand = new THREE.Color(0x8c816a);
+  const cUrbanGray = new THREE.Color(0x464d58);
+  const cUrbanGreen = new THREE.Color(0x2b3f2b);
+  const cForestDark = new THREE.Color(0x162b19);
+  const cForestMid = new THREE.Color(0x223d22);
+  const cRockDark = new THREE.Color(0x323842);
+  const cRockLight = new THREE.Color(0x454d59);
+  const cSeaBed = new THREE.Color(0x0d1b2b);
 
   const cWork = new THREE.Color();
   const cSecondary = new THREE.Color();
@@ -868,9 +852,9 @@ export function createRioContinentalTerrain(
   const material = new THREE.MeshStandardMaterial({
     map: texture,
     vertexColors: true,
-    roughness: 0.94,
+    roughness: 0.95,
     metalness: 0.0,
-    envMapIntensity: 0.22,
+    envMapIntensity: 0.14,
     fog: true,
   });
 
@@ -1619,7 +1603,7 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
     const beaconMat = new THREE.MeshStandardMaterial({
       color: 0xff2222,
       emissive: 0xff2222,
-      emissiveIntensity: 0.9,
+      emissiveIntensity: 1.0,
       roughness: 0.32,
       metalness: 0.0,
       fog: true,
@@ -1662,12 +1646,9 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
 }
 
 // ============================================================================
-// HORIZONTE DE CARTÃO-POSTAL: CADEIA DE MONTANHAS (NITERÓI / SERRA DOS ÓRGÃOS)
-//                             + PONTE RIO-NITERÓI SOBRE A BAÍA DE GUANABARA
-// - Total: EXATAMENTE 3 Draw Calls (<= 3):
-//   1. distantHorizonMountains (malha triangular baixa, 65..240 m, base yAgua - 20 m, #5a6e82)
-//   2. rioNiteroiBridgeDeck (tabuleiro reto 16 m x 2.8 m, arco suave yAgua + 16 -> +48 -> +16 m, concreto #8f9aa6)
-//   3. rioNiteroiBridgePiers (InstancedMesh pilares duplos a cada 80 m sobre o vão d'água, base yAgua - 15 m)
+// HORIZONTE NOTURNO: CADEIA DE MONTANHAS (NITERÓI / SERRA DOS ÓRGÃOS)
+// - Total: EXATAMENTE 1 Draw Call (Ponte Rio-Niterói removida para limpeza da Baía de Guanabara):
+//   1. distantHorizonMountains (malha triangular baixa, 65..240 m, base yAgua - 20 m, silhueta noturna #1d2d45)
 // - ZERO PointLights, castShadow = false, receiveShadow = false, matrixAutoUpdate = false, dispose() completo
 // ============================================================================
 
@@ -1781,10 +1762,10 @@ export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioH
   mtGeom.computeBoundingSphere();
 
   const mtMat = new THREE.MeshStandardMaterial({
-    color: 0x5a6e82,
-    roughness: 0.98,
+    color: 0x1d2d45,
+    roughness: 0.96,
     metalness: 0.0,
-    envMapIntensity: 0.12,
+    envMapIntensity: 0.10,
     flatShading: true,
     fog: true,
   });
@@ -1800,179 +1781,6 @@ export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioH
   geometries.push(mtGeom);
   materials.push(mtMat);
 
-  // --------------------------------------------------------------------------
-  // 2. DRAW CALLS 2 & 3: PONTE RIO-NITERÓI DISTANTE SOBRE O FUNDO DA BAÍA DE GUANABARA
-  //    - Corda reta distante atrás do Pão de Açúcar (>= 900 m de toda a pista jogável)
-  //    - Ambas extremidades (angA = bayAng - 0.52 rad, angB = bayAng + 0.18 rad) embutidas
-  //      diretamente na base das montanhas distantes (rAnchor = max(rInnerA, rInnerB) + 60 m)
-  //    - Tabuleiro 16 m x 2.8 m, cota base yAgua + 16 m, arco central suave até yAgua + 48 m (~35% de L)
-  //    - Pilares duplos a cada 80 m (InstancedMesh) no vão d'água, base em yAgua - 15 m
-  //    - Material concreto fosco sóbrio #8f9aa6 (roughness 0.92, metalness 0.0, fog: true)
-  // --------------------------------------------------------------------------
-  const evalMountainRInner = (ang: number): number => {
-    const t = (ang - mtArcStart) / mtSpanAng;
-    const radialWave =
-      Math.sin(t * Math.PI * 5.0 + 0.6) * 52.0 +
-      Math.cos(t * Math.PI * 11.0 - 1.1) * 28.0 +
-      Math.sin(t * Math.PI * 19.0 + 2.3) * 12.0;
-    const rCrest = mtRadiusBase + radialWave;
-    return rCrest - (135.0 + Math.sin(t * Math.PI * 9.0) * 28.0);
-  };
-
-  const angA = bayAng - 0.52;
-  const angB = bayAng + 0.18;
-  const rAnchor = Math.max(evalMountainRInner(angA), evalMountainRInner(angB)) + 60.0;
-
-  const pAx = centerX + Math.cos(angA) * rAnchor;
-  const pAz = centerZ + Math.sin(angA) * rAnchor;
-  const pBx = centerX + Math.cos(angB) * rAnchor;
-  const pBz = centerZ + Math.sin(angB) * rAnchor;
-
-  const brCenterX = (pAx + pBx) * 0.5;
-  const brCenterZ = (pAz + pBz) * 0.5;
-  const brVecX = pBx - pAx;
-  const brVecZ = pBz - pAz;
-  const bridgeLengthM = Math.hypot(brVecX, brVecZ);
-  const bridgeHalfLen = bridgeLengthM * 0.5;
-  const dirX = brVecX / bridgeLengthM;
-  const dirZ = brVecZ / bridgeLengthM;
-  // Lateral vector in XZ plane perpendicular to bridge axis
-  const sideX = dirZ;
-  const sideZ = -dirX;
-  const bridgeYaw = Math.atan2(dirX, dirZ);
-
-  const bridgeWidthM = 16.0;
-  const bridgeHalfW = bridgeWidthM * 0.5;
-  const girderDepth = 2.8;
-  const approachDeckY = oceanY + 16.0;
-  const centralSpanY = oceanY + 48.0;
-
-  const archHalfSpan = bridgeLengthM * 0.175; // ~35% of total length L
-  const archPlateau = bridgeLengthM * 0.035;
-  const evalBridgeArch = (u: number): number => 1.0 - smoothstep(archPlateau, archHalfSpan, Math.abs(u));
-  const evalBridgeDeckY = (u: number): number => approachDeckY + (centralSpanY - approachDeckY) * evalBridgeArch(u);
-
-  const bridgeConcreteMat = new THREE.MeshStandardMaterial({
-    color: 0x8f9aa6,
-    roughness: 0.92,
-    metalness: 0.0,
-    envMapIntensity: 0.12,
-    fog: true,
-  });
-  materials.push(bridgeConcreteMat);
-
-  // Build straight continuous closed box-girder deck (Draw Call 2)
-  const deckSegs = 48;
-  // 5-vertex closed loop: bottom-left -> top-left -> top-right -> bottom-right -> bottom-left
-  const profPts = 5;
-  const deckVerts = (deckSegs + 1) * profPts;
-  const deckPos = new Float32Array(deckVerts * 3);
-  const deckIdx = new Uint16Array(deckSegs * (profPts - 1) * 6);
-
-  for (let i = 0; i <= deckSegs; i++) {
-    const frac = i / deckSegs;
-    const u = (frac - 0.5) * bridgeLengthM;
-    const yTop = evalBridgeDeckY(u);
-    const yBot = yTop - girderDepth;
-
-    const cx = brCenterX + dirX * u;
-    const cz = brCenterZ + dirZ * u;
-
-    const profile: ReadonlyArray<readonly [number, number]> = [
-      [-bridgeHalfW * 0.90, yBot], // 0: bottom-left soffit
-      [-bridgeHalfW, yTop],        // 1: top-left deck edge
-      [bridgeHalfW, yTop],         // 2: top-right deck edge
-      [bridgeHalfW * 0.90, yBot],  // 3: bottom-right soffit
-      [-bridgeHalfW * 0.90, yBot], // 4: close bottom soffit
-    ];
-
-    const rBase = i * profPts;
-    for (let k = 0; k < profPts; k++) {
-      const [lat, py] = profile[k];
-      const pOff = (rBase + k) * 3;
-      deckPos[pOff] = cx + sideX * lat;
-      deckPos[pOff + 1] = py;
-      deckPos[pOff + 2] = cz + sideZ * lat;
-    }
-  }
-
-  let dPtr = 0;
-  for (let i = 0; i < deckSegs; i++) {
-    const r0 = i * profPts;
-    const r1 = r0 + profPts;
-    for (let k = 0; k < profPts - 1; k++) {
-      const a0 = r0 + k;
-      const b0 = a0 + 1;
-      const a1 = r1 + k;
-      const b1 = a1 + 1;
-      // Outward-facing winding: (+dir) x E_prof points strictly outward on all 4 box faces
-      deckIdx[dPtr++] = a0;
-      deckIdx[dPtr++] = a1;
-      deckIdx[dPtr++] = b0;
-      deckIdx[dPtr++] = b0;
-      deckIdx[dPtr++] = a1;
-      deckIdx[dPtr++] = b1;
-    }
-  }
-
-  const deckGeom = new THREE.BufferGeometry();
-  deckGeom.setAttribute('position', new THREE.BufferAttribute(deckPos, 3));
-  deckGeom.setIndex(new THREE.BufferAttribute(deckIdx, 1));
-  deckGeom.computeVertexNormals();
-  deckGeom.computeBoundingSphere();
-
-  const deckMesh = new THREE.Mesh(deckGeom, bridgeConcreteMat);
-  deckMesh.name = 'rioNiteroiBridgeDeck';
-  deckMesh.frustumCulled = true;
-  deckMesh.castShadow = false;
-  deckMesh.receiveShadow = false;
-  deckMesh.matrixAutoUpdate = false;
-  deckMesh.updateMatrix();
-  group.add(deckMesh);
-  geometries.push(deckGeom);
-
-  // Build InstancedMesh of Double Concrete Piers every 80 m along open-water span (Draw Call 3)
-  const pierSpacingM = 80.0;
-  const pierBaseY = oceanY - 15.0; // -16.35 m
-  const pierUs: number[] = [];
-  for (let u = pierSpacingM; u <= bridgeHalfLen - 110.0; u += pierSpacingM) {
-    pierUs.push(-u, u);
-  }
-  pierUs.sort((a, b) => a - b);
-
-  // Unit-height [0..1] double concrete pier columns (spaced ±5.2 m laterally under the 16 m deck)
-  const colL = new THREE.BoxGeometry(2.4, 1.0, 3.2);
-  colL.translate(-5.2, 0.5, 0);
-  const colR = new THREE.BoxGeometry(2.4, 1.0, 3.2);
-  colR.translate(5.2, 0.5, 0);
-  const pierPairGeom = mergePartGeometries([colL, colR]);
-
-  const pierInst = new THREE.InstancedMesh(pierPairGeom, bridgeConcreteMat, pierUs.length);
-  pierInst.name = 'rioNiteroiBridgePiers';
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < pierUs.length; i++) {
-    const u = pierUs[i];
-    const deckY = evalBridgeDeckY(u);
-    const pierTopY = deckY - girderDepth + 0.3; // Embedded 0.3 m cleanly into underside of girder
-    const pierH = Math.max(4.0, pierTopY - pierBaseY);
-    const px = brCenterX + dirX * u;
-    const pz = brCenterZ + dirZ * u;
-    dummy.position.set(px, pierBaseY, pz);
-    dummy.rotation.set(0, bridgeYaw, 0);
-    dummy.scale.set(1, pierH, 1);
-    dummy.updateMatrix();
-    pierInst.setMatrixAt(i, dummy.matrix);
-  }
-  pierInst.instanceMatrix.needsUpdate = true;
-  pierInst.computeBoundingSphere();
-  pierInst.frustumCulled = true;
-  pierInst.castShadow = false;
-  pierInst.receiveShadow = false;
-  pierInst.matrixAutoUpdate = false;
-  pierInst.updateMatrix();
-  group.add(pierInst);
-  geometries.push(pierPairGeom);
-
   group.matrixAutoUpdate = false;
   group.updateMatrix();
 
@@ -1981,24 +1789,9 @@ export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioH
     geometries,
     materials,
     textures,
-    drawCalls: 3,
+    drawCalls: 1,
     mountainRadiusM: mtRadiusBase,
     mountainMinPeakM: Number.isFinite(mtMinPeak) ? mtMinPeak : 65.0,
     mountainMaxPeakM: Number.isFinite(mtMaxPeak) ? mtMaxPeak : 240.0,
-    bridge: {
-      centerX: brCenterX,
-      centerZ: brCenterZ,
-      startX: brCenterX - dirX * bridgeHalfLen,
-      startZ: brCenterZ - dirZ * bridgeHalfLen,
-      endX: brCenterX + dirX * bridgeHalfLen,
-      endZ: brCenterZ + dirZ * bridgeHalfLen,
-      lengthM: bridgeLengthM,
-      widthM: bridgeWidthM,
-      approachDeckY,
-      centralSpanY,
-      pierSpacingM,
-      pierPairCount: pierUs.length,
-      pierBaseY,
-    },
   };
 }

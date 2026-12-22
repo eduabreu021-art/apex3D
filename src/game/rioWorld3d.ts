@@ -61,7 +61,7 @@ const BARRIER_UV_REPEAT_M = 15; // 500 exact cycles
 const SKIRT_UV_REPEAT_M = 30; // 250 exact cycles
 
 const OCEAN_Y = -1.35;
-const OCEAN_SIZE_M = 32000; // 16,000 m half-extent radius (>= 2800 m margin beyond camera.far = 2600 m)
+const OCEAN_SIZE_M = 48000; // 24,000 m half-extent radius (+50% vs 32,000 m; deep open bay & ocean horizon)
 
 function hash01(seed: number): number {
   const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
@@ -476,13 +476,14 @@ function createOceanWaveTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#0c6b9c';
+    // Neutral luminance wave modulation so oceanMat.color (#050e1f) renders true nocturnal midnight-navy without losing wave detail
+    ctx.fillStyle = '#c4d2e4';
     ctx.fillRect(0, 0, size, size);
 
     for (let r = 0; r < 16; r++) {
       const yBase = (r / 16) * size;
       ctx.strokeStyle =
-        r % 3 === 0 ? 'rgba(186, 230, 253, 0.24)' : 'rgba(56, 189, 248, 0.16)';
+        r % 3 === 0 ? 'rgba(235, 245, 255, 0.28)' : 'rgba(155, 185, 220, 0.20)';
       ctx.lineWidth = r % 3 === 0 ? 3.2 : 2.0;
       ctx.beginPath();
       for (let x = 0; x <= size; x += 8) {
@@ -500,7 +501,7 @@ function createOceanWaveTexture(): THREE.CanvasTexture {
       const gx = Math.floor(hash01(i * 3.7) * size);
       const gy = Math.floor(hash01(i * 6.9) * size);
       ctx.fillStyle =
-        i % 2 === 0 ? 'rgba(224, 242, 254, 0.18)' : 'rgba(3, 105, 161, 0.25)';
+        i % 2 === 0 ? 'rgba(240, 248, 255, 0.18)' : 'rgba(72, 98, 134, 0.24)';
       ctx.fillRect(gx, gy, 5, 2);
     }
   }
@@ -508,7 +509,7 @@ function createOceanWaveTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(410, 410);
+  tex.repeat.set(615, 615);
   tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
@@ -564,34 +565,24 @@ function createCoastalBuildingTexture(modern: boolean, variant = 0): {
           const sub = hash01(r * 13 + c * 41 + 7 + seedOff);
           let isLit = false;
 
-          if (variant === 0 && rnd > 0.965) {
-            // ~3.5% subtle muted ivory interior (no harsh yellow repetition)
-            diffCtx.fillStyle = sub > 0.5 ? '#ded8c5' : '#d5cfbc';
-            emCtx.fillStyle = '#a8a28c';
-            emCtx.fillRect(wx, wy, ww, wh);
+          if (rnd > 0.56) {
+            // ~44% warm residential / penthouse lit windows at night (organic intensity variation)
+            diffCtx.fillStyle = sub > 0.5 ? '#e8dcc4' : '#d8ccb2';
+            emCtx.fillStyle = sub > 0.65 ? '#ffffff' : sub > 0.30 ? '#dcd2be' : '#b8ad98';
+            emCtx.fillRect(wx + 1, wy + 1, ww - 2, wh - 2);
             isLit = true;
-          } else if (rnd > 0.915) {
-            // ~5% cool frosted daylight interior
+          } else if (rnd > 0.46) {
+            // ~10% soft cool-white modern interior / TV room glow
             diffCtx.fillStyle = sub > 0.5 ? '#cbd5e1' : '#d8e1eb';
-            emCtx.fillStyle = '#64748b';
-            emCtx.fillRect(wx, wy, ww, wh);
+            emCtx.fillStyle = '#9db4cc';
+            emCtx.fillRect(wx + 1, wy + 1, ww - 2, wh - 2);
             isLit = true;
-          } else if (rnd > 0.68) {
-            // ~23% neutral smoked gray glass (unlit)
-            diffCtx.fillStyle = sub > 0.5 ? '#475569' : '#526071';
-          } else if (rnd > 0.36) {
-            // ~32% cool coastal steel-blue / silver-blue glass (unlit)
-            diffCtx.fillStyle =
-              variant === 0
-                ? sub > 0.5
-                  ? '#264863'
-                  : '#335c75'
-                : sub > 0.5
-                  ? '#2e4960'
-                  : '#3c5970';
+          } else if (rnd > 0.26) {
+            // ~20% dark neutral smoked glass (unlit)
+            diffCtx.fillStyle = sub > 0.5 ? '#263242' : '#2e3b4c';
           } else {
-            // ~36% deep unlit slate / charcoal glass
-            diffCtx.fillStyle = sub > 0.5 ? '#1e293b' : '#273449';
+            // ~26% deep unlit midnight slate glass
+            diffCtx.fillStyle = sub > 0.5 ? '#151f2e' : '#1c2838';
           }
           diffCtx.fillRect(wx, wy, ww, wh);
           // Subtle glass reflection streak on unlit bays
@@ -602,13 +593,13 @@ function createCoastalBuildingTexture(modern: boolean, variant = 0): {
           }
         }
       }
-      // Subtle lobby glass podium at base (cool-neutral architectural glow)
+      // Illuminated condominium lobby glass podium at base
       diffCtx.fillStyle = '#0f172a';
       diffCtx.fillRect(0, h - 26, w, 26);
-      diffCtx.fillStyle = '#94a3b8';
+      diffCtx.fillStyle = '#d8cbb4';
       diffCtx.fillRect(18, h - 20, w - 36, 12);
-      emCtx.fillStyle = '#5b6c80';
-      emCtx.fillRect(24, h - 18, w - 48, 8);
+      emCtx.fillStyle = '#f2e6cf';
+      emCtx.fillRect(22, h - 19, w - 44, 10);
     } else {
       // Copacabana classic residential apartment block: varandas, dark glass, commercial ground marquee
       const cols = 5;
@@ -679,7 +670,10 @@ function createCoastalBuildingTexture(modern: boolean, variant = 0): {
   return { map, emissiveMap };
 }
 
-function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture {
+function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
   const w = 512;
   const h = 512;
   const canvas = document.createElement('canvas');
@@ -687,7 +681,15 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
   canvas.height = h;
   const ctx = canvas.getContext('2d');
 
-  if (ctx) {
+  const emCanvas = document.createElement('canvas');
+  emCanvas.width = w;
+  emCanvas.height = h;
+  const emCtx = emCanvas.getContext('2d');
+
+  if (ctx && emCtx) {
+    emCtx.fillStyle = '#000000';
+    emCtx.fillRect(0, 0, w, h);
+
     // Top 12 px (y = 0..12, v in [0.976..1.0]): pure matte concrete roof surface sampled by +Y roof face
     const roofColors = ['#b8b4ac', '#bfb9ad', '#9aa5ad', '#b7aa98'] as const;
     ctx.fillStyle = roofColors[type];
@@ -721,26 +723,38 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
         // Recessed shadowed veranda bay (continuous horizontal modernist opening)
         ctx.fillStyle = '#1c2633';
         ctx.fillRect(16, y0 + 12, w - 32, fh - 16);
-        // Subtle sky reflection + recessed dark room glazing
+        // Recessed apartment glazing + nocturnal lit window emissive mask (~52% lit)
         for (let b = 0; b < 4; b++) {
           const bx = 22 + b * 118;
+          const litRnd = hash01(f * 29 + b * 17 + 11);
           ctx.fillStyle = '#253445';
           ctx.fillRect(bx, y0 + 14, 106, fh - 22);
-          ctx.fillStyle = 'rgba(176, 196, 214, 0.16)';
-          ctx.fillRect(bx + 3, y0 + 15, 36, fh - 26);
+          if (litRnd > 0.46) {
+            const lum = litRnd > 0.80 ? '#ffffff' : litRnd > 0.62 ? '#dfd4be' : '#b2c0d2';
+            emCtx.fillStyle = lum;
+            emCtx.fillRect(bx + 3, y0 + 16, 100, fh - 28);
+          } else {
+            ctx.fillStyle = 'rgba(176, 196, 214, 0.16)';
+            ctx.fillRect(bx + 3, y0 + 15, 36, fh - 26);
+          }
           // Slim vertical structural mullion
           ctx.fillStyle = '#c9c5bb';
           ctx.fillRect(bx + 106, y0 + 11, 10, fh - 14);
         }
-        // Horizontal concrete brise-soleil slats across upper veranda
+        // Horizontal concrete brise-soleil slats across upper veranda (occlude emissive cleanly)
         ctx.fillStyle = '#cfcbc1';
         ctx.fillRect(16, y0 + 15, w - 32, 3);
         ctx.fillRect(16, y0 + 21, w - 32, 2);
+        emCtx.fillStyle = '#000000';
+        emCtx.fillRect(16, y0 + 15, w - 32, 3);
+        emCtx.fillRect(16, y0 + 21, w - 32, 2);
         // Subtle veranda guardrail parapet
         ctx.fillStyle = '#cbc7bd';
         ctx.fillRect(16, y0 + fh - 11, w - 32, 7);
         ctx.fillStyle = '#3b4450';
         ctx.fillRect(16, y0 + fh - 13, w - 32, 2);
+        emCtx.fillStyle = '#000000';
+        emCtx.fillRect(16, y0 + fh - 13, w - 32, 9);
       }
       // Subtle board-form concrete flank piers
       ctx.fillStyle = '#d2cec4';
@@ -778,10 +792,14 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
           // Recessed window reveal shadow
           ctx.fillStyle = '#8b7f6c';
           ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
-          // Dark daytime slate glass
+          // Dark slate glass + nocturnal warm residential window mask (~54% lit)
           ctx.fillStyle = '#1b2634';
           ctx.fillRect(wx, wy, ww, wh);
-          // Soft daylight reflection + neutral interior blind variation (zero yellow glow)
+          const litRnd = hash01(f * 31 + b * 19 + 47);
+          if (litRnd > 0.44) {
+            emCtx.fillStyle = litRnd > 0.78 ? '#ffffff' : litRnd > 0.58 ? '#e2d6be' : '#b8c4d4';
+            emCtx.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+          }
           const blindSeed = ((f * 7 + b * 13) % 5) / 5;
           if (blindSeed > 0.55) {
             ctx.fillStyle = 'rgba(214, 206, 192, 0.24)';
@@ -794,6 +812,10 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
           ctx.fillRect(wx + Math.round(ww * 0.33), wy, 2, wh);
           ctx.fillRect(wx + Math.round(ww * 0.66), wy, 2, wh);
           ctx.fillRect(wx, wy + Math.round(wh * 0.48), ww, 2);
+          emCtx.fillStyle = '#000000';
+          emCtx.fillRect(wx + Math.round(ww * 0.33), wy, 2, wh);
+          emCtx.fillRect(wx + Math.round(ww * 0.66), wy, 2, wh);
+          emCtx.fillRect(wx, wy + Math.round(wh * 0.48), ww, 2);
           // Cream window sill
           ctx.fillStyle = '#ece4d5';
           ctx.fillRect(wx - 3, wy + wh, ww + 6, 4);
@@ -827,12 +849,17 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
         const gh = fh - 15;
         ctx.fillStyle = '#18373d';
         ctx.fillRect(6, gy, w - 12, gh);
-        // Subtle sky gradient reflection & pane variation
+        // Nocturnal office/apartment curtain-wall illumination (~46% panes lit)
         for (let c = 0; c < 8; c++) {
           const cx = 6 + c * 62.5;
           const shade = (c + f) % 3 === 0 ? '#1f444b' : (c + f) % 3 === 1 ? '#163339' : '#234c53';
           ctx.fillStyle = shade;
           ctx.fillRect(Math.round(cx) + 2, gy + 1, 58, gh - 2);
+          const litRnd = hash01(f * 37 + c * 23 + 89);
+          if (litRnd > 0.52) {
+            emCtx.fillStyle = litRnd > 0.80 ? '#f5ead6' : litRnd > 0.66 ? '#d4cbb8' : '#a8bfd4';
+            emCtx.fillRect(Math.round(cx) + 4, gy + 3, 54, gh - 6);
+          }
           ctx.fillStyle = 'rgba(176, 214, 220, 0.22)';
           ctx.fillRect(Math.round(cx) + 4, gy + 2, 22, gh - 6);
           ctx.fillStyle = 'rgba(218, 236, 240, 0.14)';
@@ -882,6 +909,11 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
             const wh = fh - 18;
             ctx.fillStyle = '#1b2430';
             ctx.fillRect(wx, wy, subW, wh);
+            const litRnd = hash01(f * 41 + b * 17 + sub * 13 + 123);
+            if (litRnd > 0.45) {
+              emCtx.fillStyle = litRnd > 0.78 ? '#ffffff' : '#dfd2b8';
+              emCtx.fillRect(wx + 2, wy + 6, subW - 4, wh - 8);
+            }
             // Subtle venetian shutter upper band & slate glass reflection
             ctx.fillStyle = '#7e7567';
             ctx.fillRect(wx + 1, wy + 1, subW - 2, 5);
@@ -889,6 +921,8 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
             ctx.fillRect(wx + 2, wy + 7, Math.max(4, Math.round(subW * 0.36)), wh - 9);
             ctx.fillStyle = '#dfd1bc';
             ctx.fillRect(wx, wy + Math.round(wh * 0.52), subW, 2);
+            emCtx.fillStyle = '#000000';
+            emCtx.fillRect(wx, wy + Math.round(wh * 0.52), subW, 2);
           }
         }
       }
@@ -901,7 +935,7 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
       ctx.fillRect(w - 19, topY, 3, baseY - topY);
     }
 
-    // Ground-floor recessed commercial gallery (y = 452..512): dark neutral tinted glass & concrete piers (ZERO neon colors!)
+    // Ground-floor recessed commercial gallery (y = 452..512): warm nocturnal storefronts & lobbies
     ctx.fillStyle = '#b4afa6';
     ctx.fillRect(0, baseY, w, 7);
     ctx.fillStyle = '#242b34';
@@ -910,10 +944,16 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
       const gx = 16 + g * 122;
       ctx.fillStyle = '#131a23';
       ctx.fillRect(gx, baseY + 12, 108, h - baseY - 16);
+      if (hash01(type * 31 + g * 19 + 5) > 0.25) {
+        emCtx.fillStyle = '#e8d8b8';
+        emCtx.fillRect(gx + 4, baseY + 15, 100, h - baseY - 22);
+      }
       ctx.fillStyle = 'rgba(156, 174, 192, 0.14)';
       ctx.fillRect(gx + 4, baseY + 15, 34, h - baseY - 22);
       ctx.fillStyle = '#3b434f';
       ctx.fillRect(gx + 53, baseY + 12, 2, h - baseY - 16);
+      emCtx.fillStyle = '#000000';
+      emCtx.fillRect(gx + 53, baseY + 12, 2, h - baseY - 16);
       // Neutral concrete shopfront column
       ctx.fillStyle = '#9e9a92';
       ctx.fillRect(gx + 108, baseY + 7, 14, h - baseY - 7);
@@ -922,13 +962,21 @@ function createCopacabanaFacadeTexture(type: 0 | 1 | 2 | 3): THREE.CanvasTexture
     ctx.fillRect(0, baseY + 7, 16, h - baseY - 7);
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = 4;
-  tex.needsUpdate = true;
-  return tex;
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+
+  const emissiveMap = new THREE.CanvasTexture(emCanvas);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
+  emissiveMap.anisotropy = 4;
+  emissiveMap.needsUpdate = true;
+
+  return { map, emissiveMap };
 }
 
 function createCrossStreetAsphaltTexture(): THREE.CanvasTexture {
@@ -1299,14 +1347,26 @@ function createCariocaMuralTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createCopacabanaPalaceTexture(): THREE.CanvasTexture {
+function createCopacabanaPalaceTexture(): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
   const w = 512;
   const h = 512;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  if (ctx) {
+
+  const emCanvas = document.createElement('canvas');
+  emCanvas.width = w;
+  emCanvas.height = h;
+  const emCtx = emCanvas.getContext('2d');
+
+  if (ctx && emCtx) {
+    emCtx.fillStyle = '#000000';
+    emCtx.fillRect(0, 0, w, h);
+
     // Iconic warm white-cream neoclassical stucco (#ebe6dc)
     ctx.fillStyle = '#ebe6dc';
     ctx.fillRect(0, 0, w, h);
@@ -1369,7 +1429,8 @@ function createCopacabanaPalaceTexture(): THREE.CanvasTexture {
         ctx.fillStyle = '#d6cebf';
         ctx.fillRect(wx - 3, wy, ww + 6, wh + 2);
 
-        // Tall recessed dark slate-navy neoclassical glass/shutter aperture
+        // Tall recessed dark slate-navy neoclassical glass/shutter aperture + warm suite glow (~70% lit)
+        const suiteLit = hash01(f * 23 + c * 17 + 7) > 0.28;
         ctx.fillStyle = '#1b2636';
         if (f === 0) {
           ctx.beginPath();
@@ -1378,11 +1439,24 @@ function createCopacabanaPalaceTexture(): THREE.CanvasTexture {
           ctx.lineTo(wx, wy + wh);
           ctx.closePath();
           ctx.fill();
+          if (suiteLit) {
+            emCtx.fillStyle = '#f5e7cc';
+            emCtx.beginPath();
+            emCtx.arc(wx + ww * 0.5, wy + ww * 0.45, ww * 0.46, Math.PI, 0);
+            emCtx.lineTo(wx + ww - 2, wy + wh - 2);
+            emCtx.lineTo(wx + 2, wy + wh - 2);
+            emCtx.closePath();
+            emCtx.fill();
+          }
         } else {
           ctx.fillRect(wx, wy, ww, wh);
+          if (suiteLit) {
+            emCtx.fillStyle = '#f2e3c4';
+            emCtx.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+          }
         }
 
-        // Subtle warm ivory interior drapery reflection (restrained, non-neon)
+        // Subtle warm ivory interior drapery reflection
         ctx.fillStyle = 'rgba(226, 214, 192, 0.16)';
         ctx.fillRect(wx + 3, wy + 5, ww * 0.42, wh - 10);
 
@@ -1414,7 +1488,7 @@ function createCopacabanaPalaceTexture(): THREE.CanvasTexture {
       }
     }
 
-    // Grand Ground-Floor Rusticated Arcade (Dark Arched Colonnade + Discreet Navy/Cream Awnings)
+    // Grand Ground-Floor Rusticated Arcade (Warm Illuminated Grand Lobby Colonnade)
     const gfTop = upperBot;
     const gfH = h - gfTop;
     ctx.fillStyle = '#e5ded2';
@@ -1445,7 +1519,7 @@ function createCopacabanaPalaceTexture(): THREE.CanvasTexture {
       ctx.closePath();
       ctx.fill();
 
-      // Deep shaded dark arcade opening
+      // Illuminated grand arcade opening
       ctx.fillStyle = '#182230';
       ctx.beginPath();
       ctx.arc(ax + aw * 0.5, ay + aw * 0.5, aw * 0.5, Math.PI, 0);
@@ -1453,6 +1527,14 @@ function createCopacabanaPalaceTexture(): THREE.CanvasTexture {
       ctx.lineTo(ax, ay + ah);
       ctx.closePath();
       ctx.fill();
+
+      emCtx.fillStyle = '#ffefd0';
+      emCtx.beginPath();
+      emCtx.arc(ax + aw * 0.5, ay + aw * 0.5, aw * 0.44, Math.PI, 0);
+      emCtx.lineTo(ax + aw - 3, ay + ah - 2);
+      emCtx.lineTo(ax + 3, ay + ah - 2);
+      emCtx.closePath();
+      emCtx.fill();
 
       // Discreet navy-blue & cream striped awning tucked neatly at arch springline
       const awnY = ay + aw * 0.44;
@@ -1463,15 +1545,25 @@ function createCopacabanaPalaceTexture(): THREE.CanvasTexture {
       }
       ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
       ctx.fillRect(ax, awnY + 10, aw, 4);
+      emCtx.fillStyle = '#000000';
+      emCtx.fillRect(ax, awnY, aw, 14);
     }
   }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = 4;
-  tex.needsUpdate = true;
-  return tex;
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+
+  const emissiveMap = new THREE.CanvasTexture(emCanvas);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
+  emissiveMap.anisotropy = 4;
+  emissiveMap.needsUpdate = true;
+
+  return { map, emissiveMap };
 }
 
 function createTijucaRockSlopeTexture(): THREE.CanvasTexture {
@@ -2939,8 +3031,6 @@ export class RioWorld3D {
   private readonly skyCloudBankMat: THREE.MeshBasicMaterial;
   private readonly skyCloudRingGroup: THREE.Group;
   private readonly vistaRingMat: THREE.MeshBasicMaterial;
-  private readonly cristoMistMat: THREE.MeshBasicMaterial;
-  private readonly cristoMistGroup: THREE.Group;
   private readonly lampGlowMat: THREE.MeshStandardMaterial;
   private readonly tunnelLampMat: THREE.MeshStandardMaterial;
   private readonly tunnel2LampMat: THREE.MeshStandardMaterial;
@@ -3100,11 +3190,10 @@ export class RioWorld3D {
     asphaltGeom.setAttribute('normal', new THREE.BufferAttribute(aNorm, 3));
     asphaltGeom.setAttribute('uv', new THREE.BufferAttribute(aUv, 2));
     asphaltGeom.setIndex(new THREE.BufferAttribute(aIdx, 1));
-    // Corte 3A-Fix: Calibração BRDF fosca do asfalto principal (fim do estouro branco especular)
-    // Remove modulação brilhosa de roughnessMap (0.64 nos trilhos) e trava roughness=0.92, metalness=0.0, envMapIntensity=0.14
-    options.asphaltMaterial.roughness = 0.92;
+    // Calibração BRDF noturna do asfalto principal: reflete sutilmente o luar sem virar espelho branco
+    options.asphaltMaterial.roughness = 0.88;
     options.asphaltMaterial.metalness = 0.0;
-    options.asphaltMaterial.envMapIntensity = 0.14;
+    options.asphaltMaterial.envMapIntensity = 0.18;
     options.asphaltMaterial.roughnessMap = null;
     options.asphaltMaterial.needsUpdate = true;
 
@@ -4552,7 +4641,7 @@ export class RioWorld3D {
     this.group.add(continentalTerrain.mesh);
 
     // ------------------------------------------------------------------------
-    // 6. STATIC WORLD OCEAN (32,000 x 32,000 m, RADIUS = 16,000 m AT y = -1.35 m CENTERED ON CIRCUIT)
+    // 6. STATIC WORLD OCEAN (48,000 x 48,000 m, RADIUS = 24,000 m AT y = -1.35 m CENTERED ON CIRCUIT)
     // ------------------------------------------------------------------------
     const summary = getRioSplineGeometrySummary();
     const centerX = (summary.minX + summary.maxX) * 0.5;
@@ -4592,12 +4681,12 @@ export class RioWorld3D {
       applyHorizonFog(
         new THREE.MeshStandardMaterial({
           map: this.oceanTex,
-          color: 0x0ea5e9,
-          roughness: 0.45,
-          metalness: 0.10,
+          color: 0x050e1f,
+          roughness: 0.28,
+          metalness: 0.15,
           envMapIntensity: 0.35,
-          emissive: 0x0369a1,
-          emissiveIntensity: 0.06,
+          emissive: 0x07152e,
+          emissiveIntensity: 0.10,
           fog: true,
         }),
         0.46,
@@ -4612,15 +4701,15 @@ export class RioWorld3D {
     oceanMesh.receiveShadow = false;
     this.group.add(oceanMesh);
 
-    // 6b. Lightweight Procedural Sky Cloud Canopy + 18 Instanced Horizon Cloud Banks (radial zenith fade removes polar UV pinch)
+    // 6b. Lightweight Procedural Nocturnal Sky Cloud Canopy + 18 Instanced Horizon Cloud Banks (radial zenith fade removes polar UV pinch)
     this.skyCloudTex = this.trackTex(createSkyCloudTexture());
     const softMistTex = this.trackTex(createSoftMistTexture());
     this.skyCloudMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: this.skyCloudTex,
-        color: 0xffffff,
+        color: 0x2e4266,
         transparent: true,
-        opacity: 0.54,
+        opacity: 0.16,
         depthWrite: false,
         fog: false,
         side: THREE.BackSide,
@@ -4671,9 +4760,9 @@ export class RioWorld3D {
     this.skyCloudBankMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: softMistTex,
-        color: 0xffffff,
+        color: 0x26395c,
         transparent: true,
-        opacity: 0.44,
+        opacity: 0.14,
         depthWrite: false,
         fog: false,
         side: THREE.DoubleSide,
@@ -4714,14 +4803,14 @@ export class RioWorld3D {
     this.skyCloudRingGroup.add(skyCloudBankInst);
     this.group.add(this.skyCloudRingGroup);
 
-    // 6c. Rio Vista Ring: seamless 360° horizon mountain & skyline cylinder (radius 2050 m, height 260 m, base y = -25 m < OCEAN_Y)
+    // 6c. Rio Vista Ring: seamless 360° nocturnal horizon mountain & skyline cylinder (radius 2050 m, height 260 m, base y = -25 m < OCEAN_Y)
     const vistaRingTex = this.trackTex(createVistaRingTexture());
     this.vistaRingMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: vistaRingTex,
-        color: 0xb8d4ee,
+        color: 0x16243d,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.56,
         side: THREE.BackSide,
         depthWrite: false,
         fog: false,
@@ -4818,11 +4907,12 @@ export class RioWorld3D {
     );
 
     // Pre-compute Pão de Açúcar & Copacabana reference anchors so Cristo Redentor faces Copacabana / Pão de Açúcar
+    // Pushed +216.4 m further offshore into Guanabara Bay (+555 m along +R vs +340 m) for authentic bay depth from Copacabana
     sampleRioSplineInto(lmScratch, 820);
     const paoPos = enforceLandmarkClearance(
-      lmScratch.posX + lmScratch.rightX * 340 + lmScratch.tangentX * 140,
-      lmScratch.posZ + lmScratch.rightZ * 340 + lmScratch.tangentZ * 140,
-      200
+      lmScratch.posX + lmScratch.rightX * 555 + lmScratch.tangentX * 165,
+      lmScratch.posZ + lmScratch.rightZ * 555 + lmScratch.tangentZ * 165,
+      420
     );
     sampleRioSplineInto(lmScratch, 550);
     const copaRefX = lmScratch.posX;
@@ -5023,8 +5113,8 @@ export class RioWorld3D {
     }
     this.group.add(sumareComplex.group);
 
-    // 7a-ter. Horizonte Distante da Baía de Guanabara: Cadeia de Montanhas (Niterói / Serra dos Órgãos) + Ponte Rio-Niterói
-    //         3 draw calls estáticos (<= 3), ZERO PointLights, 100% rastreado para dispose()
+    // 7a-ter. Horizonte Distante da Baía de Guanabara: Cadeia de Montanhas (Niterói / Serra dos Órgãos)
+    //         1 draw call estático (Ponte Rio-Niterói removida para limpeza da baía), ZERO PointLights, 100% rastreado para dispose()
     const horizonLandmarks = createRioHorizonLandmarkSystem({
       centerX,
       centerZ,
@@ -5043,81 +5133,20 @@ export class RioWorld3D {
     }
     this.group.add(horizonLandmarks.group);
 
-    // Pre-compute Cristo sightline yaw so peak-framing clouds sit behind/around Corcovado without obscuring Cristo Redentor
+    // Cristo Redentor: Monumental Sculpted Art Déco Statue (H_est = 62.0 m, wingspan = 57.6 m = 0.93 * H_est)
+    // Seated cleanly at world y = plateauY - 0.20 m = 231.8 m, facing Copacabana / Pão de Açúcar (anel de nuvem cinza removido)
     const cristoBaseY = corcovadoPlateauY - 0.20;
     const copaSightX = copaRefX * 0.65 + paoPos.x * 0.35;
     const copaSightZ = copaRefZ * 0.65 + paoPos.z * 0.35;
     const cristoYaw = Math.atan2(copaSightX - corcovadoPos.x, copaSightZ - corcovadoPos.z);
-    const cristoBackPolar = Math.atan2(-Math.cos(cristoYaw), -Math.sin(cristoYaw));
-
-    // Fuller white peak clouds & mist belt framing the upper/rear flanks of Corcovado (28 instanced clouds, zero obstruction of Cristo)
-    this.cristoMistMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        map: softMistTex,
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.44,
-        depthWrite: false,
-        fog: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    const cristoMistCount = 28;
-    const cristoMistInst = new THREE.InstancedMesh(skyCloudBankGeom, this.cristoMistMat, cristoMistCount);
-    this.cristoMistGroup = new THREE.Group();
-    this.cristoMistGroup.position.set(corcovadoPos.x, 0, corcovadoPos.z);
-    for (let i = 0; i < cristoMistCount; i++) {
-      let ang: number;
-      let rad: number;
-      let my: number;
-      let mw: number;
-      let mh: number;
-      if (i < 16) {
-        const tier = i < 8 ? 0 : 1;
-        const tierIdx = i % 8;
-        ang = (tierIdx / 8) * Math.PI * 2 + tier * 0.39 + (hash01(i * 3.7) - 0.5) * 0.22;
-        rad = tier === 0 ? 42 + hash01(i * 5.1) * 16 : 60 + hash01(i * 6.3) * 22;
-        my = tier === 0 ? 206 + hash01(i * 4.9) * 14 : 188 + hash01(i * 7.1) * 16;
-        mw = tier === 0 ? 84 + hash01(i * 8.3) * 34 : 104 + hash01(i * 9.7) * 38;
-        mh = tier === 0 ? 28 + hash01(i * 2.9) * 12 : 34 + hash01(i * 3.3) * 14;
-      } else {
-        // Tier 2: 12 fuller white peak-framing clouds across the rear & lateral flanks behind Corcovado (y = 202..246 m)
-        const rearIdx = i - 16;
-        const u = rearIdx / 11 - 0.5; // -0.5..+0.5
-        ang = cristoBackPolar + u * 2.85 + (hash01(i * 4.3) - 0.5) * 0.18;
-        rad = 72 + hash01(i * 6.7) * 52;
-        my = 202 + hash01(i * 5.9) * 44;
-        mw = 126 + hash01(i * 7.7) * 62;
-        mh = 46 + hash01(i * 3.9) * 22;
-      }
-      this.dummy.position.set(Math.cos(ang) * rad, my, Math.sin(ang) * rad);
-      this.dummy.rotation.set(
-        (hash01(i * 1.9) - 0.5) * 0.24,
-        Math.atan2(Math.cos(ang), Math.sin(ang)),
-        (hash01(i * 4.1) - 0.5) * 0.12
-      );
-      this.dummy.scale.set(mw, mh, 1);
-      this.dummy.updateMatrix();
-      cristoMistInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    cristoMistInst.instanceMatrix.needsUpdate = true;
-    cristoMistInst.frustumCulled = false;
-    cristoMistInst.castShadow = false;
-    cristoMistInst.receiveShadow = false;
-    cristoMistInst.renderOrder = -2;
-    this.cristoMistGroup.add(cristoMistInst);
-    this.group.add(this.cristoMistGroup);
-
-    // Cristo Redentor: Monumental Sculpted Art Déco Statue (H_est = 62.0 m, wingspan = 57.6 m = 0.93 * H_est)
-    // Seated cleanly at world y = plateauY - 0.20 m = 231.8 m, facing Copacabana / Pão de Açúcar (dot > 0.99)
 
     const cristoPedestalMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xcfc9be,
         roughness: 0.85,
         metalness: 0.0,
-        emissive: 0x2c2a26,
-        emissiveIntensity: 0.16,
+        emissive: 0xfff2d6,
+        emissiveIntensity: 0.50,
         flatShading: true,
         fog: false,
       })
@@ -5127,8 +5156,8 @@ export class RioWorld3D {
         color: 0xe4dfd5,
         roughness: 0.85,
         metalness: 0.0,
-        emissive: 0x3b3832,
-        emissiveIntensity: 0.20,
+        emissive: 0xfff2d6,
+        emissiveIntensity: 0.50,
         flatShading: true,
         fog: false,
       })
@@ -5215,244 +5244,705 @@ export class RioWorld3D {
     });
     this.group.add(cristoGroup);
 
-    // Pão de Açúcar + Morro da Urca: Connected Twin-Peak Silhouette offshore East of Copacabana
-    // Base buried strictly at world y = -60.0 m (<= -20 m below OCEAN_Y = -1.35 m) with horizon-fog blend
-    const paoBaseY = -60.0;
-    const paoSummitY = OCEAN_Y + 210.0; // H_pao = 210.0 m above water -> world y = 208.65 m
-    const urcaSummitY = OCEAN_Y + 118.0; // H_urca = 118.0 m (0.562 * H_pao) -> world y = 116.65 m
+    // Pão de Açúcar + Morro da Urca + Bondinho + Orla da Urca: Photo-Faithful Nocturnal Twin-Peak Complex
+    // Strictly <= 4 draw calls total (1 massif + 1 stations/cabins + 1 Ø0.52m cables + 1 InstancedMesh Orla da Urca), ZERO PointLights
+    const paoBaseY = OCEAN_Y - 25.0; // -26.35 m (buried 25 m below yAgua)
+    const paoSummitY = OCEAN_Y + 225.0; // H_pao = 225.0 m above yAgua -> world y = 223.65 m
+    const urcaSummitY = OCEAN_Y + 125.0; // H_urca = 125.0 m above yAgua -> world y = 123.65 m
+    const urcaX = -148.0;
+    const urcaZ = 26.0;
 
-    const paoGraniteMat = this.trackMat(
-      applyHorizonFog(
-        new THREE.MeshStandardMaterial({
-          map: rioRockForestTex,
-          vertexColors: true,
-          color: 0xe6e2dc,
-          roughness: 0.90,
-          metalness: 0.0,
-          emissive: 0x1e1c1a,
-          emissiveIntensity: 0.12,
-          flatShading: true,
-          fog: true,
-        }),
-        0.34,
-        0.78
-      )
-    );
-    const urcaForestMat = this.trackMat(
-      applyHorizonFog(
-        new THREE.MeshStandardMaterial({
-          map: rioRockForestTex,
-          color: 0x6fa36b,
-          roughness: 0.90,
-          metalness: 0.0,
-          emissive: 0x0e1c0e,
-          emissiveIntensity: 0.12,
-          flatShading: true,
-          fog: true,
-        }),
-        0.34,
-        0.78
-      )
-    );
-    const urcaStationMat = this.trackMat(
-      applyHorizonFog(
-        new THREE.MeshStandardMaterial({
-          color: 0xd9d4c9,
-          roughness: 0.80,
-          metalness: 0.0,
-          fog: true,
-        }),
-        0.34,
-        0.78
-      )
-    );
+    // Helper: merge indexed BufferGeometries with matching attribute layout and dispose sub-geometries immediately
+    const mergeIndexedGeos = (
+      geos: THREE.BufferGeometry[],
+      includeColor: boolean,
+      includeUv: boolean
+    ): THREE.BufferGeometry => {
+      let totalVerts = 0;
+      let totalIndices = 0;
+      for (let i = 0; i < geos.length; i++) {
+        const g = geos[i];
+        totalVerts += g.attributes.position.count;
+        totalIndices += g.index ? g.index.count : g.attributes.position.count;
+      }
+      const posArr = new Float32Array(totalVerts * 3);
+      const normArr = new Float32Array(totalVerts * 3);
+      const colArr = includeColor ? new Float32Array(totalVerts * 3) : null;
+      const uvArr = includeUv ? new Float32Array(totalVerts * 2) : null;
+      const idxArr =
+        totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+      let vOff = 0;
+      let iOff = 0;
+      for (let gIdx = 0; gIdx < geos.length; gIdx++) {
+        const g = geos[gIdx];
+        const pAttr = g.attributes.position as THREE.BufferAttribute;
+        const nAttr = g.attributes.normal as THREE.BufferAttribute | undefined;
+        const cAttr = includeColor
+          ? (g.attributes.color as THREE.BufferAttribute | undefined)
+          : undefined;
+        const uAttr = includeUv
+          ? (g.attributes.uv as THREE.BufferAttribute | undefined)
+          : undefined;
+        const vCount = pAttr.count;
+        for (let v = 0; v < vCount; v++) {
+          const v3 = (vOff + v) * 3;
+          posArr[v3] = pAttr.getX(v);
+          posArr[v3 + 1] = pAttr.getY(v);
+          posArr[v3 + 2] = pAttr.getZ(v);
+          if (nAttr) {
+            normArr[v3] = nAttr.getX(v);
+            normArr[v3 + 1] = nAttr.getY(v);
+            normArr[v3 + 2] = nAttr.getZ(v);
+          } else {
+            normArr[v3 + 1] = 1;
+          }
+          if (colArr) {
+            if (cAttr) {
+              colArr[v3] = cAttr.getX(v);
+              colArr[v3 + 1] = cAttr.getY(v);
+              colArr[v3 + 2] = cAttr.getZ(v);
+            } else {
+              colArr[v3] = 1;
+              colArr[v3 + 1] = 1;
+              colArr[v3 + 2] = 1;
+            }
+          }
+          if (uvArr && uAttr) {
+            const v2 = (vOff + v) * 2;
+            uvArr[v2] = uAttr.getX(v);
+            uvArr[v2 + 1] = uAttr.getY(v);
+          }
+        }
+        if (g.index) {
+          const idx = g.index;
+          for (let k = 0; k < idx.count; k++) {
+            idxArr[iOff++] = idx.getX(k) + vOff;
+          }
+        } else {
+          for (let k = 0; k < vCount; k++) {
+            idxArr[iOff++] = vOff + k;
+          }
+        }
+        vOff += vCount;
+        g.dispose();
+      }
+
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+      if (colArr) merged.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+      if (uvArr) merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+      merged.setIndex(new THREE.BufferAttribute(idxArr, 1));
+      merged.computeBoundingSphere();
+      return merged;
+    };
+
+    // Deterministic organic radial contour multiplier for asymmetric Carioca granite/forest domes (seamless 2*PI harmonics)
+    const evalContourScale = (
+      ang: number,
+      hNorm: number,
+      asymCos: number,
+      asymSin2: number,
+      asymCos3: number,
+      ridgeAmp: number,
+      seed: number
+    ): number => {
+      const domeTaper = 1.0 - smoothstep(0.84, 1.0, hNorm) * 0.72;
+      const lowHarm =
+        asymCos * Math.cos(ang - 0.35) +
+        asymSin2 * Math.sin(ang * 2.0 + seed * 0.37) +
+        asymCos3 * Math.cos(ang * 3.0 - seed * 0.53);
+      const ridgeHarm =
+        ridgeAmp *
+        (0.60 * Math.sin(ang * 4.0 + hNorm * 3.4 + seed) +
+          0.40 * Math.cos(ang * 5.0 - hNorm * 4.2 + seed * 1.7));
+      return Math.max(0.62, 1.0 + (lowHarm + ridgeHarm) * (0.38 + 0.62 * domeTaper));
+    };
+
+    // Build seamless welded indexed sculpted peak with deterministic organic deformation & geological vertex colors
+    const buildOrganicCariocaPeak = (cfg: {
+      profile: ReadonlyArray<readonly [number, number]>;
+      rx: number;
+      rz: number;
+      radialSegs: number;
+      asymCos: number;
+      asymSin2: number;
+      asymCos3: number;
+      ridgeAmp: number;
+      leanXPerM: number;
+      leanZPerM: number;
+      seed: number;
+      offsetX: number;
+      offsetZ: number;
+      rotY: number;
+      colorFn: (
+        y: number,
+        hAboveWater: number,
+        ang: number,
+        ny: number,
+        outColor: THREE.Color
+      ) => void;
+    }): THREE.BufferGeometry => {
+      const {
+        profile,
+        rx,
+        rz,
+        radialSegs,
+        asymCos,
+        asymSin2,
+        asymCos3,
+        ridgeAmp,
+        leanXPerM,
+        leanZPerM,
+        seed,
+        offsetX,
+        offsetZ,
+        rotY,
+        colorFn,
+      } = cfg;
+      const ringCount = profile.length - 1; // last entry is apex
+      const yMin = profile[0][1];
+      const yMax = profile[profile.length - 1][1];
+      const ySpan = Math.max(1.0, yMax - yMin);
+      const vertCount = ringCount * radialSegs + 1;
+      const apexIdx = ringCount * radialSegs;
+
+      const positions = new Float32Array(vertCount * 3);
+      const colors = new Float32Array(vertCount * 3);
+      const metaAng = new Float32Array(vertCount);
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+
+      for (let ri = 0; ri < ringCount; ri++) {
+        const rFrac = profile[ri][0];
+        const y = profile[ri][1];
+        const hNorm = clamp01((y - yMin) / ySpan);
+        const hLift = Math.max(0, y - OCEAN_Y);
+        const leanX = hLift * leanXPerM * smoothstep(0.08, 0.92, hNorm);
+        const leanZ = hLift * leanZPerM * smoothstep(0.08, 0.92, hNorm);
+
+        for (let si = 0; si < radialSegs; si++) {
+          const ang = (si / radialSegs) * Math.PI * 2;
+          const sc = evalContourScale(ang, hNorm, asymCos, asymSin2, asymCos3, ridgeAmp, seed);
+          const lx = Math.cos(ang) * rx * rFrac * sc + leanX;
+          const lz = Math.sin(ang) * rz * rFrac * sc + leanZ;
+          const wy =
+            y +
+            (ri > 0 && ri < ringCount - 1
+              ? Math.sin(ang * 3.0 + seed) * 2.2 * (1.0 - hNorm * 0.5)
+              : 0);
+          const wx = lx * cosR + lz * sinR + offsetX;
+          const wz = -lx * sinR + lz * cosR + offsetZ;
+          const idx = ri * radialSegs + si;
+          positions[idx * 3] = wx;
+          positions[idx * 3 + 1] = wy;
+          positions[idx * 3 + 2] = wz;
+          metaAng[idx] = ang;
+        }
+      }
+
+      // Rounded summit apex vertex
+      const apexLift = Math.max(0, yMax - OCEAN_Y);
+      const aLx = apexLift * leanXPerM;
+      const aLz = apexLift * leanZPerM;
+      positions[apexIdx * 3] = aLx * cosR + aLz * sinR + offsetX;
+      positions[apexIdx * 3 + 1] = yMax;
+      positions[apexIdx * 3 + 2] = -aLx * sinR + aLz * cosR + offsetZ;
+      metaAng[apexIdx] = 0;
+
+      const indices: number[] = [];
+      for (let ri = 0; ri < ringCount - 1; ri++) {
+        const row0 = ri * radialSegs;
+        const row1 = (ri + 1) * radialSegs;
+        for (let si = 0; si < radialSegs; si++) {
+          const next = (si + 1) % radialSegs;
+          const a = row0 + si;
+          const b = row0 + next;
+          const c = row1 + next;
+          const d = row1 + si;
+          indices.push(a, d, b, b, d, c);
+        }
+      }
+      const topRow = (ringCount - 1) * radialSegs;
+      for (let si = 0; si < radialSegs; si++) {
+        const next = (si + 1) % radialSegs;
+        indices.push(topRow + si, apexIdx, topRow + next);
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geom.setIndex(indices);
+      geom.computeVertexNormals();
+
+      const normAttr = geom.attributes.normal as THREE.BufferAttribute;
+      const cTmp = new THREE.Color();
+      for (let i = 0; i < vertCount; i++) {
+        const y = positions[i * 3 + 1];
+        const ny = normAttr.getY(i);
+        colorFn(y, Math.max(0, y - OCEAN_Y), metaAng[i], ny, cTmp);
+        colors[i * 3] = cTmp.r;
+        colors[i * 3 + 1] = cTmp.g;
+        colors[i * 3 + 2] = cTmp.b;
+      }
+      geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      return geom;
+    };
 
     const paoGroup = new THREE.Group();
     paoGroup.position.set(paoPos.x, 0, paoPos.z);
-    paoGroup.rotation.y = -0.52;
+    paoGroup.rotation.y = -0.22;
 
-    // 1. Pão de Açúcar: asymmetric bulging convex pinkish-gray granite monolith (#726d6a, LatheGeometry buried to -60 m)
-    const paoMonolithGeom = this.trackGeo(
-      buildFacetedPeakLathe(
-        [
-          [138, paoBaseY],
-          [102, -4],
-          [84, 34],
-          [68, 92],
-          [58, 138],
-          [42, 174],
-          [24, 197],
-          [11, 206.5],
-          [0.01, paoSummitY],
-        ],
-        16,
-        0.18,
-        -0.10,
-        0.045,
-        -0.015,
-        paoBaseY,
-        47,
-        0x525d49,
-        0x726d6a,
-        0x4c4a49
+    // Color palette for Pão de Açúcar + Morro da Urca (nocturnal Carioca Atlantic forest + bare granite)
+    const cForestDark = new THREE.Color(0x1d381e);
+    const cForestDeep = new THREE.Color(0x142916);
+    const cUrcaRock = new THREE.Color(0x3a3836);
+    const cPaoGraniteLow = new THREE.Color(0x5a524a);
+    const cPaoGraniteHigh = new THREE.Color(0x6e6358);
+    const cPaoStreak = new THREE.Color(0x393430);
+    const cScratchA = new THREE.Color();
+
+    // 1. DRAW CALL 1: UNIFIED ORGANIC MASSIF (Pão de Açúcar + Morro da Urca + Connecting Saddle)
+    //    (a) Pão de Açúcar: base 155 m x 125 m (rx=77.5, rz=62.5) at waterline, buried to yAgua - 25 m, H = 225 m
+    //        Lower ~35% vegetation collar (#1d381e) + asymmetric bare granite dome (#5a524a..#6e6358, roughness 0.92)
+    const paoPeakGeo = buildOrganicCariocaPeak({
+      profile: [
+        [1.12, paoBaseY],
+        [1.00, OCEAN_Y],
+        [0.91, OCEAN_Y + 30.0],
+        [0.82, OCEAN_Y + 62.0],
+        [0.73, OCEAN_Y + 96.0],
+        [0.64, OCEAN_Y + 132.0],
+        [0.53, OCEAN_Y + 166.0],
+        [0.39, OCEAN_Y + 194.0],
+        [0.23, OCEAN_Y + 213.0],
+        [0.10, OCEAN_Y + 221.5],
+        [0.0, paoSummitY],
+      ],
+      rx: 77.5,
+      rz: 62.5,
+      radialSegs: 28,
+      asymCos: 0.14,
+      asymSin2: -0.09,
+      asymCos3: 0.05,
+      ridgeAmp: 0.045,
+      leanXPerM: 0.065,
+      leanZPerM: -0.022,
+      seed: 47.0,
+      offsetX: 0,
+      offsetZ: 0,
+      rotY: 0.18,
+      colorFn: (_y, hAbove, ang, ny, out) => {
+        const hFrac = clamp01(hAbove / 225.0);
+        // Organic undulating vegetation collar around lower ~35% of height (28%..42%)
+        const collarLimit =
+          0.35 +
+          0.052 * Math.sin(ang * 2.0 + 0.45) +
+          0.032 * Math.cos(ang * 3.0 - 1.05) +
+          0.018 * Math.sin(ang * 5.0 + 0.8);
+        const rockMix = smoothstep(collarLimit - 0.06, collarLimit + 0.07, hFrac);
+
+        // Bare granite gradient #5a524a -> #6e6358 + vertical dark Carioca gneiss streaks
+        const graniteT = clamp01((hFrac - 0.28) / 0.72);
+        cScratchA.copy(cPaoGraniteLow).lerp(cPaoGraniteHigh, graniteT);
+        const streakWave =
+          0.5 +
+          0.5 *
+            Math.sin(ang * 9.0 + 0.7) *
+            Math.cos(ang * 4.0 - hFrac * 1.4 + 1.2);
+        const streakMask = smoothstep(0.62, 0.94, streakWave) * smoothstep(0.32, 0.55, hFrac);
+        cScratchA.lerp(cPaoStreak, streakMask * 0.42);
+
+        // Forest collar base (#1d381e with dark crag outcrops #3a3836 on sheer flanks)
+        const forestTone = 0.5 + 0.5 * Math.sin(ang * 5.0 + hFrac * 8.0);
+        out.copy(cForestDark).lerp(cForestDeep, forestTone * 0.45);
+        const steepCrag = smoothstep(0.42, 0.18, ny) * smoothstep(0.10, 0.34, hFrac);
+        out.lerp(cUrcaRock, steepCrag * 0.55);
+
+        out.lerp(cScratchA, rockMix);
+        // Subtle altitude/moonlit crown relief
+        const shade = 0.90 + 0.14 * clamp01(ny) + 0.05 * Math.cos(ang - 0.7);
+        out.multiplyScalar(shade);
+      },
+    });
+
+    //    (b) Morro da Urca: broad bulging vegetated hill, base 230 m x 170 m (rx=115, rz=85) at waterline,
+    //        buried to yAgua - 25 m, H = 125 m above water, dark Atlantic forest (#1d381e) + steep granite cliffs (#3a3836)
+    const urcaRx = 115.0;
+    const urcaRz = 85.0;
+    const urcaAsymCos = -0.11;
+    const urcaAsymSin2 = 0.09;
+    const urcaAsymCos3 = -0.045;
+    const urcaRidgeAmp = 0.04;
+    const urcaSeed = 73.0;
+    const urcaPeakGeo = buildOrganicCariocaPeak({
+      profile: [
+        [1.12, paoBaseY],
+        [1.00, OCEAN_Y],
+        [0.93, OCEAN_Y + 24.0],
+        [0.83, OCEAN_Y + 52.0],
+        [0.70, OCEAN_Y + 78.0],
+        [0.54, OCEAN_Y + 100.0],
+        [0.36, OCEAN_Y + 115.0],
+        [0.18, OCEAN_Y + 122.5],
+        [0.0, urcaSummitY],
+      ],
+      rx: urcaRx,
+      rz: urcaRz,
+      radialSegs: 28,
+      asymCos: urcaAsymCos,
+      asymSin2: urcaAsymSin2,
+      asymCos3: urcaAsymCos3,
+      ridgeAmp: urcaRidgeAmp,
+      leanXPerM: -0.025,
+      leanZPerM: 0.015,
+      seed: urcaSeed,
+      offsetX: urcaX,
+      offsetZ: urcaZ,
+      rotY: -0.18,
+      colorFn: (_y, hAbove, ang, ny, out) => {
+        const hFrac = clamp01(hAbove / 125.0);
+        const foliageVar = 0.5 + 0.5 * Math.sin(ang * 6.0 + hFrac * 9.0 + 1.3);
+        out.copy(cForestDark).lerp(cForestDeep, foliageVar * 0.42);
+        // Steep exposed dark granite cliff faces (#3a3836) on bay-facing & steep mid-slopes
+        const cliffExposure =
+          smoothstep(0.54, 0.24, ny) * smoothstep(0.14, 0.35, hFrac) * (1.0 - smoothstep(0.78, 0.96, hFrac));
+        const faceBias = smoothstep(-0.15, 0.55, Math.cos(ang - 0.45));
+        const rockBlend = clamp01(cliffExposure * (0.45 + 0.55 * faceBias));
+        out.lerp(cUrcaRock, rockBlend);
+        const shade = 0.88 + 0.16 * clamp01(ny) + 0.05 * Math.cos(ang - 0.6);
+        out.multiplyScalar(shade);
+      },
+    });
+
+    //    (c) Connecting Saddle Ridge (Sela) organically fusing Morro da Urca & Pão de Açúcar down to yAgua - 25 m
+    const saddleGeo = buildOrganicCariocaPeak({
+      profile: [
+        [1.10, paoBaseY],
+        [1.00, OCEAN_Y],
+        [0.86, OCEAN_Y + 20.0],
+        [0.64, OCEAN_Y + 40.0],
+        [0.36, OCEAN_Y + 52.0],
+        [0.0, OCEAN_Y + 58.0],
+      ],
+      rx: 86.0,
+      rz: 54.0,
+      radialSegs: 20,
+      asymCos: 0.08,
+      asymSin2: -0.06,
+      asymCos3: 0.03,
+      ridgeAmp: 0.035,
+      leanXPerM: 0.0,
+      leanZPerM: 0.0,
+      seed: 79.0,
+      offsetX: urcaX * 0.51,
+      offsetZ: urcaZ * 0.51,
+      rotY: Math.atan2(-urcaZ, urcaX),
+      colorFn: (_y, hAbove, ang, ny, out) => {
+        const hFrac = clamp01(hAbove / 58.0);
+        out.copy(cForestDark).lerp(cForestDeep, 0.32 * (0.5 + 0.5 * Math.sin(ang * 4.0 + hFrac * 5.0)));
+        out.lerp(cUrcaRock, smoothstep(0.45, 0.22, ny) * 0.48);
+        out.multiplyScalar(0.88 + 0.14 * clamp01(ny));
+      },
+    });
+
+    const paoMassifGeom = this.trackGeo(
+      mergeIndexedGeos([paoPeakGeo, urcaPeakGeo, saddleGeo], true, false)
+    );
+    const paoMassifMat = this.trackMat(
+      applyHorizonFog(
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          color: 0xffffff,
+          roughness: 0.92,
+          metalness: 0.0,
+          envMapIntensity: 0.14,
+          fog: true,
+        }),
+        0.34,
+        0.78
       )
     );
-    const paoMonolith = new THREE.Mesh(paoMonolithGeom, paoGraniteMat);
+    const paoMassifMesh = new THREE.Mesh(paoMassifGeom, paoMassifMat);
+    paoMassifMesh.name = 'paoDeAcucarMorroDaUrcaMassif';
 
-    // Forested coastal collar hugging Pão de Açúcar's lower flanks (sloping continuously into sea down to y = -60 m)
-    const paoCollarGeom = this.trackGeo(
-      buildFacetedPeakLathe(
-        [
-          [178, paoBaseY],
-          [138, -6],
-          [108, 20],
-          [84, 46],
-          [62, 58],
-        ],
-        12,
-        0.14,
-        0.08,
-        0.0,
-        0.0,
-        paoBaseY,
-        61
-      )
-    );
-    const paoCollar = new THREE.Mesh(paoCollarGeom, urcaForestMat);
+    // 2. DRAW CALL 2: NOCTURNAL BONDINHO STATIONS (Morro da Urca + Pão de Açúcar) + 2 ILLUMINATED CABINS
+    //    Procedural station window facade texture with warm emissive glazing (#ffd89b, emissiveIntensity 0.9)
+    const createUrcaLitFacadeTextures = (
+      isStation: boolean
+    ): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } => {
+      const sz = 128;
+      const colCanvas = document.createElement('canvas');
+      colCanvas.width = sz;
+      colCanvas.height = sz;
+      const emCanvas = document.createElement('canvas');
+      emCanvas.width = sz;
+      emCanvas.height = sz;
+      const cCtx = colCanvas.getContext('2d');
+      const eCtx = emCanvas.getContext('2d');
+      if (cCtx && eCtx) {
+        cCtx.fillStyle = isStation ? '#343b46' : '#2e3440';
+        cCtx.fillRect(0, 0, sz, sz);
+        eCtx.fillStyle = '#000000';
+        eCtx.fillRect(0, 0, sz, sz);
 
-    // 2. Morro da Urca: broader vegetated hill (H_urca = 118 m = 0.56 * H_pao) sloping continuously to y = -60 m
-    const urcaX = -124;
-    const urcaZ = 42;
-    const urcaGeom = this.trackGeo(
-      buildFacetedPeakLathe(
-        [
-          [166, paoBaseY],
-          [128, -4],
-          [96, 38],
-          [74, 74],
-          [48, 102],
-          [24, urcaSummitY],
-          [0.01, urcaSummitY],
-        ],
-        12,
-        -0.14,
-        0.10,
-        -0.02,
-        0.01,
-        paoBaseY,
-        73
-      )
-    );
-    const urcaMesh = new THREE.Mesh(urcaGeom, urcaForestMat);
-    urcaMesh.position.set(urcaX, 0, urcaZ);
-
-    // Exposed granite crag face on Morro da Urca's ocean-facing flank (buried to y = -60 m)
-    const urcaCliffGeom = this.trackGeo(new THREE.CylinderGeometry(20, 44, 144, 7));
-    const urcaCliff = new THREE.Mesh(urcaCliffGeom, graniteMat);
-    urcaCliff.position.set(urcaX + 26, paoBaseY + 72, urcaZ - 14);
-    urcaCliff.rotation.y = 0.6;
-
-    // Small light-colored Estação Morro da Urca cable-car building seated on Urca plateau
-    const urcaStation = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(15.0, 6.2, 10.5)), urcaStationMat);
-    urcaStation.position.set(urcaX + 4, urcaSummitY + 2.4, urcaZ - 1.5);
-    urcaStation.rotation.y = -0.32;
-
-    // Small upper Bondinho arrival terrace on Pão de Açúcar's west shoulder
-    const paoStation = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(10.5, 4.8, 8.2)), urcaStationMat);
-    paoStation.position.set(-14, paoSummitY - 6.5, 5.0);
-    paoStation.rotation.y = -0.32;
-
-    // 3. Connecting Saddle Ridge (Sela) organically fusing Morro da Urca & Pão de Açúcar down to y = -60 m (zero flat plinth shelf)
-    const saddleGeom = this.trackGeo(
-      buildFacetedPeakLathe(
-        [
-          [122, paoBaseY],
-          [96, -4],
-          [68, 28],
-          [38, 48],
-          [0.01, 56],
-        ],
-        10,
-        0.10,
-        -0.08,
-        0.0,
-        0.0,
-        paoBaseY,
-        79
-      )
-    );
-    saddleGeom.scale(1.55, 1.0, 0.85);
-    const saddleMesh = new THREE.Mesh(saddleGeom, urcaForestMat);
-    saddleMesh.position.set(urcaX * 0.52, 0, urcaZ * 0.52);
-    saddleMesh.rotation.y = -0.32;
-
-    // 4. Lightweight Bondinho: 2 ultra-thin steel cable spans (single LineSegments) + 2 static cabins
-    const cableSegs = 8;
-    const cablePositions = new Float32Array(2 * cableSegs * 2 * 3);
-    const cStartX = urcaX + 9.5;
-    const cStartY = urcaSummitY + 4.4;
-    const cStartZ = urcaZ - 3.2;
-    const cEndX = -11.5;
-    const cEndY = paoSummitY - 4.8;
-    const cEndZ = 4.2;
-    const cOffsets = [-2.2, 2.2];
-    let cPtr = 0;
-    for (let ci = 0; ci < 2; ci++) {
-      const offZ = cOffsets[ci];
-      for (let si = 0; si < cableSegs; si++) {
-        const t0 = si / cableSegs;
-        const t1 = (si + 1) / cableSegs;
-        const sag0 = -7.5 * t0 * (1 - t0);
-        const sag1 = -7.5 * t1 * (1 - t1);
-        cablePositions[cPtr++] = cStartX + (cEndX - cStartX) * t0;
-        cablePositions[cPtr++] = cStartY + (cEndY - cStartY) * t0 + sag0;
-        cablePositions[cPtr++] = cStartZ + (cEndZ - cStartZ) * t0 + offZ;
-        cablePositions[cPtr++] = cStartX + (cEndX - cStartX) * t1;
-        cablePositions[cPtr++] = cStartY + (cEndY - cStartY) * t1 + sag1;
-        cablePositions[cPtr++] = cStartZ + (cEndZ - cStartZ) * t1 + offZ;
+        if (isStation) {
+          // Horizontal panoramic Bondinho terminal glass galleries
+          const bands = [
+            { y: 22, h: 28 },
+            { y: 68, h: 32 },
+          ];
+          for (let bi = 0; bi < bands.length; bi++) {
+            const b = bands[bi];
+            cCtx.fillStyle = '#474f5c';
+            cCtx.fillRect(0, b.y - 4, sz, 4);
+            for (let x = 6; x < sz - 8; x += 14) {
+              cCtx.fillStyle = '#e7d0a3';
+              cCtx.fillRect(x, b.y, 10, b.h);
+              eCtx.fillStyle = '#ffdca0';
+              eCtx.fillRect(x, b.y, 10, b.h);
+            }
+          }
+          // Subtle upper roof cornice trim
+          cCtx.fillStyle = '#4f5764';
+          cCtx.fillRect(0, 0, sz, 10);
+        } else {
+          // Urca low coastal casario & waterfront mureta promenade lights
+          const rows = 5;
+          const cols = 8;
+          const cellW = sz / cols;
+          const cellH = (sz - 22) / rows;
+          for (let r = 0; r < rows; r++) {
+            // Alternating muted Carioca stucco horizontal bands
+            cCtx.fillStyle = r % 2 === 0 ? '#323844' : '#292f3a';
+            cCtx.fillRect(0, r * cellH, sz, cellH);
+            for (let c = 0; c < cols; c++) {
+              const lit = hash01(r * 17.3 + c * 9.1 + 3.7) > 0.36;
+              const wx = c * cellW + 3;
+              const wy = r * cellH + 4;
+              const ww = cellW - 6;
+              const wh = cellH - 8;
+              if (lit) {
+                const warm = hash01(r * 5.7 + c * 13.1) > 0.3;
+                cCtx.fillStyle = warm ? '#e6c993' : '#d7e2f2';
+                cCtx.fillRect(wx, wy, ww, wh);
+                eCtx.fillStyle = warm ? '#ffd89b' : '#ffe6be';
+                eCtx.fillRect(wx, wy, ww, wh);
+              } else {
+                cCtx.fillStyle = '#181e28';
+                cCtx.fillRect(wx, wy, ww, wh);
+              }
+            }
+          }
+          // Warm waterfront promenade / Mureta da Urca lamp band along lower edge
+          cCtx.fillStyle = '#242a34';
+          cCtx.fillRect(0, sz - 22, sz, 22);
+          for (let x = 6; x < sz - 4; x += 16) {
+            cCtx.fillStyle = '#f2c882';
+            cCtx.fillRect(x, sz - 15, 7, 7);
+            eCtx.fillStyle = '#ffc973';
+            eCtx.fillRect(x, sz - 15, 7, 7);
+          }
+        }
       }
-    }
-    const cableGeom = this.trackGeo(new THREE.BufferGeometry());
-    cableGeom.setAttribute('position', new THREE.BufferAttribute(cablePositions, 3));
-    const cableMat = this.trackMat(
-      applyHorizonFog(
-        new THREE.LineBasicMaterial({ color: 0x3b4450, fog: true }),
-        0.34,
-        0.78
-      )
-    );
-    const cableLines = new THREE.LineSegments(cableGeom, cableMat);
+      const map = this.trackTex(new THREE.CanvasTexture(colCanvas));
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.wrapS = THREE.RepeatWrapping;
+      map.wrapT = THREE.ClampToEdgeWrapping;
+      map.needsUpdate = true;
 
-    const cabinGeom = this.trackGeo(new THREE.BoxGeometry(4.4, 2.8, 3.0));
-    const cabinMat = this.trackMat(
+      const emissiveMap = this.trackTex(new THREE.CanvasTexture(emCanvas));
+      emissiveMap.colorSpace = THREE.SRGBColorSpace;
+      emissiveMap.wrapS = THREE.RepeatWrapping;
+      emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
+      emissiveMap.needsUpdate = true;
+      return { map, emissiveMap };
+    };
+
+    const stationTexPair = createUrcaLitFacadeTextures(true);
+    const stationMat = this.trackMat(
       applyHorizonFog(
-        new THREE.MeshStandardMaterial({ color: 0xe6e8ec, roughness: 0.45, metalness: 0.25, fog: true }),
+        new THREE.MeshStandardMaterial({
+          map: stationTexPair.map,
+          emissiveMap: stationTexPair.emissiveMap,
+          color: 0xd0d4dc,
+          emissive: 0xffd89b,
+          emissiveIntensity: 0.9,
+          roughness: 0.78,
+          metalness: 0.08,
+          envMapIntensity: 0.16,
+          fog: true,
+        }),
         0.34,
         0.78
       )
     );
-    const cabinFracs = [
+
+    const cStartX = urcaX + 18.0;
+    const cStartY = urcaSummitY + 0.6;
+    const cStartZ = urcaZ - 3.6;
+    const cEndX = -13.5;
+    const cEndY = paoSummitY - 10.2;
+    const cEndZ = 2.8;
+    const cableYaw = Math.atan2(cStartZ - cEndZ, cEndX - cStartX);
+    const cOffsets = [-2.8, 2.8];
+
+    const stationSubGeos: THREE.BufferGeometry[] = [];
+    const pushTransformedBox = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      ry: number
+    ): void => {
+      const bg = new THREE.BoxGeometry(w, h, d);
+      bg.rotateY(ry);
+      bg.translate(x, y, z);
+      stationSubGeos.push(bg);
+    };
+
+    // Estação Morro da Urca (main terminal + panoramic annex seated on Urca summit plateau)
+    pushTransformedBox(22.0, 7.6, 13.0, urcaX + 11.0, urcaSummitY - 1.4, urcaZ - 2.2, cableYaw);
+    pushTransformedBox(13.5, 4.8, 9.6, urcaX - 4.0, urcaSummitY - 2.4, urcaZ + 1.4, cableYaw);
+    // Estação Pão de Açúcar (upper arrival building + viewing deck on Pão de Açúcar west shoulder)
+    pushTransformedBox(14.5, 6.0, 9.8, -14.5, paoSummitY - 12.2, 3.0, cableYaw);
+    pushTransformedBox(8.8, 3.8, 7.2, -7.5, paoSummitY - 10.6, 1.4, cableYaw);
+    // 2 illuminated Bondinho cabins suspended beneath the two cables
+    const cabinSpecs = [
       { t: 0.34, offZ: cOffsets[0] },
       { t: 0.68, offZ: cOffsets[1] },
     ];
-    for (let i = 0; i < cabinFracs.length; i++) {
-      const cf = cabinFracs[i];
-      const sag = -7.5 * cf.t * (1 - cf.t);
-      const cabin = new THREE.Mesh(cabinGeom, cabinMat);
-      cabin.position.set(
+    for (let i = 0; i < cabinSpecs.length; i++) {
+      const cf = cabinSpecs[i];
+      const sag = -10.5 * cf.t * (1.0 - cf.t);
+      pushTransformedBox(
+        5.0,
+        3.0,
+        3.2,
         cStartX + (cEndX - cStartX) * cf.t,
-        cStartY + (cEndY - cStartY) * cf.t + sag - 1.8,
-        cStartZ + (cEndZ - cStartZ) * cf.t + cf.offZ
+        cStartY + (cEndY - cStartY) * cf.t + sag - 2.0,
+        cStartZ + (cEndZ - cStartZ) * cf.t + cf.offZ,
+        cableYaw
       );
-      cabin.rotation.y = -0.32;
-      paoGroup.add(cabin);
     }
 
-    paoGroup.add(paoMonolith, paoCollar, urcaMesh, urcaCliff, urcaStation, paoStation, saddleMesh, cableLines);
+    const paoStationsCabinsGeom = this.trackGeo(mergeIndexedGeos(stationSubGeos, false, true));
+    const paoStationsCabinsMesh = new THREE.Mesh(paoStationsCabinsGeom, stationMat);
+    paoStationsCabinsMesh.name = 'paoBondinhoStationsAndCabins';
+
+    // 3. DRAW CALL 3: BONDINHO CATENARY CABLES (2 TubeGeometry spans merged, diameter = 0.52 m >= 0.45 m for crisp mobile rendering)
+    const cableSubGeos: THREE.BufferGeometry[] = [];
+    for (let ci = 0; ci < 2; ci++) {
+      const offZ = cOffsets[ci];
+      const curvePts: THREE.Vector3[] = [];
+      for (let si = 0; si <= 6; si++) {
+        const t = si / 6;
+        const sag = -10.5 * t * (1.0 - t);
+        curvePts.push(
+          new THREE.Vector3(
+            cStartX + (cEndX - cStartX) * t,
+            cStartY + (cEndY - cStartY) * t + sag,
+            cStartZ + (cEndZ - cStartZ) * t + offZ
+          )
+        );
+      }
+      const cableCurve = new THREE.CatmullRomCurve3(curvePts);
+      cableSubGeos.push(new THREE.TubeGeometry(cableCurve, 14, 0.26, 5, false)); // diameter = 0.52 m >= 0.45 m
+    }
+    const paoCableGeom = this.trackGeo(mergeIndexedGeos(cableSubGeos, false, false));
+    const paoCableMat = this.trackMat(
+      applyHorizonFog(
+        new THREE.MeshStandardMaterial({
+          color: 0x4b5563,
+          roughness: 0.65,
+          metalness: 0.35,
+          emissive: 0x243044,
+          emissiveIntensity: 0.28,
+          fog: true,
+        }),
+        0.34,
+        0.78
+      )
+    );
+    const paoCableMesh = new THREE.Mesh(paoCableGeom, paoCableMat);
+    paoCableMesh.name = 'paoBondinhoCables';
+
+    // 4. DRAW CALL 4: ORLA DA URCA CASARIO (1 InstancedMesh of low illuminated waterfront buildings at Morro da Urca waterline)
+    const urcaOrlaTexPair = createUrcaLitFacadeTextures(false);
+    const urcaOrlaMat = this.trackMat(
+      applyHorizonFog(
+        new THREE.MeshStandardMaterial({
+          map: urcaOrlaTexPair.map,
+          emissiveMap: urcaOrlaTexPair.emissiveMap,
+          color: 0xc2c7d1,
+          emissive: 0xffd89b,
+          emissiveIntensity: 0.9,
+          roughness: 0.86,
+          metalness: 0.0,
+          envMapIntensity: 0.12,
+          fog: true,
+        }),
+        0.34,
+        0.78
+      )
+    );
+    const urcaOrlaCount = 44;
+    const urcaOrlaGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const urcaOrlaInst = new THREE.InstancedMesh(urcaOrlaGeo, urcaOrlaMat, urcaOrlaCount);
+    urcaOrlaInst.name = 'urcaWaterfrontCasario';
+    const urcaCosR = Math.cos(-0.18);
+    const urcaSinR = Math.sin(-0.18);
+    const hNormWater = clamp01((OCEAN_Y - paoBaseY) / (urcaSummitY - paoBaseY));
+
+    for (let i = 0; i < urcaOrlaCount; i++) {
+      const row = i < 28 ? 0 : 1;
+      const frac = row === 0 ? i / 27 : (i - 28) / 15;
+      // Wrap along Morro da Urca's Copacabana & Mureta da Urca bayfront shoreline (+0.55..+3.35 rad, clear of the saddle)
+      const ang = 0.55 + frac * 2.80 + (hash01(i * 11.3 + 2.1) - 0.5) * 0.05;
+      const baseScale = evalContourScale(
+        ang,
+        hNormWater,
+        urcaAsymCos,
+        urcaAsymSin2,
+        urcaAsymCos3,
+        urcaRidgeAmp,
+        urcaSeed
+      );
+      const radialPush = row === 0 ? 1.03 + hash01(i * 7.1) * 0.05 : 0.95 + hash01(i * 9.3) * 0.04;
+      const lx = Math.cos(ang) * urcaRx * baseScale * radialPush;
+      const lz = Math.sin(ang) * urcaRz * baseScale * radialPush;
+      const wx = lx * urcaCosR + lz * urcaSinR + urcaX;
+      const wz = -lx * urcaSinR + lz * urcaCosR + urcaZ;
+
+      const bw = 9.0 + hash01(i * 13.7 + 1.9) * 7.5;
+      const bh = (row === 0 ? 7.0 : 10.0) + hash01(i * 19.1 + 4.3) * 7.0;
+      const bd = 8.0 + hash01(i * 5.9 + 6.7) * 4.5;
+      // Root foundation 4.0 m below yAgua so ZERO waterfront blocks float
+      const yBot = OCEAN_Y - 4.0 + (row === 1 ? 3.5 : 0.0);
+      const totalH = bh + 4.0;
+      this.dummy.position.set(wx, yBot + totalH * 0.5, wz);
+      this.dummy.rotation.set(0, Math.atan2(wx - urcaX, wz - urcaZ), 0);
+      this.dummy.scale.set(bw, totalH, bd);
+      this.dummy.updateMatrix();
+      urcaOrlaInst.setMatrixAt(i, this.dummy.matrix);
+    }
+    urcaOrlaInst.instanceMatrix.needsUpdate = true;
+    urcaOrlaInst.computeBoundingSphere();
+    urcaOrlaInst.castShadow = false;
+    urcaOrlaInst.receiveShadow = false;
+    urcaOrlaInst.frustumCulled = false;
+    urcaOrlaInst.matrixAutoUpdate = false;
+    urcaOrlaInst.updateMatrix();
+
+    paoGroup.add(paoMassifMesh, paoStationsCabinsMesh, paoCableMesh, urcaOrlaInst);
     paoGroup.traverse((obj) => {
       obj.castShadow = false;
       obj.receiveShadow = false;
       obj.frustumCulled = false;
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
     });
     this.group.add(paoGroup);
 
@@ -5871,10 +6361,15 @@ export class RioWorld3D {
     // ------------------------------------------------------------------------
     // 9. STATIC INSTANCED PROPS AROUND THE CLOSED 7,500m CIRCUIT (BUILD ONCE)
     // ------------------------------------------------------------------------
-    const copaModernTex = this.trackTex(createCopacabanaFacadeTexture(0));
+    const copaModernTex = createCopacabanaFacadeTexture(0);
+    this.trackTex(copaModernTex.map);
+    this.trackTex(copaModernTex.emissiveMap);
     this.zonaSulBldgMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        map: copaModernTex,
+        map: copaModernTex.map,
+        emissiveMap: copaModernTex.emissiveMap,
+        emissive: 0xffd89b,
+        emissiveIntensity: 0.90,
         color: 0xffffff,
         roughness: 0.88,
         metalness: 0.0,
@@ -5884,8 +6379,8 @@ export class RioWorld3D {
       new THREE.MeshStandardMaterial({
         map: barraTex.map,
         emissiveMap: barraTex.emissiveMap,
-        emissive: 0xdce6f2,
-        emissiveIntensity: 0.08,
+        emissive: 0xffd89b,
+        emissiveIntensity: 0.92,
         color: 0xffffff,
         roughness: 0.52,
         metalness: 0.22,
@@ -5895,8 +6390,8 @@ export class RioWorld3D {
       new THREE.MeshStandardMaterial({
         map: barraTexAlt.map,
         emissiveMap: barraTexAlt.emissiveMap,
-        emissive: 0xcbd5e1,
-        emissiveIntensity: 0.06,
+        emissive: 0xffd89b,
+        emissiveIntensity: 0.85,
         color: 0xffffff,
         roughness: 0.6,
         metalness: 0.18,
@@ -5904,9 +6399,9 @@ export class RioWorld3D {
     );
     this.lampGlowMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xfef3c7,
-        emissive: 0xfde68a,
-        emissiveIntensity: 0.9,
+        color: 0xffdfb0,
+        emissive: 0xffb347,
+        emissiveIntensity: 1.2,
         roughness: 0.3,
         metalness: 0.1,
       })
@@ -5932,8 +6427,8 @@ export class RioWorld3D {
     this.kioskWarmMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xfef3c7,
-        emissive: 0xf59e0b,
-        emissiveIntensity: 0.55,
+        emissive: 0xffb347,
+        emissiveIntensity: 1.05,
         roughness: 0.35,
         metalness: 0.08,
       })
@@ -6515,9 +7010,9 @@ export class RioWorld3D {
     );
     const medianLedMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xf8fafc,
-        emissive: 0xe0f2fe,
-        emissiveIntensity: 1.15,
+        color: 0xffe4b8,
+        emissive: 0xffb347,
+        emissiveIntensity: 1.2,
         roughness: 0.22,
         metalness: 0.08,
       })
@@ -6782,22 +7277,54 @@ export class RioWorld3D {
     }
     copaUvAttr.needsUpdate = true;
 
-    const copaTileTex = this.trackTex(createCopacabanaFacadeTexture(1));
-    const copaGlassTex = this.trackTex(createCopacabanaFacadeTexture(2));
-    const copaDecoTex = this.trackTex(createCopacabanaFacadeTexture(3));
+    const copaTileTex = createCopacabanaFacadeTexture(1);
+    const copaGlassTex = createCopacabanaFacadeTexture(2);
+    const copaDecoTex = createCopacabanaFacadeTexture(3);
+    this.textures.push(
+      copaTileTex.map,
+      copaTileTex.emissiveMap,
+      copaGlassTex.map,
+      copaGlassTex.emissiveMap,
+      copaDecoTex.map,
+      copaDecoTex.emissiveMap
+    );
     const crossStreetTex = this.trackTex(createCrossStreetAsphaltTexture());
 
-    // 4 distinct architectural typologies — matte BRDF (roughness 0.86..0.90, metalness 0.0; glass tower 0.28 / 0.15) & ZERO emissive
+    // 4 distinct architectural typologies — nocturnal warm window emissiveMaps (#ffd89b, 0.85..0.95), ZERO PointLights
     const copaFacadeMats: readonly THREE.MeshStandardMaterial[] = [
       this.zonaSulBldgMat,
       this.trackMat(
-        new THREE.MeshStandardMaterial({ map: copaTileTex, color: 0xffffff, roughness: 0.86, metalness: 0.0 })
+        new THREE.MeshStandardMaterial({
+          map: copaTileTex.map,
+          emissiveMap: copaTileTex.emissiveMap,
+          emissive: 0xffd89b,
+          emissiveIntensity: 0.95,
+          color: 0xffffff,
+          roughness: 0.86,
+          metalness: 0.0,
+        })
       ),
       this.trackMat(
-        new THREE.MeshStandardMaterial({ map: copaGlassTex, color: 0xffffff, roughness: 0.28, metalness: 0.15 })
+        new THREE.MeshStandardMaterial({
+          map: copaGlassTex.map,
+          emissiveMap: copaGlassTex.emissiveMap,
+          emissive: 0xffd89b,
+          emissiveIntensity: 0.85,
+          color: 0xffffff,
+          roughness: 0.28,
+          metalness: 0.15,
+        })
       ),
       this.trackMat(
-        new THREE.MeshStandardMaterial({ map: copaDecoTex, color: 0xffffff, roughness: 0.90, metalness: 0.0 })
+        new THREE.MeshStandardMaterial({
+          map: copaDecoTex.map,
+          emissiveMap: copaDecoTex.emissiveMap,
+          emissive: 0xffd89b,
+          emissiveIntensity: 0.92,
+          color: 0xffffff,
+          roughness: 0.90,
+          metalness: 0.0,
+        })
       ),
     ];
     const copaCrownMat = this.trackMat(
@@ -7314,9 +7841,19 @@ export class RioWorld3D {
     copaPalaceGroup.position.set(cpPosX, cpPosY, cpPosZ);
     copaPalaceGroup.rotation.y = cpYaw + Math.PI * 0.5;
 
-    const cpTex = this.trackTex(createCopacabanaPalaceTexture());
+    const cpTex = createCopacabanaPalaceTexture();
+    this.trackTex(cpTex.map);
+    this.trackTex(cpTex.emissiveMap);
     const cpFacadeMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ map: cpTex, color: 0xffffff, roughness: 0.78, metalness: 0.0 })
+      new THREE.MeshStandardMaterial({
+        map: cpTex.map,
+        emissiveMap: cpTex.emissiveMap,
+        emissive: 0xffd89b,
+        emissiveIntensity: 0.95,
+        color: 0xffffff,
+        roughness: 0.78,
+        metalness: 0.0,
+      })
     );
     const cpCreamTrimMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0xebe6dc, roughness: 0.78, metalness: 0.0 })
@@ -13371,7 +13908,6 @@ export class RioWorld3D {
     const dynamicNodes = new Set<THREE.Object3D>([
       this.group,
       this.skyCloudRingGroup,
-      this.cristoMistGroup,
       islandGroup,
     ]);
     const markDynamicWithAncestors = (node: THREE.Object3D): void => {
@@ -13383,7 +13919,6 @@ export class RioWorld3D {
       }
     };
     markDynamicWithAncestors(this.skyCloudRingGroup);
-    markDynamicWithAncestors(this.cristoMistGroup);
     for (let i = 0; i < this.floatingProps.length; i++) {
       markDynamicWithAncestors(this.floatingProps[i].mesh);
     }
@@ -13424,7 +13959,7 @@ export class RioWorld3D {
   public update(
     elapsedSec: number,
     distanceMeters: number,
-    atmosphere: RioAtmosphereSample
+    _atmosphere: RioAtmosphereSample
   ): void {
     if (!this.group.visible) return;
 
@@ -13439,57 +13974,29 @@ export class RioWorld3D {
       chunk.mesh.visible = distS <= chunk.halfSpanS + 650;
     }
 
-    // 1. Subtle animated ocean wave shimmer & atmospheric sea tint (ZERO vertex/instance rewrites)
+    // 1. Subtle animated nocturnal ocean wave shimmer (#050e1f deep midnight navy, ZERO vertex/instance rewrites)
     this.oceanTex.offset.set((elapsedSec * 0.012) % 1, (elapsedSec * 0.008) % 1);
+    this.oceanMat.color.setHex(0x050e1f);
+    this.oceanMat.emissive.setHex(0x07152e);
+    this.oceanMat.emissiveIntensity = 0.10 + 0.015 * Math.sin(elapsedSec * 1.4);
 
-    const seaR = clamp01(0.04 + atmosphere.skyHorR * 0.16 + atmosphere.sunR * 0.06);
-    const seaG = clamp01(0.36 + atmosphere.skyMidG * 0.24 + atmosphere.hemiSkyG * 0.08);
-    const seaB = clamp01(0.56 + atmosphere.skyTopB * 0.28 + atmosphere.skyHorB * 0.1);
-    this.oceanMat.color.setRGB(seaR, seaG, seaB, THREE.SRGBColorSpace);
-
-    this.oceanMat.emissive.setRGB(
-      clamp01(atmosphere.skyHorR * 0.14),
-      clamp01(atmosphere.skyMidG * 0.16 + 0.05),
-      clamp01(atmosphere.skyTopB * 0.20 + 0.08),
-      THREE.SRGBColorSpace
-    );
-    this.oceanMat.emissiveIntensity =
-      0.05 + atmosphere.headlightOpacity * 0.04 + 0.012 * Math.sin(elapsedSec * 1.6);
-
-    // 1b. Slow sky cloud & Corcovado low-mist drift + Copacabana -> Barra sunset tint (ZERO per-frame allocations)
+    // 1b. Slow nocturnal sky cloud drift (polar zenith fade intact, subtle opacity <= 0.18, ZERO per-frame allocations)
     this.skyCloudTex.offset.set((elapsedSec * 0.0022) % 1, (elapsedSec * 0.0006) % 1);
     this.skyCloudRingGroup.rotation.y = elapsedSec * 0.0018;
-    this.cristoMistGroup.rotation.y = elapsedSec * 0.011;
+    this.skyCloudMat.color.setHex(0x2e4266);
+    this.skyCloudBankMat.color.setHex(0x26395c);
 
-    const sunsetWarmth = clamp01((atmosphere.skyHorR - atmosphere.skyHorB) * 1.15);
-    const dayClear = clamp01(1 - sunsetWarmth * 1.45);
-    const cloudR = clamp01(0.68 + atmosphere.sunR * 0.18 + atmosphere.skyHorR * 0.14 + dayClear * 0.08);
-    const cloudG = clamp01(0.66 + atmosphere.sunG * 0.18 + atmosphere.skyMidG * 0.14 + dayClear * 0.09);
-    const cloudB = clamp01(0.62 + atmosphere.sunB * 0.16 + atmosphere.skyMidB * 0.20 + dayClear * 0.12);
-    this.skyCloudMat.color.setRGB(cloudR, cloudG, cloudB, THREE.SRGBColorSpace);
-    this.skyCloudBankMat.color.setRGB(cloudR, cloudG, cloudB, THREE.SRGBColorSpace);
-    this.cristoMistMat.color.setRGB(
-      clamp01(cloudR * 0.98 + 0.02),
-      clamp01(cloudG * 0.98 + 0.02),
-      clamp01(cloudB * 0.99 + 0.01),
-      THREE.SRGBColorSpace
-    );
+    // 1c. Vista Ring nocturnal horizon silhouette sync (ZERO allocations)
+    this.vistaRingMat.color.setHex(0x14223a);
+    this.vistaRingMat.opacity = 0.54;
 
-    // 1c. Vista Ring horizon skyline atmospheric color & opacity sync (Copacabana cool mist -> Barra golden/rose sunset, ZERO allocations)
-    const vistaR = clamp01(atmosphere.fogR * 0.62 + atmosphere.skyHorR * 0.28 + sunsetWarmth * 0.08);
-    const vistaG = clamp01(atmosphere.fogG * 0.64 + atmosphere.skyMidG * 0.22 + atmosphere.skyHorG * 0.10);
-    const vistaB = clamp01(atmosphere.fogB * 0.68 + atmosphere.skyMidB * 0.22 - sunsetWarmth * 0.06);
-    this.vistaRingMat.color.setRGB(vistaR, vistaG, vistaB, THREE.SRGBColorSpace);
-    this.vistaRingMat.opacity = 0.72 + sunsetWarmth * 0.14;
-
-    // 2. Lamp post, tunnel luminaire, kiosk warm counter & building window glow
-    const nightGlowFactor = clamp01((atmosphere.headlightOpacity - 0.1) / 0.46);
-    this.lampGlowMat.emissiveIntensity = 0.45 + nightGlowFactor * 1.75;
+    // 2. Nocturnal street lamps (#ffb347, 1.2), tunnel luminaires, beach kiosks & lit building windows
+    this.lampGlowMat.emissiveIntensity = 1.2;
     this.tunnelLampMat.emissiveIntensity = 1.95 + 0.18 * Math.sin(elapsedSec * 2.4);
     this.tunnel2LampMat.emissiveIntensity = 1.30 + 0.10 * Math.sin(elapsedSec * 2.4);
-    this.kioskWarmMat.emissiveIntensity = 0.35 + nightGlowFactor * 1.35;
-    this.barraBldgMat.emissiveIntensity = 0.03 + nightGlowFactor * 0.42;
-    this.barraBldgAltMat.emissiveIntensity = 0.02 + nightGlowFactor * 0.34;
+    this.kioskWarmMat.emissiveIntensity = 1.05;
+    this.barraBldgMat.emissiveIntensity = 0.92;
+    this.barraBldgAltMat.emissiveIntensity = 0.85;
 
     // 3. Gentle lagoon wave bobbing for Ilha dos Pescadores boats & jet skis (zero allocations)
     for (let i = 0; i < this.floatingProps.length; i++) {
