@@ -327,32 +327,41 @@ export function createRioContinentalTerrain(
     return inside;
   };
 
-  // Precompute tunnel portal world coordinates for exact portal-aperture quad culling
+  // Precompute tunnel portal world coordinates + local orthonormal axes for exact portal-aperture quad culling
   const portalCenters: Array<{
     readonly x: number;
     readonly z: number;
+    readonly tx: number;
+    readonly tz: number;
+    readonly rx: number;
+    readonly rz: number;
     readonly s: number;
     readonly yRoad: number;
+    readonly halfRoadW: number;
     readonly wallHalfW: number;
+    readonly vaultH: number;
   }> = [];
   for (let ti = 0; ti < tunnels.length; ti++) {
     const t = tunnels[ti];
-    sampleRioSplineInto(frameScratch, t.startS);
-    portalCenters.push({
-      x: frameScratch.posX,
-      z: frameScratch.posZ,
-      s: t.startS,
-      yRoad: frameScratch.posY,
-      wallHalfW: frameScratch.wallHalfW,
-    });
-    sampleRioSplineInto(frameScratch, t.endS);
-    portalCenters.push({
-      x: frameScratch.posX,
-      z: frameScratch.posZ,
-      s: t.endS,
-      yRoad: frameScratch.posY,
-      wallHalfW: frameScratch.wallHalfW,
-    });
+    const vaultH = t.vaultHeightM ?? 9.55;
+    for (const portalS of [t.startS, t.endS]) {
+      sampleRioSplineInto(frameScratch, portalS);
+      const tLen = Math.hypot(frameScratch.tangentX, frameScratch.tangentZ) || 1.0;
+      const rLen = Math.hypot(frameScratch.rightX, frameScratch.rightZ) || 1.0;
+      portalCenters.push({
+        x: frameScratch.posX,
+        z: frameScratch.posZ,
+        tx: frameScratch.tangentX / tLen,
+        tz: frameScratch.tangentZ / tLen,
+        rx: frameScratch.rightX / rLen,
+        rz: frameScratch.rightZ / rLen,
+        s: portalS,
+        yRoad: frameScratch.posY,
+        halfRoadW: frameScratch.halfRoadW,
+        wallHalfW: frameScratch.wallHalfW,
+        vaultH,
+      });
+    }
   }
 
   // Reusable projection output struct (zero allocation during vertex loop)
@@ -502,36 +511,34 @@ export function createRioContinentalTerrain(
         (1.0 - smoothstep(bridgeEndS - 14.0, bridgeEndS + 38.0, s));
       const inUrban = clamp01(1.0 - Math.max(inS2, bridgeMask));
 
-      // Widened non-tunnel road protection corridor:
-      // - Strictly locked at y = yRoad - 0.55 m across |dLat| <= halfRoadW + 9.0 m (and proj.absDist <= halfRoadW + 9.0 m)
-      // - Smooth transition between +9.0 m and +18.0 m so ZERO green terrain triangles ever pierce asphalt, shoulders or curbs
-      //   even across tight Serra da Tijuca hairpins (~19 m grid cells)
-      const roadProtectHalfW = halfRoadW + 9.0;
-      const roadProtectOuterW = halfRoadW + 18.0;
+      // Corte 3A-Fix: Widened non-tunnel road safety corridor (ZERO hillside invading asphalt & ZERO ocean gap in Serra)
+      // - Strictly locked at y = yRoad - 0.85 m across |dLat| <= halfRoadW + 14.0 m (and proj.absDist <= halfRoadW + 14.0 m)
+      // - Smooth hillside rise beginning ONLY between halfRoadW + 14.0 m and halfRoadW + 36.0 m via smoothstep,
+      //   so even ~19 m cells (~25 m diagonals) across tight R = 51 m Serra hairpins never lift above yRoad
+      const roadProtectHalfW = halfRoadW + 14.0;
+      const roadProtectOuterW = halfRoadW + 36.0;
       const beachEdge = halfRoadW + 2.0;
-      const roadUnderY = yRoad - 0.55;
+      const roadUnderY = yRoad - 0.85;
       let y = roadUnderY;
 
       if (dLat > halfRoadW) {
         // SEA SIDE (+R):
-        // - In beach/coastal zones (S1/S3): strictly <= yRoad - 0.65 m for all dLat >= halfRoadW + 2.0 m,
+        // - In beach/coastal zones (S1/S3): strictly <= yRoad - 0.85 m for all dLat >= halfRoadW + 2.0 m,
         //   descending smoothly to seaFloorY = yAgua - 18.0 m (ZERO green triangles poking through sand!)
-        const tVerge = smoothstep(halfRoadW, beachEdge, dLat);
-        const yBeachDropStart = lerp(roadUnderY, yRoad - 0.68, tVerge);
         const tBeach = smoothstep(beachEdge, halfRoadW + 56.0, dLat);
         const yBeachSea =
           dLat <= beachEdge
-            ? yBeachDropStart
-            : lerp(yRoad - 0.68, seaFloorY, Math.pow(tBeach, 0.65));
+            ? roadUnderY
+            : lerp(roadUnderY, seaFloorY, Math.pow(tBeach, 0.65));
 
         if (inS2 > 0.01) {
-          // Serra da Tijuca sea slope: locked at yRoad - 0.55 m out to halfRoadW + 9.0 m,
-          // smooth transition across +9.0..+18.0 m, then steep rainforest plunge to seabed
+          // Serra da Tijuca sea slope: locked solidly at yRoad - 0.85 m out to halfRoadW + 14.0 m,
+          // smooth transition across +14.0..+36.0 m, then continuous forested descent to seabed (ZERO gap under trees)
           const releaseSea = smoothstep(roadProtectHalfW, roadProtectOuterW, dLat);
           const tCliff = smoothstep(roadProtectHalfW, roadProtectOuterW + 135.0, dLat);
           const cliffMid = Math.sin(tCliff * Math.PI);
           const ySerraSeaRaw =
-            lerp(roadUnderY, seaFloorY, tCliff) + nFbm * 3.8 * cliffMid * releaseSea;
+            lerp(roadUnderY, seaFloorY, tCliff) + nFbm * 3.2 * cliffMid * releaseSea;
           const ySerraSea =
             dLat <= roadProtectHalfW
               ? roadUnderY
@@ -541,7 +548,7 @@ export function createRioContinentalTerrain(
           y = yBeachSea;
         }
       } else if (dLat < -roadProtectHalfW && proj.absDist > roadProtectHalfW) {
-        // CONTINENTAL / URBAN SIDE (-R): strictly beyond halfRoadW + 9.0 m protection corridor
+        // CONTINENTAL / URBAN SIDE (-R): strictly beyond halfRoadW + 14.0 m safety corridor
         const absDLat = Math.max(-dLat, proj.absDist);
         const protectReleaseT = smoothstep(roadProtectHalfW, roadProtectOuterW, absDLat);
 
@@ -551,9 +558,9 @@ export function createRioContinentalTerrain(
         const yUrbanTarget = lerp(yRoad - 0.28, yRoad + 0.90 + nFbm * 0.30, urbanRiseT);
         const yUrbanFlat = lerp(roadUnderY, yUrbanTarget, protectReleaseT);
 
-        // (b) Serra da Tijuca (-R): smooth climb beginning only beyond +9.0..+18.0 m transition band
-        //     so adjacent 19 m triangles bridging tight hairpins remain strictly below asphalt level
-        const serraWallT = smoothstep(roadProtectOuterW - 2.0, roadProtectOuterW + 64.0, absDLat);
+        // (b) Serra da Tijuca (-R): gentle smoothstep climb strictly between halfRoadW + 14.0 m and +36.0 m+
+        //     Zero-derivative start guarantees diagonal edges across tight curves stay strictly beneath yRoad
+        const serraWallT = smoothstep(roadProtectHalfW, roadProtectOuterW + 58.0, absDLat);
         const ySerraRaw =
           roadUnderY + serraWallT * (22.0 + nRidge * 18.0 + (nFbm * 0.5 + 0.5) * 10.0);
         const ySerraSlope = lerp(roadUnderY, ySerraRaw, protectReleaseT);
@@ -578,63 +585,73 @@ export function createRioContinentalTerrain(
         y = lerp(y, seaFloorY, channelWeight);
       }
 
-      // 3c. Organic Continental Mountain Massifs over Tunnel 1 (2440..2740) & Tunnel 2 (6930..7210)
-      //     - Wide lateral mountain skirt out to |dLat| >= halfRoadW + 38 m on BOTH sides (including ±25 m portal margins)
-      //       descending smoothly in rocky/forested cliff to yAgua - 18 m (eliminates ALL blue ocean leaks beside portals!)
-      //     - Inner track corridor (|dLat| <= halfRoadW + 3.5 m) stays 100% unobstructed at entrances & exits
+      // 3c. Smooth Organic Bell-Curve Mountain Massifs over Tunnel 1 (2440..2740) & Tunnel 2 (6930..7210)
+      //     - Broad organic bell profile (lateral smoothstep span = 72 m >= 68 m) + smooth longitudinal ramp
+      //       from [startS - 35 m .. startS + 12 m] (and symmetric exit), eliminating pointy V-shaped cones
+      //     - Continuous roof above the vault (>= vaultH + 8.5 m clearance)
+      //     - Portal mouths (|dLat| <= halfRoadW + 4.5 m outside interior roof) strictly locked at yRoad - 0.85 m
       let onTunnelRoof = 0;
       for (let ti = 0; ti < tunnels.length; ti++) {
         const tun = tunnels[ti];
         const vaultH = tun.vaultHeightM ?? 9.55;
         const isJoatinga = ti === 1;
 
-        // Full-strength longitudinal skirt covering [startS - 25 m .. endS + 25 m], tapering organically to ±52 m
+        // Smooth longitudinal envelope: gentle ramp across [startS - 35 m .. startS + 12 m] and [endS - 12 m .. endS + 35 m]
         const flankLongMask =
-          smoothstep(tun.startS - 52.0, tun.startS - 25.0, s) *
-          (1.0 - smoothstep(tun.endS + 25.0, tun.endS + 52.0, s));
+          smoothstep(tun.startS - 35.0, tun.startS + 12.0, s) *
+          (1.0 - smoothstep(tun.endS - 12.0, tun.endS + 35.0, s));
 
         if (flankLongMask > 0.001) {
-          const insideTubeStrict = s >= tun.startS + 3.0 && s <= tun.endS - 3.0;
+          const insideTubeStrict = s >= tun.startS + 4.0 && s <= tun.endS - 4.0;
           const absDLat = Math.abs(dLat);
-          const portalCorridorW = halfRoadW + 3.5; // 10.3 m exact clear corridor at portal mouths
+          const portalCorridorW = halfRoadW + 4.5; // Clear portal aperture corridor
           const inRoadCorridor = absDLat <= portalCorridorW;
 
-          // Organic mountain ridge height: guaranteed >= yRoad + vaultH + 8.5 m (>= 18.05 m above yRoad)
+          // Organic rounded mountain dome height: guaranteed >= yRoad + vaultH + 8.5 m
           const ridgeVar =
-            fbm3(wx * 1.35 + ti * 77.0, wz * 1.35 - ti * 53.0) * 4.5 +
-            ridge3(wx * 1.2 - ti * 31.0, wz * 1.2 + ti * 61.0) * 11.5;
-          const crestBaseH = (isJoatinga ? 25.5 : 22.5) + Math.max(0.0, ridgeVar + 3.5);
+            fbm3(wx * 1.15 + ti * 77.0, wz * 1.15 - ti * 53.0) * 3.8 +
+            ridge3(wx * 0.95 - ti * 31.0, wz * 0.95 + ti * 61.0) * 8.5;
+          const crestBaseH = (isJoatinga ? 24.5 : 22.0) + Math.max(0.0, ridgeVar + 3.0);
           const minSafeCrestH = vaultH + 8.5;
           const crestY = yRoad + Math.max(minSafeCrestH, crestBaseH);
 
-          // Wide lateral rocky/green mountain shoulder staying well above sea level out to |dLat| = halfRoadW + 38 m,
-          // then descending smoothly to seaFloorY = -19.35 m across [halfRoadW + 38 .. halfRoadW + 118 m]
-          const shoulderOuterLat = halfRoadW + 38.0;
-          const toeOuterLat = halfRoadW + 118.0;
-          const shoulderY = yRoad + (isJoatinga ? 12.5 : 10.5) + Math.max(0.0, ridgeVar * 0.45);
-          const innerSlopeT = smoothstep(portalCorridorW + 4.0, shoulderOuterLat, absDLat);
-          const outerDropT = smoothstep(shoulderOuterLat, toeOuterLat, absDLat);
+          // Wide organic lateral bell curve: smoothstep span = 72 m (>= 68 m) from bellInnerLat to bellOuterLat,
+          // then smooth continuous descent to seaFloorY = -19.35 m across [bellOuterLat .. halfRoadW + 148 m]
+          const bellInnerLat = halfRoadW + 10.0;
+          const bellOuterLat = halfRoadW + 82.0; // 72 m wide lateral bell smoothstep
+          const toeOuterLat = halfRoadW + 148.0;
+          const shoulderY = yRoad + (isJoatinga ? 11.5 : 10.0) + Math.max(0.0, ridgeVar * 0.35);
+          const bellWeight = 1.0 - smoothstep(bellInnerLat, bellOuterLat, absDLat);
+          const outerDropT = smoothstep(bellOuterLat - 8.0, toeOuterLat, absDLat);
           const flankTargetY =
-            absDLat <= shoulderOuterLat
-              ? lerp(crestY, shoulderY, innerSlopeT)
+            absDLat <= bellOuterLat
+              ? lerp(shoulderY, crestY, bellWeight)
               : lerp(shoulderY, seaFloorY, outerDropT);
 
           if (insideTubeStrict && inRoadCorridor) {
-            // Directly above tunnel interior vault -> full mountain crest with >= 8.5 m clearance above vault
-            const tubeY = Math.max(y, crestY);
+            // Directly above tunnel interior vault -> continuous smooth mountain roof with >= 8.5 m clearance
+            const roofLongBlend =
+              smoothstep(tun.startS + 2.0, tun.startS + 12.0, s) *
+              (1.0 - smoothstep(tun.endS - 12.0, tun.endS - 2.0, s));
+            const safeVaultY = yRoad + minSafeCrestH;
+            const targetRoofY = lerp(safeVaultY, crestY, roofLongBlend);
+            const tubeY = Math.max(y, targetRoofY);
             const clearance = tubeY - (yRoad + vaultH);
             if (clearance < minTunnelClearanceM) {
               minTunnelClearanceM = clearance;
             }
             y = tubeY;
             onTunnelRoof = 1;
-          } else if (!inRoadCorridor) {
-            // Mountain flanks outside the open portal corridor (|dLat| > halfRoadW + 3.5 m)
-            const throatExit = smoothstep(portalCorridorW, portalCorridorW + 5.5, absDLat);
-            const flankEnv = insideTubeStrict ? 1.0 : flankLongMask * throatExit;
+          } else if (inRoadCorridor) {
+            // Directly inside open portal approach/exit corridor (|dLat| <= halfRoadW + 4.5 m): strictly yRoad - 0.85 m
+            y = roadUnderY;
+          } else {
+            // Wide smooth lateral hillsides hugging the tunnel flanks & portals (24 m smooth ramp eliminates V-cones)
+            const throatExit = smoothstep(portalCorridorW, portalCorridorW + 24.0, absDLat);
+            const flankEnv = insideTubeStrict ? flankLongMask : flankLongMask * throatExit;
             if (flankEnv > 0.001 && flankTargetY > y) {
               y = lerp(y, flankTargetY, flankEnv);
-              if (insideTubeStrict && absDLat <= shoulderOuterLat) {
+              if (insideTubeStrict && absDLat <= bellOuterLat) {
                 onTunnelRoof = 1;
               }
             }
@@ -689,35 +706,51 @@ export function createRioContinentalTerrain(
       const qMaxY = Math.max(y00, y10, y01, y11);
 
       let skipPortalQuad = false;
-      if (qMaxY - qMinY > 8.0) {
-        const cx =
-          (positions[a0 * 3] + positions[b0 * 3] + positions[a1 * 3] + positions[b1 * 3]) * 0.25;
-        const cz =
-          (positions[a0 * 3 + 2] +
-            positions[b0 * 3 + 2] +
-            positions[a1 * 3 + 2] +
-            positions[b1 * 3 + 2]) *
-          0.25;
+      if (qMaxY - qMinY > 2.2) {
+        const x00 = positions[a0 * 3];
+        const z00 = positions[a0 * 3 + 2];
+        const x10 = positions[b0 * 3];
+        const z10 = positions[b0 * 3 + 2];
+        const x01 = positions[a1 * 3];
+        const z01 = positions[a1 * 3 + 2];
+        const x11 = positions[b1 * 3];
+        const z11 = positions[b1 * 3 + 2];
+        const cx = (x00 + x10 + x01 + x11) * 0.25;
+        const cz = (z00 + z10 + z01 + z11) * 0.25;
 
         for (let pi = 0; pi < portalCenters.length; pi++) {
           const pc = portalCenters[pi];
-          const dx = cx - pc.x;
-          const dz = cz - pc.z;
-          if (dx * dx + dz * dz < 34.0 * 34.0) {
-            const hasThroat =
-              (y00 < pc.yRoad + 5.0 && Math.abs(vDLat[a0]) <= pc.wallHalfW + 2.5) ||
-              (y10 < pc.yRoad + 5.0 && Math.abs(vDLat[b0]) <= pc.wallHalfW + 2.5) ||
-              (y01 < pc.yRoad + 5.0 && Math.abs(vDLat[a1]) <= pc.wallHalfW + 2.5) ||
-              (y11 < pc.yRoad + 5.0 && Math.abs(vDLat[b1]) <= pc.wallHalfW + 2.5);
-            const hasRoof =
-              vOnTunnelRoof[a0] === 1 ||
-              vOnTunnelRoof[b0] === 1 ||
-              vOnTunnelRoof[a1] === 1 ||
-              vOnTunnelRoof[b1] === 1 ||
-              qMaxY > pc.yRoad + 12.0;
-            if (hasThroat && hasRoof) {
-              skipPortalQuad = true;
-              break;
+          const cdx = cx - pc.x;
+          const cdz = cz - pc.z;
+          // Strictly local to the 4 tunnel portal mouths (never omits quads elsewhere in the Serra)
+          if (cdx * cdx + cdz * cdz < 42.0 * 42.0) {
+            const s00 = (x00 - pc.x) * pc.tx + (z00 - pc.z) * pc.tz;
+            const s10 = (x10 - pc.x) * pc.tx + (z10 - pc.z) * pc.tz;
+            const s01 = (x01 - pc.x) * pc.tx + (z01 - pc.z) * pc.tz;
+            const s11 = (x11 - pc.x) * pc.tx + (z11 - pc.z) * pc.tz;
+            const minLocalS = Math.min(s00, s10, s01, s11);
+            const maxLocalS = Math.max(s00, s10, s01, s11);
+
+            if (minLocalS <= 18.0 && maxLocalS >= -18.0) {
+              const l00 = (x00 - pc.x) * pc.rx + (z00 - pc.z) * pc.rz;
+              const l10 = (x10 - pc.x) * pc.rx + (z10 - pc.z) * pc.rz;
+              const l01 = (x01 - pc.x) * pc.rx + (z01 - pc.z) * pc.rz;
+              const l11 = (x11 - pc.x) * pc.rx + (z11 - pc.z) * pc.rz;
+              const minLocalLat = Math.min(l00, l10, l01, l11);
+              const maxLocalLat = Math.max(l00, l10, l01, l11);
+              const apertureHalfW = pc.halfRoadW + 4.5;
+
+              // Omit ONLY quads that physically bridge across the open frontal portal aperture (|lat| <= halfRoadW + 4.5 m, ±18 m)
+              // while keeping flat approach ground (qMaxY <= yRoad + 1.5) & high continuous roof (qMinY >= yRoad + vaultH + 2.5) intact
+              if (
+                minLocalLat <= apertureHalfW &&
+                maxLocalLat >= -apertureHalfW &&
+                qMaxY > pc.yRoad + 1.5 &&
+                qMinY < pc.yRoad + pc.vaultH + 2.5
+              ) {
+                skipPortalQuad = true;
+                break;
+              }
             }
           }
         }
@@ -793,8 +826,8 @@ export function createRioContinentalTerrain(
     }
 
     // Track corridor floor directly under asphalt/curbs/protection shoulders: neutral urban stone/concrete gray
-    if (Math.abs(dLat) <= halfRoadW + 9.0 && onTunnelRoof === 0 && y > oceanY - 1.0) {
-      const corridorMask = 1.0 - smoothstep(halfRoadW + 2.0, halfRoadW + 9.2, Math.abs(dLat));
+    if (Math.abs(dLat) <= halfRoadW + 14.0 && onTunnelRoof === 0 && y > oceanY - 1.0) {
+      const corridorMask = 1.0 - smoothstep(halfRoadW + 2.5, halfRoadW + 14.2, Math.abs(dLat));
       cWork.lerp(cUrbanGray, corridorMask * (0.75 * inUrban + 0.35 * inS2));
     }
 
@@ -1633,74 +1666,10 @@ export function createMorroDoSumareComplex(options: MorroDoSumareOptions): Morro
 //                             + PONTE RIO-NITERÓI SOBRE A BAÍA DE GUANABARA
 // - Total: EXATAMENTE 3 Draw Calls (<= 3):
 //   1. distantHorizonMountains (malha triangular baixa, 65..240 m, base yAgua - 20 m, #5a6e82)
-//   2. rioNiteroiBridgeDeck (tabuleiro contínuo 18 m, arco suave yAgua + 16 -> +52 -> +16 m + luzes emissivas)
-//   3. rioNiteroiBridgePiers (InstancedMesh pilares duplos a cada 65 m, base yAgua - 15 m)
+//   2. rioNiteroiBridgeDeck (tabuleiro reto 16 m x 2.8 m, arco suave yAgua + 16 -> +48 -> +16 m, concreto #8f9aa6)
+//   3. rioNiteroiBridgePiers (InstancedMesh pilares duplos a cada 80 m sobre o vão d'água, base yAgua - 15 m)
 // - ZERO PointLights, castShadow = false, receiveShadow = false, matrixAutoUpdate = false, dispose() completo
 // ============================================================================
-
-function createRioBridgeDeckTextures(): {
-  map: THREE.CanvasTexture;
-  emissiveMap: THREE.CanvasTexture;
-} {
-  const w = 256;
-  const h = 64;
-
-  // Diffuse map: u in [0..0.38] concrete girder, [0.38..0.64] asphalt deck, [0.64..0.84] barrier, [0.84..1.0] light strip
-  const diffCanvas = document.createElement('canvas');
-  diffCanvas.width = w;
-  diffCanvas.height = h;
-  const dCtx = diffCanvas.getContext('2d');
-  if (dCtx) {
-    dCtx.fillStyle = '#bcc4cc';
-    dCtx.fillRect(0, 0, Math.floor(w * 0.38), h);
-    dCtx.fillStyle = '#9aa3ad';
-    dCtx.fillRect(0, 0, 14, h);
-
-    dCtx.fillStyle = '#4a525b';
-    dCtx.fillRect(Math.floor(w * 0.38), 0, Math.floor(w * 0.26), h);
-    dCtx.fillStyle = '#d8dee6';
-    dCtx.fillRect(Math.floor(w * 0.505), 0, 4, h);
-
-    dCtx.fillStyle = '#d0d7df';
-    dCtx.fillRect(Math.floor(w * 0.64), 0, Math.floor(w * 0.20), h);
-
-    // Subtle bridge lamp posts / lighting ribbon band
-    dCtx.fillStyle = '#6c7682';
-    dCtx.fillRect(Math.floor(w * 0.84), 0, w - Math.floor(w * 0.84), h);
-    dCtx.fillStyle = '#fff0c8';
-    dCtx.fillRect(Math.floor(w * 0.87), 18, Math.floor(w * 0.10), 28);
-  }
-
-  // Emissive map: black everywhere except subtle warm amber beacon dots on the lighting strip
-  const emCanvas = document.createElement('canvas');
-  emCanvas.width = w;
-  emCanvas.height = h;
-  const eCtx = emCanvas.getContext('2d');
-  if (eCtx) {
-    eCtx.fillStyle = '#000000';
-    eCtx.fillRect(0, 0, w, h);
-    eCtx.fillStyle = '#ffe2a6';
-    eCtx.fillRect(Math.floor(w * 0.88), 20, Math.floor(w * 0.08), 24);
-  }
-
-  const configureTex = (canvas: HTMLCanvasElement): THREE.CanvasTexture => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.generateMipmaps = true;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    tex.anisotropy = 4;
-    tex.needsUpdate = true;
-    return tex;
-  };
-
-  return {
-    map: configureTex(diffCanvas),
-    emissiveMap: configureTex(emCanvas),
-  };
-}
 
 export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioHorizonResult {
   const oceanY = options.oceanY ?? DEFAULT_OCEAN_Y;
@@ -1832,81 +1801,98 @@ export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioH
   materials.push(mtMat);
 
   // --------------------------------------------------------------------------
-  // 2. DRAW CALLS 2 & 3: PONTE RIO-NITERÓI OVER GUANABARA BAY
-  //    Span = 1600 m, width = 18 m, deck yAgua + 16 m rising smoothly to yAgua + 52 m central arch
-  //    Double concrete piers every 65 m (InstancedMesh, buried to yAgua - 15 m), subtle emissive lighting strip
+  // 2. DRAW CALLS 2 & 3: PONTE RIO-NITERÓI DISTANTE SOBRE O FUNDO DA BAÍA DE GUANABARA
+  //    - Corda reta distante atrás do Pão de Açúcar (>= 900 m de toda a pista jogável)
+  //    - Ambas extremidades (angA = bayAng - 0.52 rad, angB = bayAng + 0.18 rad) embutidas
+  //      diretamente na base das montanhas distantes (rAnchor = max(rInnerA, rInnerB) + 60 m)
+  //    - Tabuleiro 16 m x 2.8 m, cota base yAgua + 16 m, arco central suave até yAgua + 48 m (~35% de L)
+  //    - Pilares duplos a cada 80 m (InstancedMesh) no vão d'água, base em yAgua - 15 m
+  //    - Material concreto fosco sóbrio #8f9aa6 (roughness 0.92, metalness 0.0, fog: true)
   // --------------------------------------------------------------------------
-  const bridgeCenterDist = 1490.0;
-  const bridgeCenterAng = bayAng - 0.24; // Behind Pão de Açúcar over open Guanabara Bay
-  const brCenterX = centerX + Math.cos(bridgeCenterAng) * bridgeCenterDist;
-  const brCenterZ = centerZ + Math.sin(bridgeCenterAng) * bridgeCenterDist;
+  const evalMountainRInner = (ang: number): number => {
+    const t = (ang - mtArcStart) / mtSpanAng;
+    const radialWave =
+      Math.sin(t * Math.PI * 5.0 + 0.6) * 52.0 +
+      Math.cos(t * Math.PI * 11.0 - 1.1) * 28.0 +
+      Math.sin(t * Math.PI * 19.0 + 2.3) * 12.0;
+    const rCrest = mtRadiusBase + radialWave;
+    return rCrest - (135.0 + Math.sin(t * Math.PI * 9.0) * 28.0);
+  };
 
-  // Bridge axis crossing the bay in postcard perspective (North-Northwest Rio side -> South-Southeast Niterói side)
-  const brDirAng = bridgeCenterAng + Math.PI * 0.5 + 0.14;
-  const dirX = Math.cos(brDirAng);
-  const dirZ = Math.sin(brDirAng);
-  // Orthonormal side vector such that (side x dir) = +Y
+  const angA = bayAng - 0.52;
+  const angB = bayAng + 0.18;
+  const rAnchor = Math.max(evalMountainRInner(angA), evalMountainRInner(angB)) + 60.0;
+
+  const pAx = centerX + Math.cos(angA) * rAnchor;
+  const pAz = centerZ + Math.sin(angA) * rAnchor;
+  const pBx = centerX + Math.cos(angB) * rAnchor;
+  const pBz = centerZ + Math.sin(angB) * rAnchor;
+
+  const brCenterX = (pAx + pBx) * 0.5;
+  const brCenterZ = (pAz + pBz) * 0.5;
+  const brVecX = pBx - pAx;
+  const brVecZ = pBz - pAz;
+  const bridgeLengthM = Math.hypot(brVecX, brVecZ);
+  const bridgeHalfLen = bridgeLengthM * 0.5;
+  const dirX = brVecX / bridgeLengthM;
+  const dirZ = brVecZ / bridgeLengthM;
+  // Lateral vector in XZ plane perpendicular to bridge axis
   const sideX = dirZ;
   const sideZ = -dirX;
   const bridgeYaw = Math.atan2(dirX, dirZ);
 
-  const bridgeLengthM = 1600.0;
-  const bridgeHalfLen = bridgeLengthM * 0.5;
-  const bridgeWidthM = 18.0;
+  const bridgeWidthM = 16.0;
   const bridgeHalfW = bridgeWidthM * 0.5;
+  const girderDepth = 2.8;
   const approachDeckY = oceanY + 16.0;
-  const centralSpanY = oceanY + 52.0;
+  const centralSpanY = oceanY + 48.0;
 
-  const evalBridgeArch = (u: number): number => 1.0 - smoothstep(70.0, 440.0, Math.abs(u));
+  const archHalfSpan = bridgeLengthM * 0.175; // ~35% of total length L
+  const archPlateau = bridgeLengthM * 0.035;
+  const evalBridgeArch = (u: number): number => 1.0 - smoothstep(archPlateau, archHalfSpan, Math.abs(u));
   const evalBridgeDeckY = (u: number): number => approachDeckY + (centralSpanY - approachDeckY) * evalBridgeArch(u);
 
-  // Build continuous box-girder deck + parapets + subtle edge lighting rails (Draw Call 2)
+  const bridgeConcreteMat = new THREE.MeshStandardMaterial({
+    color: 0x8f9aa6,
+    roughness: 0.92,
+    metalness: 0.0,
+    envMapIntensity: 0.12,
+    fog: true,
+  });
+  materials.push(bridgeConcreteMat);
+
+  // Build straight continuous closed box-girder deck (Draw Call 2)
   const deckSegs = 48;
-  // Closed cross-section profile (10 vertices per station, clockwise from bottom-left -> up -> top -> down -> bottom-left)
-  const profPts = 10;
+  // 5-vertex closed loop: bottom-left -> top-left -> top-right -> bottom-right -> bottom-left
+  const profPts = 5;
   const deckVerts = (deckSegs + 1) * profPts;
   const deckPos = new Float32Array(deckVerts * 3);
-  const deckUv = new Float32Array(deckVerts * 2);
   const deckIdx = new Uint16Array(deckSegs * (profPts - 1) * 6);
 
   for (let i = 0; i <= deckSegs; i++) {
     const frac = i / deckSegs;
-    const u = -bridgeHalfLen + frac * bridgeLengthM;
-    const arch = evalBridgeArch(u);
+    const u = (frac - 0.5) * bridgeLengthM;
     const yTop = evalBridgeDeckY(u);
-    const girderDepth = 2.4 + 2.2 * arch; // Deeper box girder across the central navigation arch
     const yBot = yTop - girderDepth;
-    const yRail = yTop + 1.15;
-    const yLight = yTop + 2.55;
-    const vCoord = (u + bridgeHalfLen) / 48.0; // Repeats lighting pulse every 48 m
 
     const cx = brCenterX + dirX * u;
     const cz = brCenterZ + dirZ * u;
 
-    // Cross-section [lateral offset along side, worldY, textureU]
-    const profile: ReadonlyArray<readonly [number, number, number]> = [
-      [-bridgeHalfW * 0.84, yBot, 0.05],   // 0: bottom-left soffit
-      [-bridgeHalfW, yTop - 0.4, 0.30],    // 1: left girder fascia
-      [-bridgeHalfW, yLight, 0.92],        // 2: left luminous lamp-rail top
-      [-bridgeHalfW + 0.55, yRail, 0.74],  // 3: left parapet inner edge
-      [-bridgeHalfW + 0.80, yTop, 0.40],   // 4: left asphalt deck
-      [bridgeHalfW - 0.80, yTop, 0.60],    // 5: right asphalt deck
-      [bridgeHalfW - 0.55, yRail, 0.74],   // 6: right parapet inner edge
-      [bridgeHalfW, yLight, 0.92],         // 7: right luminous lamp-rail top
-      [bridgeHalfW, yTop - 0.4, 0.30],     // 8: right girder fascia
-      [bridgeHalfW * 0.84, yBot, 0.05],    // 9: bottom-right soffit
+    const profile: ReadonlyArray<readonly [number, number]> = [
+      [-bridgeHalfW * 0.90, yBot], // 0: bottom-left soffit
+      [-bridgeHalfW, yTop],        // 1: top-left deck edge
+      [bridgeHalfW, yTop],         // 2: top-right deck edge
+      [bridgeHalfW * 0.90, yBot],  // 3: bottom-right soffit
+      [-bridgeHalfW * 0.90, yBot], // 4: close bottom soffit
     ];
 
     const rBase = i * profPts;
     for (let k = 0; k < profPts; k++) {
-      const [lat, py, texU] = profile[k];
+      const [lat, py] = profile[k];
       const pOff = (rBase + k) * 3;
       deckPos[pOff] = cx + sideX * lat;
       deckPos[pOff + 1] = py;
       deckPos[pOff + 2] = cz + sideZ * lat;
-      const uvOff = (rBase + k) * 2;
-      deckUv[uvOff] = texU;
-      deckUv[uvOff + 1] = vCoord;
     }
   }
 
@@ -1919,37 +1905,23 @@ export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioH
       const b0 = a0 + 1;
       const a1 = r1 + k;
       const b1 = a1 + 1;
-      // Outward-facing winding (E_prof x E_dir = outward normal)
+      // Outward-facing winding: (+dir) x E_prof points strictly outward on all 4 box faces
       deckIdx[dPtr++] = a0;
-      deckIdx[dPtr++] = b0;
       deckIdx[dPtr++] = a1;
       deckIdx[dPtr++] = b0;
+      deckIdx[dPtr++] = b0;
+      deckIdx[dPtr++] = a1;
       deckIdx[dPtr++] = b1;
-      deckIdx[dPtr++] = a1;
     }
   }
 
   const deckGeom = new THREE.BufferGeometry();
   deckGeom.setAttribute('position', new THREE.BufferAttribute(deckPos, 3));
-  deckGeom.setAttribute('uv', new THREE.BufferAttribute(deckUv, 2));
   deckGeom.setIndex(new THREE.BufferAttribute(deckIdx, 1));
   deckGeom.computeVertexNormals();
   deckGeom.computeBoundingSphere();
 
-  const bridgeTex = createRioBridgeDeckTextures();
-  const deckMat = new THREE.MeshStandardMaterial({
-    map: bridgeTex.map,
-    emissiveMap: bridgeTex.emissiveMap,
-    color: 0xffffff,
-    emissive: 0xffe0a3,
-    emissiveIntensity: 0.72,
-    roughness: 0.78,
-    metalness: 0.08,
-    envMapIntensity: 0.25,
-    fog: true,
-  });
-
-  const deckMesh = new THREE.Mesh(deckGeom, deckMat);
+  const deckMesh = new THREE.Mesh(deckGeom, bridgeConcreteMat);
   deckMesh.name = 'rioNiteroiBridgeDeck';
   deckMesh.frustumCulled = true;
   deckMesh.castShadow = false;
@@ -1958,40 +1930,30 @@ export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioH
   deckMesh.updateMatrix();
   group.add(deckMesh);
   geometries.push(deckGeom);
-  materials.push(deckMat);
-  textures.push(bridgeTex.map, bridgeTex.emissiveMap);
 
-  // Build InstancedMesh of Double Concrete Piers every 65 m, buried to yAgua - 15 m (Draw Call 3)
-  const pierSpacingM = 65.0;
+  // Build InstancedMesh of Double Concrete Piers every 80 m along open-water span (Draw Call 3)
+  const pierSpacingM = 80.0;
   const pierBaseY = oceanY - 15.0; // -16.35 m
   const pierUs: number[] = [];
-  for (let u = pierSpacingM; u <= bridgeHalfLen - 15.0; u += pierSpacingM) {
+  for (let u = pierSpacingM; u <= bridgeHalfLen - 110.0; u += pierSpacingM) {
     pierUs.push(-u, u);
   }
   pierUs.sort((a, b) => a - b);
 
-  // Unit-height [0..1] double concrete pier columns (spaced ±5.8 m laterally under the 18 m deck)
-  const colL = new THREE.BoxGeometry(2.6, 1.0, 3.4);
-  colL.translate(-5.8, 0.5, 0);
-  const colR = new THREE.BoxGeometry(2.6, 1.0, 3.4);
-  colR.translate(5.8, 0.5, 0);
+  // Unit-height [0..1] double concrete pier columns (spaced ±5.2 m laterally under the 16 m deck)
+  const colL = new THREE.BoxGeometry(2.4, 1.0, 3.2);
+  colL.translate(-5.2, 0.5, 0);
+  const colR = new THREE.BoxGeometry(2.4, 1.0, 3.2);
+  colR.translate(5.2, 0.5, 0);
   const pierPairGeom = mergePartGeometries([colL, colR]);
 
-  const pierMat = new THREE.MeshStandardMaterial({
-    color: 0xb5bec7,
-    roughness: 0.86,
-    metalness: 0.04,
-    envMapIntensity: 0.20,
-    fog: true,
-  });
-
-  const pierInst = new THREE.InstancedMesh(pierPairGeom, pierMat, pierUs.length);
+  const pierInst = new THREE.InstancedMesh(pierPairGeom, bridgeConcreteMat, pierUs.length);
   pierInst.name = 'rioNiteroiBridgePiers';
   const dummy = new THREE.Object3D();
   for (let i = 0; i < pierUs.length; i++) {
     const u = pierUs[i];
     const deckY = evalBridgeDeckY(u);
-    const pierTopY = deckY - 1.4; // Embedded cleanly into underside of box girder
+    const pierTopY = deckY - girderDepth + 0.3; // Embedded 0.3 m cleanly into underside of girder
     const pierH = Math.max(4.0, pierTopY - pierBaseY);
     const px = brCenterX + dirX * u;
     const pz = brCenterZ + dirZ * u;
@@ -2010,7 +1972,6 @@ export function createRioHorizonLandmarkSystem(options: RioHorizonOptions): RioH
   pierInst.updateMatrix();
   group.add(pierInst);
   geometries.push(pierPairGeom);
-  materials.push(pierMat);
 
   group.matrixAutoUpdate = false;
   group.updateMatrix();

@@ -3100,6 +3100,14 @@ export class RioWorld3D {
     asphaltGeom.setAttribute('normal', new THREE.BufferAttribute(aNorm, 3));
     asphaltGeom.setAttribute('uv', new THREE.BufferAttribute(aUv, 2));
     asphaltGeom.setIndex(new THREE.BufferAttribute(aIdx, 1));
+    // Corte 3A-Fix: Calibração BRDF fosca do asfalto principal (fim do estouro branco especular)
+    // Remove modulação brilhosa de roughnessMap (0.64 nos trilhos) e trava roughness=0.92, metalness=0.0, envMapIntensity=0.14
+    options.asphaltMaterial.roughness = 0.92;
+    options.asphaltMaterial.metalness = 0.0;
+    options.asphaltMaterial.envMapIntensity = 0.14;
+    options.asphaltMaterial.roughnessMap = null;
+    options.asphaltMaterial.needsUpdate = true;
+
     const asphaltMesh = new THREE.Mesh(this.trackGeo(asphaltGeom), options.asphaltMaterial);
     asphaltMesh.castShadow = false;
     asphaltMesh.receiveShadow = false;
