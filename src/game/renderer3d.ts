@@ -1183,7 +1183,7 @@ export class CelShadedRenderer3D {
       stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 0.78;
     // Disabled real-time shadow pass; lightweight dark MeshBasicMaterial contact shadows sit under every car
     this.renderer.shadowMap.enabled = false;
@@ -1196,8 +1196,9 @@ export class CelShadedRenderer3D {
       }
     }
 
-    const maxAniso = Math.min(8, Math.max(1, this.renderer.capabilities.getMaxAnisotropy()));
-    const roadAniso = Math.min(8, Math.max(1, this.renderer.capabilities.getMaxAnisotropy()));
+    const targetAniso = Math.max(1, Math.min(this.renderer.capabilities.getMaxAnisotropy(), 8));
+    const maxAniso = targetAniso;
+    const roadAniso = targetAniso;
 
     this.scene = new THREE.Scene();
     this.fog = new THREE.FogExp2(NIGHT_FOG_HEX, FOG_EXP2_DENSITY_NIGHT);
@@ -1286,6 +1287,7 @@ export class CelShadedRenderer3D {
         side: THREE.BackSide,
         fog: false,
         depthWrite: false,
+        dithering: true,
         uniforms: {
           uHorizonColor: { value: new THREE.Color(NIGHT_FOG_HEX) },
           uMidColor: { value: new THREE.Color(0x0c1934) },
@@ -1342,12 +1344,15 @@ export class CelShadedRenderer3D {
               vec3 horizGlow = mix(uGlowColor, uSecondaryGlowColor, citySide * 0.62);
               col += horizGlow * (horizonBand * 0.28 * uGlowStrength);
               col += uGlowColor * (atmosLobe * 0.18 * uGlowStrength);
-              // Subtle high-altitude nocturnal stars (strictly above horizon haze, zero extra draw calls)
+              // Subtle high-altitude nocturnal pinpoint stars (radial sub-cell falloff eliminates blocky squares)
               if (h > 0.22 && uStarOpacity > 0.01) {
-                vec2 starGrid = floor(vec2(atan(dir.x, -dir.z) * 52.0, asin(clamp(dir.y, -1.0, 1.0)) * 52.0));
+                vec2 starCoord = vec2(atan(dir.x, -dir.z) * 58.0, asin(clamp(dir.y, -1.0, 1.0)) * 58.0);
+                vec2 starGrid = floor(starCoord);
+                vec2 starLocal = fract(starCoord) - 0.5;
                 float starHash = fract(sin(dot(starGrid, vec2(127.1, 311.7))) * 43758.5453);
-                float starVis = smoothstep(0.992, 0.999, starHash) * smoothstep(0.22, 0.52, h);
-                col += vec3(0.76, 0.84, 0.96) * (starVis * 0.32 * uStarOpacity);
+                float starDot = 1.0 - smoothstep(0.03, 0.11, length(starLocal));
+                float starVis = smoothstep(0.985, 0.998, starHash) * starDot * smoothstep(0.22, 0.52, h);
+                col += vec3(0.76, 0.84, 0.96) * (starVis * 0.42 * uStarOpacity);
               }
               // Keep lower hemisphere seamlessly locked to exact FogExp2 horizon tone
               col = mix(col, uHorizonColor, smoothstep(0.01, -0.09, h));
@@ -1356,6 +1361,9 @@ export class CelShadedRenderer3D {
             gl_FragColor = vec4(col, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
+            // Subtle screen-space sRGB dither (±1.5/255) eliminates dark navy 8-bit gradient banding
+            float skyNoise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            gl_FragColor.rgb = clamp(gl_FragColor.rgb + vec3((skyNoise - 0.5) * (3.0 / 255.0)), 0.0, 1.0);
           }
         `,
       })
@@ -1367,6 +1375,23 @@ export class CelShadedRenderer3D {
     this.scene.add(this.skyGroup);
 
     const asphaltPbr = this.worldTextures.asphalt;
+    // Explicit colorSpace & grazing-angle anisotropic filtering (<= 8x) audit for main road asphalt
+    asphaltPbr.map.colorSpace = THREE.SRGBColorSpace;
+    asphaltPbr.map.anisotropy = targetAniso;
+    asphaltPbr.map.generateMipmaps = true;
+    asphaltPbr.map.minFilter = THREE.LinearMipmapLinearFilter;
+    asphaltPbr.map.needsUpdate = true;
+    asphaltPbr.bumpMap.colorSpace = THREE.NoColorSpace;
+    asphaltPbr.bumpMap.anisotropy = targetAniso;
+    asphaltPbr.bumpMap.generateMipmaps = true;
+    asphaltPbr.bumpMap.minFilter = THREE.LinearMipmapLinearFilter;
+    asphaltPbr.bumpMap.needsUpdate = true;
+    asphaltPbr.roughnessMap.colorSpace = THREE.NoColorSpace;
+    asphaltPbr.roughnessMap.anisotropy = targetAniso;
+    asphaltPbr.roughnessMap.generateMipmaps = true;
+    asphaltPbr.roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
+    asphaltPbr.roughnessMap.needsUpdate = true;
+
     this.rioRoadMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xd8dde6,
@@ -1633,7 +1658,10 @@ export class CelShadedRenderer3D {
       }
       this.raceWorldGroup.add(child);
     }
-    this.rioWorld = new RioWorld3D({ asphaltMaterial: this.rioRoadMat });
+    this.rioWorld = new RioWorld3D({
+      asphaltMaterial: this.rioRoadMat,
+      maxAnisotropy: targetAniso,
+    });
     this.rioWorld.setVisible(true);
     this.raceWorldGroup.add(this.rioWorld.group);
     this.scene.add(this.raceWorldGroup);
@@ -3157,7 +3185,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       a.sunPosY = 62;
       a.sunPosZ = -52;
 
-      // ACESFilmicToneMapping exposure = 1.08
+      // AgXToneMapping exposure = 1.08
       a.exposure = 1.08;
       a.headlightOpacity = 0.34;
       a.taillightBoost = 1.35;
@@ -3235,7 +3263,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.hemiLight.intensity = a.hemiIntensity;
       this.dirLight.color.setRGB(a.sunR, a.sunG, a.sunB, THREE.SRGBColorSpace);
       this.dirLight.intensity = a.sunIntensity;
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMapping = THREE.AgXToneMapping;
       this.renderer.toneMappingExposure = a.exposure;
 
       this.rioRoadMat.color.setRGB(
@@ -3712,10 +3740,12 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.playerRimUniforms.uNitroRimBoost.value = 0;
 
     // Stage 3: Thin 2D Border Manga Speed Lines overlay (max opacity 0.45) + subtle 3D edge speed lines
+    // Strictly suppressed whenever Free Camera (freeCamActive) is active; automatically restored in race camera
+    const freeCamActive = state.camera.freeCamActive;
     const speedRatio = p.maxSpeedKmh > 0 ? p.speedKmh / p.maxSpeedKmh : 0;
     if (this.mangaSpeedLinesOverlay) {
       const mangaFactor =
-        state.phase === 'playing' && speedRatio > 0.6
+        !freeCamActive && state.phase === 'playing' && speedRatio > 0.6
           ? THREE.MathUtils.clamp((speedRatio - 0.6) / 0.4, 0, 1)
           : 0;
       const targetMangaOpacity =
@@ -3742,7 +3772,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     }
 
     const speedFactor = THREE.MathUtils.clamp((speedRatio - 0.7) / 0.3, 0, 1);
-    const showLines = state.phase === 'playing' && speedRatio > 0.7;
+    const showLines = !freeCamActive && state.phase === 'playing' && speedRatio > 0.7;
     const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const aspect = this.camera.aspect > 0 ? this.camera.aspect : 16 / 9;
 

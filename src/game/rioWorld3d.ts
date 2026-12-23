@@ -16,13 +16,13 @@ import {
   type RioSplineFrame,
 } from './rioSpline3d';
 import {
-  createMorroDoSumareComplex,
   createRioContinentalTerrain,
   createRioHorizonLandmarkSystem,
 } from './rioTerrain3d';
 
 export interface RioWorld3DOptions {
   asphaltMaterial: THREE.MeshStandardMaterial;
+  maxAnisotropy?: number;
 }
 
 export interface RioTunnelRange {
@@ -2653,6 +2653,21 @@ function createSkyCloudTexture(): THREE.CanvasTexture {
         }
       }
     }
+    // Subtle deterministic per-pixel dither (±1.5/255) eliminates 8-bit alpha banding against nocturnal sky
+    const img = ctx.getImageData(0, 0, w, h);
+    const data = img.data;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const a = data[idx + 3];
+        if (a > 0 && a < 255) {
+          const n = (hash01(x * 12.9898 + y * 78.233) - 0.5) * 3.0;
+          const da = Math.round(a + n);
+          data[idx + 3] = da < 0 ? 0 : da > 255 ? 255 : da;
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -3061,6 +3076,19 @@ export class RioWorld3D {
     // ------------------------------------------------------------------------
     // 1. PROCEDURAL TEXTURES & MATERIALS (INTERNAL ONLY; DISPOSED ON CLEANUP)
     // ------------------------------------------------------------------------
+    const targetAniso = Math.max(1, Math.min(options.maxAnisotropy ?? 8, 8));
+    const configureRoadSurfaceTex = (
+      tex: THREE.Texture | null | undefined,
+      isColorMap: boolean
+    ): void => {
+      if (!tex) return;
+      tex.colorSpace = isColorMap ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      tex.anisotropy = targetAniso;
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.needsUpdate = true;
+    };
+
     const curbTex = this.trackTex(createCurbZebraTexture());
     const urbanCurbTex = this.trackTex(createUrbanCurbTexture());
     const copaTex = this.trackTex(createCopacabanaWaveTexture());
@@ -3084,6 +3112,14 @@ export class RioWorld3D {
     );
     const gantryTex = this.trackTex(createStartFinishBannerTexture());
     const startLineTex = this.trackTex(createCheckeredStartLineTexture());
+
+    // Grazing-angle anisotropic filtering (<= 8x), trilinear mipmaps & sRGB validation for track/promenade/curb textures
+    configureRoadSurfaceTex(copaTex, true);
+    configureRoadSurfaceTex(curbTex, true);
+    configureRoadSurfaceTex(urbanCurbTex, true);
+    configureRoadSurfaceTex(bikeTex, true);
+    configureRoadSurfaceTex(startLineTex, true);
+    configureRoadSurfaceTex(medianTex, true);
 
     const curbMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -3190,11 +3226,17 @@ export class RioWorld3D {
     asphaltGeom.setAttribute('normal', new THREE.BufferAttribute(aNorm, 3));
     asphaltGeom.setAttribute('uv', new THREE.BufferAttribute(aUv, 2));
     asphaltGeom.setIndex(new THREE.BufferAttribute(aIdx, 1));
-    // Calibração BRDF noturna do asfalto principal: reflete sutilmente o luar sem virar espelho branco
+    // Calibração BRDF noturna + filtragem anisotrópica (<= 8x) e auditoria de colorSpace no asfalto principal
     options.asphaltMaterial.roughness = 0.88;
     options.asphaltMaterial.metalness = 0.0;
     options.asphaltMaterial.envMapIntensity = 0.18;
     options.asphaltMaterial.roughnessMap = null;
+    configureRoadSurfaceTex(options.asphaltMaterial.map, true);
+    configureRoadSurfaceTex(options.asphaltMaterial.emissiveMap, true);
+    configureRoadSurfaceTex(options.asphaltMaterial.bumpMap, false);
+    configureRoadSurfaceTex(options.asphaltMaterial.normalMap, false);
+    configureRoadSurfaceTex(options.asphaltMaterial.metalnessMap, false);
+    configureRoadSurfaceTex(options.asphaltMaterial.aoMap, false);
     options.asphaltMaterial.needsUpdate = true;
 
     const asphaltMesh = new THREE.Mesh(this.trackGeo(asphaltGeom), options.asphaltMaterial);
@@ -4701,7 +4743,7 @@ export class RioWorld3D {
     oceanMesh.receiveShadow = false;
     this.group.add(oceanMesh);
 
-    // 6b. Lightweight Procedural Nocturnal Sky Cloud Canopy + 18 Instanced Horizon Cloud Banks (radial zenith fade removes polar UV pinch)
+    // 6b. Lightweight Procedural Nocturnal Sky Cloud Canopy + 18 Instanced Horizon Cloud Banks (smooth zenith & horizon fade, dithering: true)
     this.skyCloudTex = this.trackTex(createSkyCloudTexture());
     const softMistTex = this.trackTex(createSoftMistTexture());
     this.skyCloudMat = this.trackMat(
@@ -4709,13 +4751,14 @@ export class RioWorld3D {
         map: this.skyCloudTex,
         color: 0x2e4266,
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.13,
         depthWrite: false,
         fog: false,
+        dithering: true,
         side: THREE.BackSide,
       })
     );
-    this.skyCloudMat.customProgramCacheKey = () => 'rio_skycloud_zenith_fade_v2';
+    this.skyCloudMat.customProgramCacheKey = () => 'rio_skycloud_zenith_fade_v3';
     this.skyCloudMat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -4739,12 +4782,12 @@ export class RioWorld3D {
           `#include <alphamap_fragment>
           float cloudElev = normalize(vCloudSphereDir).y;
           float zenithFade = 1.0 - smoothstep(0.62, 0.86, cloudElev);
-          float horizonFade = smoothstep(0.32, 0.44, cloudElev);
+          float horizonFade = smoothstep(0.18, 0.48, cloudElev);
           diffuseColor.a *= zenithFade * horizonFade;`
         );
     };
     const skyCloudDomeGeom = this.trackGeo(
-      new THREE.SphereGeometry(1850, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.40)
+      new THREE.SphereGeometry(1850, 32, 20, 0, Math.PI * 2, 0, Math.PI * 0.46)
     );
     skyCloudDomeGeom.scale(1.18, 0.42, 1.18);
     const skyCloudDome = new THREE.Mesh(skyCloudDomeGeom, this.skyCloudMat);
@@ -4762,9 +4805,10 @@ export class RioWorld3D {
         map: softMistTex,
         color: 0x26395c,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.10,
         depthWrite: false,
         fog: false,
+        dithering: true,
         side: THREE.DoubleSide,
       })
     );
@@ -4814,6 +4858,7 @@ export class RioWorld3D {
         side: THREE.BackSide,
         depthWrite: false,
         fog: false,
+        dithering: true,
       })
     );
     const vistaRingGeom = this.trackGeo(
@@ -4889,30 +4934,14 @@ export class RioWorld3D {
         0.78
       )
     );
-    const graniteMat = this.trackMat(
-      applyHorizonFog(
-        new THREE.MeshStandardMaterial({
-          map: rioRockForestTex,
-          color: 0xd8dce0,
-          roughness: 0.90,
-          metalness: 0.0,
-          emissive: 0x181c20,
-          emissiveIntensity: 0.14,
-          flatShading: true,
-          fog: true,
-        }),
-        0.34,
-        0.78
-      )
-    );
 
     // Pre-compute Pão de Açúcar & Copacabana reference anchors so Cristo Redentor faces Copacabana / Pão de Açúcar
-    // Pushed +216.4 m further offshore into Guanabara Bay (+555 m along +R vs +340 m) for authentic bay depth from Copacabana
+    // Pushed +220 m further offshore into Guanabara Bay (+775 m along +R vs +555 m) so massif sits monumentally across the bay
     sampleRioSplineInto(lmScratch, 820);
     const paoPos = enforceLandmarkClearance(
-      lmScratch.posX + lmScratch.rightX * 555 + lmScratch.tangentX * 165,
-      lmScratch.posZ + lmScratch.rightZ * 555 + lmScratch.tangentZ * 165,
-      420
+      lmScratch.posX + lmScratch.rightX * 775 + lmScratch.tangentX * 165,
+      lmScratch.posZ + lmScratch.rightZ * 775 + lmScratch.tangentZ * 165,
+      640
     );
     sampleRioSplineInto(lmScratch, 550);
     const copaRefX = lmScratch.posX;
@@ -5004,114 +5033,456 @@ export class RioWorld3D {
       return g;
     };
 
-    // Corcovado Mountain: steep layered faceted granite peak (#585c60) + forested lower shoulders (#284426)
-    // Buried base worldY = -60.0 m (<= -18 m, zero underwater/horizon undercut from Lagoon Bridge), flat summit plateau at worldY = 232.0 m, fog: false
-    const corcovadoBaseY = -60.0;
-    const corcovadoPlateauY = 232.0;
-    const corcovadoGroup = new THREE.Group();
-    corcovadoGroup.position.set(corcovadoPos.x, 0, corcovadoPos.z);
+    // ------------------------------------------------------------------------
+    // 7a. CORTE CIRÚRGICO 3A: MORRO DO CORCOVADO ASSIMÉTRICO (PAREDÃO + RAMPA VERDE)
+    //     1 único BufferGeometry / 1 draw call (redução de 8 -> 1 draw call vs domo simétrico anterior):
+    //     - Face frontal/orla (orientada para Copacabana/Pão de Açúcar): paredão de granito íngreme 72°..82° (#2d3138)
+    //     - Face oposta/Tijuca: rampa verde contínua 28°..38° (#142419) fundida ao Maciço da Tijuca
+    //     - Platô estreito do cume: raio 16.0 m rigorosamente nivelado em y = 232.0 m (pedestal Cristo em y = 231.80 m)
+    //     - Base enterrada em yBase = -60.0 m (<= yAgua - 20 = -21.35 m), ZERO panqueca flutuante
+    // ------------------------------------------------------------------------
+    const corcovadoBaseY = -60.0; // strictly <= OCEAN_Y - 20 (-21.35 m)
+    const corcovadoPlateauY = 232.0; // Cristo pedestal base seated cleanly at 231.80 m
+    const corcPlateauRadiusM = 16.0; // narrow 14..18 m summit terrace supporting 16.4x16.4 m pedestal (half-diag 11.6 m)
+    const corcFrontYaw = Math.atan2(
+      copaRefX * 0.65 + paoPos.x * 0.35 - corcovadoPos.x,
+      copaRefZ * 0.65 + paoPos.z * 0.35 - corcovadoPos.z
+    );
+    const corcFrontX = Math.sin(corcFrontYaw);
+    const corcFrontZ = Math.cos(corcFrontYaw);
+    const corcSideX = Math.cos(corcFrontYaw);
+    const corcSideZ = -Math.sin(corcFrontYaw);
 
-    // Sheer steep Corcovado granite peak sloping continuously into the sea down to world y = -60 m (zero flat plinth shelf)
-    const corcPeakGeom = this.trackGeo(
-      buildFacetedPeakLathe(
-        [
-          [248, corcovadoBaseY],
-          [194, -4],
-          [156, 16],
-          [116, 62],
-          [82, 118],
-          [56, 166],
-          [38, 204],
-          [23, 226],
-          [17.5, corcovadoPlateauY],
-          [0.01, corcovadoPlateauY],
-        ],
-        12,
-        0.16,
-        0.11,
-        0.04,
-        -0.02,
-        corcovadoBaseY,
-        19
+    const corcRingsY: readonly number[] = [
+      corcovadoBaseY,
+      -20.0,
+      12.0,
+      42.0,
+      72.0,
+      102.0,
+      132.0,
+      160.0,
+      186.0,
+      208.0,
+      222.0,
+      230.2,
+      corcovadoPlateauY,
+    ];
+    const corcRadialSegs = 32;
+    const corcRingCount = corcRingsY.length;
+    const corcVertCount = corcRingCount * corcRadialSegs + 1;
+    const corcApexIdx = corcRingCount * corcRadialSegs;
+    const corcPositions = new Float32Array(corcVertCount * 3);
+    const corcColors = new Float32Array(corcVertCount * 3);
+    const corcMetaCosF = new Float32Array(corcVertCount);
+    const corcMetaAng = new Float32Array(corcVertCount);
+
+    for (let ri = 0; ri < corcRingCount; ri++) {
+      const y = corcRingsY[ri];
+      const hAboveRoot = Math.max(0.0, y - 42.0);
+      const dFromTopVisible = Math.max(0.0, corcovadoPlateauY - Math.max(42.0, y));
+      const dBelowRoot = Math.max(0.0, 42.0 - y);
+      const hNorm = clamp01((y - corcovadoBaseY) / (corcovadoPlateauY - corcovadoBaseY));
+      const plateauLock = ri >= corcRingCount - 1 ? 0.0 : smoothstep(corcovadoPlateauY, 214.0, y);
+
+      for (let si = 0; si < corcRadialSegs; si++) {
+        const ang = (si / corcRadialSegs) * Math.PI * 2.0;
+        const cosF = Math.cos(ang); // +1 = sheer front granite wall toward Copacabana, -1 = Tijuca forest ramp
+        const sinF = Math.sin(ang);
+
+        // Asymmetric slope profile:
+        // - Front cliff (cosF >= 0.35): cot(77.3°) ≈ 0.225 -> 72°..82° near-vertical granite headwall
+        // - Back Tijuca ramp (cosF <= -0.55): cot(34.0°) ≈ 1.48 -> 28°..38° continuous green slope
+        const rampWeight = smoothstep(0.35, -0.55, cosF);
+        // Subtle organic lateral shoulder asymmetry (slightly steeper east flank, fuller west Tijuca ridge)
+        const flankAsym = 1.0 + 0.14 * sinF * (1.0 - rampWeight * 0.45);
+        const cotSlope = (0.225 + (1.48 - 0.225) * rampWeight) * flankAsym;
+
+        // Deterministic multi-harmonic rock facets & granite buttress ribs (strictly 0 on flat summit plateau)
+        const cragRib =
+          0.075 * Math.sin(ang * 3.0 + 0.55 + hNorm * 1.4) +
+          0.055 * Math.cos(ang * 5.0 - 0.90 - hNorm * 2.2) +
+          0.032 * Math.sin(ang * 9.0 + hNorm * 4.5 + 1.3);
+        const cragScale = 1.0 + cragRib * plateauLock * (0.45 + 0.55 * (1.0 - hAboveRoot / 200.0));
+
+        // Subtle curved granite overhang/knuckle right below the summit on the front cliff
+        const upperCliffTuck =
+          ri === corcRingCount - 2 ? 0.85 : 1.0;
+
+        // Above y = 42 m: exact target slope; below y = 42 m: rooted underground skirt down to y = -60 m
+        const skirtCot = 0.34 - 0.10 * rampWeight;
+        let rad =
+          corcPlateauRadiusM +
+          (dFromTopVisible * cotSlope * upperCliffTuck + dBelowRoot * skirtCot) * cragScale;
+        if (ri === corcRingCount - 1) {
+          rad = corcPlateauRadiusM; // exact narrow circular granite terrace at y = 232.0 m
+        }
+
+        const dirX = cosF * corcFrontX + sinF * corcSideX;
+        const dirZ = cosF * corcFrontZ + sinF * corcSideZ;
+
+        // Track-safety guard: never allow the sweeping back/flank skirt to encroach within 52 m of any road segment
+        if (ri < corcRingCount - 2 && rad > corcPlateauRadiusM + 10.0) {
+          const testWx = corcovadoPos.x + dirX * rad;
+          const testWz = corcovadoPos.z + dirZ * rad;
+          const dTrack = continentalTerrain.sampleSignedTrackDist(testWx, testWz);
+          if (dTrack > -52.0) {
+            const pull = Math.max(0.45, 1.0 - (dTrack + 52.0) / Math.max(40.0, rad));
+            rad = Math.max(corcPlateauRadiusM + 12.0, rad * pull);
+          }
+        }
+
+        const lx = dirX * rad;
+        const lz = dirZ * rad;
+        const vy =
+          ri === 0 || ri === corcRingCount - 1
+            ? y
+            : y + Math.sin(ang * 4.0 + ri * 1.1) * 1.8 * plateauLock;
+
+        const idx = ri * corcRadialSegs + si;
+        corcPositions[idx * 3] = lx;
+        corcPositions[idx * 3 + 1] = vy;
+        corcPositions[idx * 3 + 2] = lz;
+        corcMetaCosF[idx] = cosF;
+        corcMetaAng[idx] = ang;
+      }
+    }
+
+    // Flat summit plateau center vertex at exact corcovadoPlateauY = 232.0 m
+    corcPositions[corcApexIdx * 3] = 0;
+    corcPositions[corcApexIdx * 3 + 1] = corcovadoPlateauY;
+    corcPositions[corcApexIdx * 3 + 2] = 0;
+    corcMetaCosF[corcApexIdx] = 1.0;
+    corcMetaAng[corcApexIdx] = 0.0;
+
+    // Outward-facing CCW winding (verified: side x +Y = +front outward; apex x top[si] x top[next] = +Y upward)
+    const corcIndices: number[] = [];
+    for (let ri = 0; ri < corcRingCount - 1; ri++) {
+      const row0 = ri * corcRadialSegs;
+      const row1 = (ri + 1) * corcRadialSegs;
+      for (let si = 0; si < corcRadialSegs; si++) {
+        const next = (si + 1) % corcRadialSegs;
+        const a = row0 + si;
+        const b = row0 + next;
+        const c = row1 + next;
+        const d = row1 + si;
+        corcIndices.push(a, b, d, b, c, d);
+      }
+    }
+    const corcTopRow = (corcRingCount - 1) * corcRadialSegs;
+    for (let si = 0; si < corcRadialSegs; si++) {
+      const next = (si + 1) % corcRadialSegs;
+      corcIndices.push(corcApexIdx, corcTopRow + si, corcTopRow + next);
+    }
+
+    const corcAsymGeom = new THREE.BufferGeometry();
+    corcAsymGeom.setAttribute('position', new THREE.BufferAttribute(corcPositions, 3));
+    corcAsymGeom.setIndex(corcIndices);
+    corcAsymGeom.computeVertexNormals();
+
+    // Nocturnal geological vertex colors: sheer granite (#2d3138) on steep/front cliff vs dark Tijuca forest (#142419) on gentle ramp
+    const corcNormAttr = corcAsymGeom.attributes.normal as THREE.BufferAttribute;
+    const cCorcGranite = new THREE.Color(0x2d3138);
+    const cCorcGraniteDark = new THREE.Color(0x20242b);
+    const cCorcGraniteLight = new THREE.Color(0x3a404a);
+    const cCorcForest = new THREE.Color(0x142419);
+    const cCorcForestDeep = new THREE.Color(0x0d1911);
+    const cCorcWorkA = new THREE.Color();
+    const cCorcWorkB = new THREE.Color();
+
+    for (let i = 0; i < corcVertCount; i++) {
+      const vy = corcPositions[i * 3 + 1];
+      const ny = corcNormAttr.getY(i);
+      const cosF = corcMetaCosF[i];
+      const ang = corcMetaAng[i];
+      const hNorm = clamp01((vy - corcovadoBaseY) / (corcovadoPlateauY - corcovadoBaseY));
+
+      // Deterministic rock/canopy micro-variation
+      const strataNoise =
+        0.5 + 0.5 * Math.sin(ang * 7.0 + hNorm * 11.0 + 0.6) * Math.cos(ang * 3.0 - hNorm * 6.0);
+      const streakNoise = 0.5 + 0.5 * Math.sin(ang * 13.0 + 0.8);
+
+      // Granite palette centered on #2d3138 with subtle dark gneiss streaks & upper moonlit edge
+      cCorcWorkA.copy(cCorcGranite).lerp(cCorcGraniteDark, streakNoise * 0.32);
+      cCorcWorkA.lerp(cCorcGraniteLight, smoothstep(0.62, 0.96, hNorm) * 0.35);
+
+      // Dark nocturnal Tijuca forest palette centered on #142419
+      cCorcWorkB.copy(cCorcForest).lerp(cCorcForestDeep, strataNoise * 0.42);
+
+      // Smooth transition driven by surface slope (normal.y) + front-cliff granite exposure + deterministic noise
+      const slopeRock = smoothstep(0.68, 0.34, ny + (strataNoise - 0.5) * 0.14);
+      const frontCliffBoost = smoothstep(-0.08, 0.48, cosF) * smoothstep(0.28, 0.52, hNorm);
+      const summitCapLock = smoothstep(corcovadoPlateauY - 6.0, corcovadoPlateauY - 0.5, vy);
+      const rockMask = clamp01(Math.max(slopeRock, frontCliffBoost * 0.92, summitCapLock));
+
+      cCorcWorkB.lerp(cCorcWorkA, rockMask);
+      // Subtle relief shading so faceted granite wall reads cleanly under nocturnal moonlight
+      const relief = 0.90 + 0.14 * clamp01(ny) + 0.06 * cosF;
+      corcColors[i * 3] = clamp01(cCorcWorkB.r * relief);
+      corcColors[i * 3 + 1] = clamp01(cCorcWorkB.g * relief);
+      corcColors[i * 3 + 2] = clamp01(cCorcWorkB.b * relief);
+    }
+    corcAsymGeom.setAttribute('color', new THREE.BufferAttribute(corcColors, 3));
+    corcAsymGeom.computeBoundingSphere();
+    this.trackGeo(corcAsymGeom);
+
+    const corcovadoMat = this.trackMat(
+      applyHorizonFog(
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          color: 0xffffff,
+          roughness: 0.93, // granite 0.92 + nocturnal forest 0.95 unified in 1 draw call
+          metalness: 0.0,
+          envMapIntensity: 0.14,
+          flatShading: true,
+          fog: true,
+        }),
+        0.34,
+        0.78
       )
     );
-    const corcPeakMesh = new THREE.Mesh(corcPeakGeom, graniteMat);
 
-    // Steep layered granite cliff buttresses flanking Corcovado's sheer upper rock walls (buried to y = -60 m)
-    const corcButtressSpecs = [
-      { x: -34, z: 22, rBot: 68, rTop: 18, h: 236, yBot: corcovadoBaseY, ry: 0.45 },
-      { x: 32, z: -20, rBot: 62, rTop: 15, h: 222, yBot: corcovadoBaseY, ry: -0.82 },
-      { x: 16, z: 36, rBot: 58, rTop: 14, h: 204, yBot: corcovadoBaseY, ry: 1.55 },
+    const corcovadoMesh = new THREE.Mesh(corcAsymGeom, corcovadoMat);
+    corcovadoMesh.name = 'corcovadoAsymmetricMassif';
+    corcovadoMesh.position.set(corcovadoPos.x, 0, corcovadoPos.z);
+    corcovadoMesh.castShadow = false;
+    corcovadoMesh.receiveShadow = false;
+    corcovadoMesh.frustumCulled = true;
+    corcovadoMesh.matrixAutoUpdate = false;
+    corcovadoMesh.updateMatrix();
+    this.group.add(corcovadoMesh);
+
+    // ------------------------------------------------------------------------
+    // 7a-bis. CORTE CIRÚRGICO 3B: MORRO DO SUMARÉ — "PALITEIRO" DENSO DE ANTENAS FINAS
+    //         Substitui as antigas torres grossas listradas (4 draw calls + 2 texturas) por
+    //         EXATAMENTE 2 InstancedMeshes (2 draw calls, 0 texturas, ZERO PointLights):
+    //         1. 16 mastros metálicos finos (raio base 0.9..1.6 m -> topo ~0.25 m, alturas 38..78 m,
+    //            base enterrada -8.0 m no terreno, agrupados em raio 35..55 m na cumeada do Sumaré)
+    //         2. 31 luzes de balizamento aéreo vermelho vivo (#ff1a1a, emissiveIntensity 3.5):
+    //            1 no topo de cada uma das 16 antenas + anel intermediário (3 pontos) nas 5 mais altas
+    // ------------------------------------------------------------------------
+    interface SumareRidgeSample {
+      x: number;
+      z: number;
+      y: number;
+    }
+    const sumareRidgeCandidates: SumareRidgeSample[] = [];
+    const sumareScanRadii = [155, 180, 205, 230, 255, 280, 305, 330, 355];
+    const sumareAzSteps = 36;
+    for (let ri = 0; ri < sumareScanRadii.length; ri++) {
+      const r = sumareScanRadii[ri];
+      for (let ai = 0; ai < sumareAzSteps; ai++) {
+        const ang = (ai / sumareAzSteps) * Math.PI * 2.0;
+        const wx = corcovadoPos.x + Math.cos(ang) * r;
+        const wz = corcovadoPos.z + Math.sin(ang) * r;
+        if (continentalTerrain.sampleSignedTrackDist(wx, wz) > -115.0) continue;
+        const yT = continentalTerrain.sampleHeight(wx, wz);
+        if (yT < 45.0) continue;
+        sumareRidgeCandidates.push({ x: wx, z: wz, y: yT });
+      }
+    }
+    sumareRidgeCandidates.sort((a, b) => b.y - a.y);
+
+    const sumareAnchor = sumareRidgeCandidates[0] ?? {
+      x: massifPos.x + 150,
+      z: massifPos.z - 120,
+      y: continentalTerrain.sampleHeight(massifPos.x + 150, massifPos.z - 120),
+    };
+
+    // Derive natural ridge crest elongation axis from highest neighboring summit points
+    let ridgeVecX = 0;
+    let ridgeVecZ = 0;
+    for (let i = 1; i < sumareRidgeCandidates.length && i < 14; i++) {
+      const c = sumareRidgeCandidates[i];
+      const dx = c.x - sumareAnchor.x;
+      const dz = c.z - sumareAnchor.z;
+      const d = Math.hypot(dx, dz);
+      if (d >= 20.0 && d <= 120.0) {
+        const sign = dx * ridgeVecX + dz * ridgeVecZ < 0 ? -1 : 1;
+        ridgeVecX += (dx / d) * sign;
+        ridgeVecZ += (dz / d) * sign;
+      }
+    }
+    const sumareRidgeAng =
+      Math.hypot(ridgeVecX, ridgeVecZ) > 0.01
+        ? Math.atan2(ridgeVecZ, ridgeVecX)
+        : corcFrontYaw + Math.PI * 0.5;
+    const sumareAxisX = Math.cos(sumareRidgeAng);
+    const sumareAxisZ = Math.sin(sumareRidgeAng);
+    const sumarePerpX = -sumareAxisZ;
+    const sumarePerpZ = sumareAxisX;
+
+    // 16 deterministic slender antennas clustered densely within 35..55 m along the Sumaré ridge crest
+    // Heights strictly in [38..78 m], base radii [0.90..1.60 m] tapering to ~0.25 m at top, buried -8.0 m
+    const SUMARE_ANTENNA_COUNT = 16;
+    const sumareTargetHeights: readonly number[] = [
+      78.0, 74.5, 71.0, 68.0, 65.5, // Top 5 tallest masts (receive intermediate beacon ring + top beacon)
+      61.0, 58.0, 55.5, 52.5, 50.0,
+      48.0, 46.0, 44.0, 42.0, 40.0, 38.0,
     ];
-    for (let i = 0; i < corcButtressSpecs.length; i++) {
-      const b = corcButtressSpecs[i];
-      const bg = this.trackGeo(new THREE.CylinderGeometry(b.rTop, b.rBot, b.h, 7, 2));
-      const bm = new THREE.Mesh(bg, graniteMat);
-      bm.position.set(b.x, b.yBot + b.h * 0.5, b.z);
-      bm.rotation.y = b.ry;
-      corcovadoGroup.add(bm);
+    const sumareAntennas: Array<{
+      x: number;
+      z: number;
+      yTerrain: number;
+      heightM: number;
+      radScale: number;
+      isTallTop5: boolean;
+    }> = [];
+    const goldenAngle = 2.39996323;
+
+    for (let ai = 0; ai < SUMARE_ANTENNA_COUNT; ai++) {
+      const hM = sumareTargetHeights[ai];
+      const isTallTop5 = ai < 5;
+      let chosenX = sumareAnchor.x;
+      let chosenZ = sumareAnchor.z;
+      let chosenY = sumareAnchor.y;
+
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const seed = ai * 31.7 + attempt * 13.3 + 17.0;
+        // Tallest 5 occupy the central core (0..28 m); remaining 11 fan out densely across 14..52 m (elliptical 52 x 37 m)
+        const u = (ai + 0.5) / SUMARE_ANTENNA_COUNT;
+        const rNorm = ai === 0 && attempt === 0 ? 0.0 : Math.sqrt(u) * (0.72 + hash01(seed * 1.13) * 0.28);
+        const theta = ai * goldenAngle + attempt * 0.55 + (hash01(seed * 1.71) - 0.5) * 0.42;
+        const alongM = Math.cos(theta) * rNorm * 52.0; // within <= 55 m ridge crest envelope
+        const acrossM = Math.sin(theta) * rNorm * 37.0; // within >= 35 m cross-ridge envelope
+        const wx = sumareAnchor.x + sumareAxisX * alongM + sumarePerpX * acrossM;
+        const wz = sumareAnchor.z + sumareAxisZ * alongM + sumarePerpZ * acrossM;
+
+        if (continentalTerrain.sampleSignedTrackDist(wx, wz) > -98.0) continue;
+        const yT = continentalTerrain.sampleHeight(wx, wz);
+        if (yT < Math.max(38.0, sumareAnchor.y - 26.0)) continue;
+
+        let tooClose = false;
+        const minSepSq = 6.8 * 6.8;
+        for (let prev = 0; prev < sumareAntennas.length; prev++) {
+          const dx = wx - sumareAntennas[prev].x;
+          const dz = wz - sumareAntennas[prev].z;
+          if (dx * dx + dz * dz < minSepSq) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+
+        chosenX = wx;
+        chosenZ = wz;
+        chosenY = yT;
+        break;
+      }
+
+      // Base geometry has rBot = 1.25 m, rTop = 0.25 m -> radScale in [0.72..1.28] yields rBot = 0.90..1.60 m, rTop ≈ 0.25 m
+      const hFrac = clamp01((hM - 38.0) / 40.0);
+      const radScale = 0.72 + hFrac * 0.42 + hash01(ai * 23.1 + 5.7) * 0.14;
+      sumareAntennas.push({
+        x: chosenX,
+        z: chosenZ,
+        yTerrain: chosenY,
+        heightM: hM,
+        radScale: Math.min(1.28, Math.max(0.72, radScale)),
+        isTallTop5,
+      });
     }
 
-    // Forested Tijuca organic lower shoulders & foothills sloping directly into sea down to world y = -60 m
-    const corcFoothillSpecs = [
-      { x: massifPos.x - corcovadoPos.x, z: massifPos.z - corcovadoPos.z, rBot: 262, topY: 104, sx: 1.25, sz: 1.12, ry: 0.3, seed: 31 },
-      { x: -58, z: 46, rBot: 218, topY: 96, sx: 1.16, sz: 1.04, ry: 1.2, seed: 37 },
-      { x: 52, z: -56, rBot: 206, topY: 86, sx: 1.08, sz: 1.18, ry: -0.9, seed: 41 },
-      { x: -18, z: -48, rBot: 224, topY: 108, sx: 1.12, sz: 1.08, ry: 2.1, seed: 43 },
-    ];
-    for (let i = 0; i < corcFoothillSpecs.length; i++) {
-      const fh = corcFoothillSpecs[i];
-      const fg = this.trackGeo(
-        buildFacetedPeakLathe(
-          [
-            [fh.rBot, corcovadoBaseY],
-            [fh.rBot * 0.78, -6],
-            [fh.rBot * 0.56, fh.topY * 0.38],
-            [fh.rBot * 0.32, fh.topY * 0.78],
-            [0.01, fh.topY],
-          ],
-          9,
-          0.12,
-          -0.08,
-          0.0,
-          0.0,
-          corcovadoBaseY,
-          fh.seed
-        )
-      );
-      fg.scale(fh.sx, 1, fh.sz);
-      const fm = new THREE.Mesh(fg, massifMat);
-      fm.position.set(fh.x, 0, fh.z);
-      fm.rotation.y = fh.ry;
-      corcovadoGroup.add(fm);
-    }
+    // Draw Call 1 (Sumaré): Single InstancedMesh for all 16 slender metallic masts (buried -8.0 m into hill)
+    const sumareMastGeom = this.trackGeo(new THREE.CylinderGeometry(0.25, 1.25, 1.0, 8, 1));
+    const sumareMastMat = this.trackMat(
+      applyHorizonFog(
+        new THREE.MeshStandardMaterial({
+          color: 0x3a404a,
+          roughness: 0.60,
+          metalness: 0.40,
+          envMapIntensity: 0.35,
+          fog: true,
+        }),
+        0.34,
+        0.78
+      )
+    );
+    const sumareMastInst = new THREE.InstancedMesh(sumareMastGeom, sumareMastMat, sumareAntennas.length);
+    sumareMastInst.name = 'sumarePaliteiroMasts';
 
-    corcovadoGroup.add(corcPeakMesh);
-    corcovadoGroup.traverse((obj) => {
-      obj.castShadow = false;
-      obj.receiveShadow = false;
-      obj.frustumCulled = false;
-    });
-    this.group.add(corcovadoGroup);
+    const sumareBeaconList: Array<{ x: number; y: number; z: number; scale: number }> = [];
+    const sumareBuryM = 8.0; // strictly buried -8.0 m inside the mountain
 
-    // 7a-bis. Complexo Morro do Sumaré (Central + Anexo + Pátio + 5 Torres Telecom/TV 75..115 m + 3 Torres Energia 48..58 m)
-    //         Ancorado diretamente na cota real do terreno continental via sampleHeight(x, z), 4 draw calls estáticos
-    const sumareComplex = createMorroDoSumareComplex({
-      sampleTerrainHeight: continentalTerrain.sampleHeight,
-      sampleSignedTrackDist: continentalTerrain.sampleSignedTrackDist,
-      corcovadoX: corcovadoPos.x,
-      corcovadoZ: corcovadoPos.z,
-    });
-    for (let i = 0; i < sumareComplex.geometries.length; i++) {
-      this.trackGeo(sumareComplex.geometries[i]);
+    for (let i = 0; i < sumareAntennas.length; i++) {
+      const ant = sumareAntennas[i];
+      const totalH = ant.heightM + sumareBuryM;
+      const yBase = ant.yTerrain - sumareBuryM;
+      this.dummy.position.set(ant.x, yBase + totalH * 0.5, ant.z);
+      this.dummy.rotation.set(0, hash01(i * 11.3) * Math.PI * 2.0, 0);
+      this.dummy.scale.set(ant.radScale, totalH, ant.radScale);
+      this.dummy.updateMatrix();
+      sumareMastInst.setMatrixAt(i, this.dummy.matrix);
+
+      // Top red aviation beacon on every mast
+      sumareBeaconList.push({
+        x: ant.x,
+        y: ant.yTerrain + ant.heightM + 0.55,
+        z: ant.z,
+        scale: ant.isTallTop5 ? 1.05 : 0.88,
+      });
+
+      // Intermediate aviation beacon ring (3 points at 120° around 60% height) on the 5 tallest masts
+      if (ant.isTallTop5) {
+        const ringHFrac = 0.60;
+        const ringY = ant.yTerrain + ant.heightM * ringHFrac;
+        const mastRadAtRing = (1.25 * (1.0 - ringHFrac) + 0.25 * ringHFrac) * ant.radScale;
+        const ringRad = mastRadAtRing + 0.72;
+        const ringPhase = i * 0.7;
+        for (let b = 0; b < 3; b++) {
+          const bAng = ringPhase + (b / 3) * Math.PI * 2.0;
+          sumareBeaconList.push({
+            x: ant.x + Math.cos(bAng) * ringRad,
+            y: ringY,
+            z: ant.z + Math.sin(bAng) * ringRad,
+            scale: 0.74,
+          });
+        }
+      }
     }
-    for (let i = 0; i < sumareComplex.materials.length; i++) {
-      this.trackMat(sumareComplex.materials[i]);
+    sumareMastInst.instanceMatrix.needsUpdate = true;
+    sumareMastInst.computeBoundingSphere();
+    sumareMastInst.frustumCulled = true;
+    sumareMastInst.castShadow = false;
+    sumareMastInst.receiveShadow = false;
+    sumareMastInst.matrixAutoUpdate = false;
+    sumareMastInst.updateMatrix();
+    this.group.add(sumareMastInst);
+
+    // Draw Call 2 (Sumaré): Single InstancedMesh for all 31 aviation red obstruction lights (#ff1a1a, emissiveIntensity 3.5)
+    const sumareBeaconGeom = this.trackGeo(new THREE.SphereGeometry(0.95, 8, 6));
+    const sumareBeaconMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x260202,
+        emissive: 0xff1a1a,
+        emissiveIntensity: 3.5,
+        roughness: 0.25,
+        metalness: 0.0,
+        fog: false,
+      })
+    );
+    const sumareBeaconInst = new THREE.InstancedMesh(
+      sumareBeaconGeom,
+      sumareBeaconMat,
+      sumareBeaconList.length
+    );
+    sumareBeaconInst.name = 'sumarePaliteiroBeacons';
+    for (let i = 0; i < sumareBeaconList.length; i++) {
+      const b = sumareBeaconList[i];
+      this.dummy.position.set(b.x, b.y, b.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(b.scale, b.scale, b.scale);
+      this.dummy.updateMatrix();
+      sumareBeaconInst.setMatrixAt(i, this.dummy.matrix);
     }
-    for (let i = 0; i < sumareComplex.textures.length; i++) {
-      this.trackTex(sumareComplex.textures[i]);
-    }
-    this.group.add(sumareComplex.group);
+    sumareBeaconInst.instanceMatrix.needsUpdate = true;
+    sumareBeaconInst.computeBoundingSphere();
+    sumareBeaconInst.frustumCulled = true;
+    sumareBeaconInst.castShadow = false;
+    sumareBeaconInst.receiveShadow = false;
+    sumareBeaconInst.matrixAutoUpdate = false;
+    sumareBeaconInst.updateMatrix();
+    this.group.add(sumareBeaconInst);
 
     // 7a-ter. Horizonte Distante da Baía de Guanabara: Cadeia de Montanhas (Niterói / Serra dos Órgãos)
     //         1 draw call estático (Ponte Rio-Niterói removida para limpeza da baía), ZERO PointLights, 100% rastreado para dispose()
@@ -5244,8 +5615,8 @@ export class RioWorld3D {
     });
     this.group.add(cristoGroup);
 
-    // Pão de Açúcar + Morro da Urca + Bondinho + Orla da Urca: Photo-Faithful Nocturnal Twin-Peak Complex
-    // Strictly <= 4 draw calls total (1 massif + 1 stations/cabins + 1 Ø0.52m cables + 1 InstancedMesh Orla da Urca), ZERO PointLights
+    // Pão de Açúcar + Morro da Urca + Bondinho: Photo-Faithful Nocturnal Twin-Peak Complex
+    // Strictly 3 static draw calls total (1 massif + 1 summit stations/cabins + 1 Ø0.52m cables), ZERO PointLights
     const paoBaseY = OCEAN_Y - 25.0; // -26.35 m (buried 25 m below yAgua)
     const paoSummitY = OCEAN_Y + 225.0; // H_pao = 225.0 m above yAgua -> world y = 223.65 m
     const urcaSummitY = OCEAN_Y + 125.0; // H_urca = 125.0 m above yAgua -> world y = 123.65 m
@@ -5668,9 +6039,10 @@ export class RioWorld3D {
 
     // 2. DRAW CALL 2: NOCTURNAL BONDINHO STATIONS (Morro da Urca + Pão de Açúcar) + 2 ILLUMINATED CABINS
     //    Procedural station window facade texture with warm emissive glazing (#ffd89b, emissiveIntensity 0.9)
-    const createUrcaLitFacadeTextures = (
-      isStation: boolean
-    ): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } => {
+    const createBondinhoStationTextures = (): {
+      map: THREE.CanvasTexture;
+      emissiveMap: THREE.CanvasTexture;
+    } => {
       const sz = 128;
       const colCanvas = document.createElement('canvas');
       colCanvas.width = sz;
@@ -5681,69 +6053,30 @@ export class RioWorld3D {
       const cCtx = colCanvas.getContext('2d');
       const eCtx = emCanvas.getContext('2d');
       if (cCtx && eCtx) {
-        cCtx.fillStyle = isStation ? '#343b46' : '#2e3440';
+        cCtx.fillStyle = '#343b46';
         cCtx.fillRect(0, 0, sz, sz);
         eCtx.fillStyle = '#000000';
         eCtx.fillRect(0, 0, sz, sz);
 
-        if (isStation) {
-          // Horizontal panoramic Bondinho terminal glass galleries
-          const bands = [
-            { y: 22, h: 28 },
-            { y: 68, h: 32 },
-          ];
-          for (let bi = 0; bi < bands.length; bi++) {
-            const b = bands[bi];
-            cCtx.fillStyle = '#474f5c';
-            cCtx.fillRect(0, b.y - 4, sz, 4);
-            for (let x = 6; x < sz - 8; x += 14) {
-              cCtx.fillStyle = '#e7d0a3';
-              cCtx.fillRect(x, b.y, 10, b.h);
-              eCtx.fillStyle = '#ffdca0';
-              eCtx.fillRect(x, b.y, 10, b.h);
-            }
-          }
-          // Subtle upper roof cornice trim
-          cCtx.fillStyle = '#4f5764';
-          cCtx.fillRect(0, 0, sz, 10);
-        } else {
-          // Urca low coastal casario & waterfront mureta promenade lights
-          const rows = 5;
-          const cols = 8;
-          const cellW = sz / cols;
-          const cellH = (sz - 22) / rows;
-          for (let r = 0; r < rows; r++) {
-            // Alternating muted Carioca stucco horizontal bands
-            cCtx.fillStyle = r % 2 === 0 ? '#323844' : '#292f3a';
-            cCtx.fillRect(0, r * cellH, sz, cellH);
-            for (let c = 0; c < cols; c++) {
-              const lit = hash01(r * 17.3 + c * 9.1 + 3.7) > 0.36;
-              const wx = c * cellW + 3;
-              const wy = r * cellH + 4;
-              const ww = cellW - 6;
-              const wh = cellH - 8;
-              if (lit) {
-                const warm = hash01(r * 5.7 + c * 13.1) > 0.3;
-                cCtx.fillStyle = warm ? '#e6c993' : '#d7e2f2';
-                cCtx.fillRect(wx, wy, ww, wh);
-                eCtx.fillStyle = warm ? '#ffd89b' : '#ffe6be';
-                eCtx.fillRect(wx, wy, ww, wh);
-              } else {
-                cCtx.fillStyle = '#181e28';
-                cCtx.fillRect(wx, wy, ww, wh);
-              }
-            }
-          }
-          // Warm waterfront promenade / Mureta da Urca lamp band along lower edge
-          cCtx.fillStyle = '#242a34';
-          cCtx.fillRect(0, sz - 22, sz, 22);
-          for (let x = 6; x < sz - 4; x += 16) {
-            cCtx.fillStyle = '#f2c882';
-            cCtx.fillRect(x, sz - 15, 7, 7);
-            eCtx.fillStyle = '#ffc973';
-            eCtx.fillRect(x, sz - 15, 7, 7);
+        // Horizontal panoramic Bondinho terminal glass galleries
+        const bands = [
+          { y: 22, h: 28 },
+          { y: 68, h: 32 },
+        ];
+        for (let bi = 0; bi < bands.length; bi++) {
+          const b = bands[bi];
+          cCtx.fillStyle = '#474f5c';
+          cCtx.fillRect(0, b.y - 4, sz, 4);
+          for (let x = 6; x < sz - 8; x += 14) {
+            cCtx.fillStyle = '#e7d0a3';
+            cCtx.fillRect(x, b.y, 10, b.h);
+            eCtx.fillStyle = '#ffdca0';
+            eCtx.fillRect(x, b.y, 10, b.h);
           }
         }
+        // Subtle upper roof cornice trim
+        cCtx.fillStyle = '#4f5764';
+        cCtx.fillRect(0, 0, sz, 10);
       }
       const map = this.trackTex(new THREE.CanvasTexture(colCanvas));
       map.colorSpace = THREE.SRGBColorSpace;
@@ -5759,7 +6092,7 @@ export class RioWorld3D {
       return { map, emissiveMap };
     };
 
-    const stationTexPair = createUrcaLitFacadeTextures(true);
+    const stationTexPair = createBondinhoStationTextures();
     const stationMat = this.trackMat(
       applyHorizonFog(
         new THREE.MeshStandardMaterial({
@@ -5869,74 +6202,7 @@ export class RioWorld3D {
     const paoCableMesh = new THREE.Mesh(paoCableGeom, paoCableMat);
     paoCableMesh.name = 'paoBondinhoCables';
 
-    // 4. DRAW CALL 4: ORLA DA URCA CASARIO (1 InstancedMesh of low illuminated waterfront buildings at Morro da Urca waterline)
-    const urcaOrlaTexPair = createUrcaLitFacadeTextures(false);
-    const urcaOrlaMat = this.trackMat(
-      applyHorizonFog(
-        new THREE.MeshStandardMaterial({
-          map: urcaOrlaTexPair.map,
-          emissiveMap: urcaOrlaTexPair.emissiveMap,
-          color: 0xc2c7d1,
-          emissive: 0xffd89b,
-          emissiveIntensity: 0.9,
-          roughness: 0.86,
-          metalness: 0.0,
-          envMapIntensity: 0.12,
-          fog: true,
-        }),
-        0.34,
-        0.78
-      )
-    );
-    const urcaOrlaCount = 44;
-    const urcaOrlaGeo = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
-    const urcaOrlaInst = new THREE.InstancedMesh(urcaOrlaGeo, urcaOrlaMat, urcaOrlaCount);
-    urcaOrlaInst.name = 'urcaWaterfrontCasario';
-    const urcaCosR = Math.cos(-0.18);
-    const urcaSinR = Math.sin(-0.18);
-    const hNormWater = clamp01((OCEAN_Y - paoBaseY) / (urcaSummitY - paoBaseY));
-
-    for (let i = 0; i < urcaOrlaCount; i++) {
-      const row = i < 28 ? 0 : 1;
-      const frac = row === 0 ? i / 27 : (i - 28) / 15;
-      // Wrap along Morro da Urca's Copacabana & Mureta da Urca bayfront shoreline (+0.55..+3.35 rad, clear of the saddle)
-      const ang = 0.55 + frac * 2.80 + (hash01(i * 11.3 + 2.1) - 0.5) * 0.05;
-      const baseScale = evalContourScale(
-        ang,
-        hNormWater,
-        urcaAsymCos,
-        urcaAsymSin2,
-        urcaAsymCos3,
-        urcaRidgeAmp,
-        urcaSeed
-      );
-      const radialPush = row === 0 ? 1.03 + hash01(i * 7.1) * 0.05 : 0.95 + hash01(i * 9.3) * 0.04;
-      const lx = Math.cos(ang) * urcaRx * baseScale * radialPush;
-      const lz = Math.sin(ang) * urcaRz * baseScale * radialPush;
-      const wx = lx * urcaCosR + lz * urcaSinR + urcaX;
-      const wz = -lx * urcaSinR + lz * urcaCosR + urcaZ;
-
-      const bw = 9.0 + hash01(i * 13.7 + 1.9) * 7.5;
-      const bh = (row === 0 ? 7.0 : 10.0) + hash01(i * 19.1 + 4.3) * 7.0;
-      const bd = 8.0 + hash01(i * 5.9 + 6.7) * 4.5;
-      // Root foundation 4.0 m below yAgua so ZERO waterfront blocks float
-      const yBot = OCEAN_Y - 4.0 + (row === 1 ? 3.5 : 0.0);
-      const totalH = bh + 4.0;
-      this.dummy.position.set(wx, yBot + totalH * 0.5, wz);
-      this.dummy.rotation.set(0, Math.atan2(wx - urcaX, wz - urcaZ), 0);
-      this.dummy.scale.set(bw, totalH, bd);
-      this.dummy.updateMatrix();
-      urcaOrlaInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    urcaOrlaInst.instanceMatrix.needsUpdate = true;
-    urcaOrlaInst.computeBoundingSphere();
-    urcaOrlaInst.castShadow = false;
-    urcaOrlaInst.receiveShadow = false;
-    urcaOrlaInst.frustumCulled = false;
-    urcaOrlaInst.matrixAutoUpdate = false;
-    urcaOrlaInst.updateMatrix();
-
-    paoGroup.add(paoMassifMesh, paoStationsCabinsMesh, paoCableMesh, urcaOrlaInst);
+    paoGroup.add(paoMassifMesh, paoStationsCabinsMesh, paoCableMesh);
     paoGroup.traverse((obj) => {
       obj.castShadow = false;
       obj.receiveShadow = false;
@@ -7289,6 +7555,7 @@ export class RioWorld3D {
       copaDecoTex.emissiveMap
     );
     const crossStreetTex = this.trackTex(createCrossStreetAsphaltTexture());
+    configureRoadSurfaceTex(crossStreetTex, true);
 
     // 4 distinct architectural typologies — nocturnal warm window emissiveMaps (#ffd89b, 0.85..0.95), ZERO PointLights
     const copaFacadeMats: readonly THREE.MeshStandardMaterial[] = [
@@ -7474,7 +7741,67 @@ export class RioWorld3D {
       });
     };
 
-    // 1st-row glued buildings (115 buildings across 27 blocks) + continuous concrete marquees & shaded soffits
+    // Grounding & clearance evaluator for Copacabana buildings (center + 4 rotated footprint corners)
+    // Guarantees yBase <= yTerreno - 2.0 m (zero floating) and discards any 2nd/3rd-row footprint that
+    // invades the track corridor, exits continentalTerrain bounds, hits ocean, or climbs steep mountain cliffs.
+    const copaTerrainBounds = continentalTerrain.stats.bounds;
+    const sampleCopaTerrainFoundation = (
+      wx: number,
+      wz: number,
+      yaw: number,
+      depthX: number,
+      facadeLenZ: number,
+      refY: number,
+      enforceInlandGuards: boolean
+    ): { yBase: number; groundRefY: number } | null => {
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const hx = depthX * 0.5;
+      const hz = facadeLenZ * 0.5;
+      const corners: readonly (readonly [number, number])[] = [
+        [0, 0],
+        [-hx, -hz],
+        [hx, -hz],
+        [-hx, hz],
+        [hx, hz],
+      ];
+      let minTy = Infinity;
+      let maxTy = -Infinity;
+      const bMargin = 24.0;
+      for (let ci = 0; ci < corners.length; ci++) {
+        const lx = corners[ci][0];
+        const lz = corners[ci][1];
+        const px = wx + lx * cosY + lz * sinY;
+        const pz = wz - lx * sinY + lz * cosY;
+        if (enforceInlandGuards) {
+          if (
+            px < copaTerrainBounds.minX + bMargin ||
+            px > copaTerrainBounds.maxX - bMargin ||
+            pz < copaTerrainBounds.minZ + bMargin ||
+            pz > copaTerrainBounds.maxZ - bMargin
+          ) {
+            return null;
+          }
+          // Strictly on continental/inland side (-R) and well clear of every segment of the 7,500 m track
+          if (continentalTerrain.sampleSignedTrackDist(px, pz) > -28.0) {
+            return null;
+          }
+        }
+        const ty = continentalTerrain.sampleHeight(px, pz);
+        if (ty < minTy) minTy = ty;
+        if (ty > maxTy) maxTy = ty;
+      }
+      if (enforceInlandGuards) {
+        if (minTy < OCEAN_Y + 0.25) return null;
+        if (maxTy > refY + 13.5) return null;
+        if (maxTy - minTy > 9.0) return null;
+      }
+      const yBase = Math.min(refY, minTy) - 2.2; // strictly <= yTerreno - 2.0 m across all 4 corners
+      const groundRefY = enforceInlandGuards ? Math.max(refY, (minTy + maxTy) * 0.5) : refY;
+      return { yBase, groundRefY };
+    };
+
+    // 1st-row glued buildings (124 buildings across 31 blocks) + continuous concrete marquees & shaded soffits
     let row1Idx = 0;
     for (let bi = 0; bi < blocksPlan.length; bi++) {
       const blk = blocksPlan[bi];
@@ -7491,8 +7818,6 @@ export class RioWorld3D {
         const typ = typeCycle[row1Idx % typeCycle.length];
         const baseH = heightCycle[row1Idx % heightCycle.length];
         const hVis = Math.max(24.0, Math.min(46.0, baseH + (hash01(sMid * 0.91 + row1Idx) - 0.5) * 1.6));
-        const buryM = 1.5;
-        const hGeom = hVis + buryM;
         const depthX = 16.0 + hash01(sMid * 0.67 + row1Idx) * 4.0; // 16..20 m depth
         const microSetback = microSetbackCycle[(row1Idx + bi) % microSetbackCycle.length];
         const latBlockFront = -(f.halfRoadW + 9.40);
@@ -7504,9 +7829,13 @@ export class RioWorld3D {
         const facadeLenZ = bLen + 0.38;
 
         if (isBuildingFootprintClearOfTunnels(wx, wz, yaw, depthX, facadeLenZ)) {
+          const found = sampleCopaTerrainFoundation(wx, wz, yaw, depthX, facadeLenZ, f.posY, false);
+          const yBase = found ? found.yBase : f.posY - 2.2;
+          const topY = f.posY + hVis;
+          const hGeom = topY - yBase;
           const tints = typeTints[typ];
           const colorHex = tints[Math.floor(hash01(sMid * 1.37 + row1Idx) * tints.length) % tints.length];
-          const centerY = f.posY - buryM + hGeom * 0.5;
+          const centerY = yBase + hGeom * 0.5;
           copaBldgsByType[typ].push({
             s: sMid,
             x: wx,
@@ -7550,7 +7879,7 @@ export class RioWorld3D {
 
           // Rooftop penthouse + water tank on ~65% of 1st-row buildings
           if ((row1Idx * 13) % 20 < 13) {
-            pushRooftopVolumes(sMid, wx, f.posY + hVis, wz, yaw, depthX, bLen, sMid + row1Idx * 19);
+            pushRooftopVolumes(sMid, wx, topY, wz, yaw, depthX, bLen, sMid + row1Idx * 19);
           }
         }
         row1Idx++;
@@ -7559,7 +7888,7 @@ export class RioWorld3D {
 
     // Deep Copacabana cross-streets (28 streets, 10.8..11.8 m wide, real depth 50 m / 68 m into L = -R)
     // Asphalt at y = yAsfalto - 0.015 (normal 0,+1,0), continuous flanking sidewalks at yCalcada = f.posY + 0.095,
-    // granite curbs & recessed lateral side-street facades closing both sides up to the d + 4 m backdrop facade
+    // granite curbs & recessed lateral side-street facades closing both sides up to the backdrop facade
     for (let si = 0; si < copaCrossStreetSpecs.length; si++) {
       const st = copaCrossStreetSpecs[si];
       const f = sampleAt(st.midS);
@@ -7620,7 +7949,7 @@ export class RioWorld3D {
           sz: 0.28,
         });
 
-        // Recessed lateral side-street facades beyond 1st-row building backs (latOff 29.8 m .. 2.60 + depth + 1.0 m)
+        // Recessed lateral side-street facades beyond 1st-row building backs (latOff 29.8 m .. 2.60 + depth + 1.2 m)
         // Skip the Copacabana Palace flank on the 2 Palace-bordering streets so zero geometry touches Palace grounds
         if (Math.abs(st.midS - 461.75) < 1.0 && sideSign > 0) continue;
         if (Math.abs(st.midS - 638.25) < 1.0 && sideSign < 0) continue;
@@ -7640,17 +7969,19 @@ export class RioWorld3D {
           const segDepthX = segSpan + 0.35; // slight overlap avoids thin curve slits
           if (!isBuildingFootprintClearOfTunnels(wx, wz, yaw, segDepthX, latBldgW)) continue;
 
+          const found = sampleCopaTerrainFoundation(wx, wz, yaw, segDepthX, latBldgW, f.posY, false);
           const seed = st.midS * 0.71 + si * 13 + (sideSign > 0 ? 7 : 3) + k * 19;
           const typ = ((si + k + (sideSign > 0 ? 1 : 0)) % 4) as 0 | 1 | 2 | 3;
           const hVis = 22.0 + hash01(seed * 1.19) * 18.0; // 22..40 m realistic side-street mid/high-rise
-          const buryM = 1.5;
-          const hGeom = hVis + buryM;
+          const yBase = found ? found.yBase : f.posY - 2.2;
+          const topY = f.posY + hVis;
+          const hGeom = topY - yBase;
           const tints = typeTints[typ];
           const colorHex = tints[Math.floor(hash01(seed * 1.67) * tints.length) % tints.length];
           copaBldgsByType[typ].push({
             s: st.midS,
             x: wx,
-            y: f.posY - buryM + hGeom * 0.5,
+            y: yBase + hGeom * 0.5,
             z: wz,
             yaw,
             depthX: segDepthX,
@@ -7659,70 +7990,204 @@ export class RioWorld3D {
             colorHex,
           });
           if ((si + k) % 2 === 0) {
-            pushRooftopVolumes(st.midS, wx, f.posY + hVis, wz, yaw, segDepthX, latBldgW, seed + 53);
+            pushRooftopVolumes(st.midS, wx, topY, wz, yaw, segDepthX, latBldgW, seed + 53);
           }
         }
       }
     }
 
-    // 2nd-row Copacabana skyline (55 buildings: 28 centered behind EVERY cross-street at d + 4 m + 27 behind every block)
-    // Guarantees 100% horizon closure down every 50..68 m cross-street (zero sky/sea void leaks)
-    const row2Specs: Array<{ s: number; facadeW: number; setback2: number }> = [];
+    // ------------------------------------------------------------------------
+    // 9b-2. CORTE CIRÚRGICO 2 — 2ª E 3ª FILEIRAS NOTURNAS DE COPACABANA
+    //       Reutiliza 100% copaBldgGeom + copaFacadeMats[0..3] via copaBldgsByType (+0 draw calls)
+    //       Referência lateral: 1ª fileira em latBlockFront = -(f.halfRoadW + 9.40) ao longo de L = -R
+    //       - 2ª fileira (miolo urbano imediato): recuo +32.0..+46.0 m atrás da 1ª fileira
+    //         -> frente em -(halfRoadW + 41.4..55.4 m), alturas 22..46 m (pontos mais altos que a orla),
+    //            larguras 14..26 m, profundidades 12..19.5 m, micro-recuos ±1.5 m
+    //       - 3ª fileira (fundo profundo até a base do morro): recuo +64.0..+82.0 m atrás da 1ª fileira
+    //         -> frente em -(halfRoadW + 73.4..91.4 m), alturas 22..46 m, larguras 14..26 m,
+    //            profundidades 12..20 m, micro-recuos ±1.5 m, descarte automático em pista/morro/bordas
+    // ------------------------------------------------------------------------
+    const ROW1_FRONT_OFF_M = 9.40;
+    const row2HeightCycle: readonly number[] = [36, 45, 29, 42, 46, 33, 44, 27, 40, 45, 31, 43];
+    const row3HeightCycle: readonly number[] = [30, 43, 25, 39, 46, 27, 41, 34, 44, 23, 37, 42];
+    const deepCopaStreetMidS: number[] = [];
     for (let si = 0; si < copaCrossStreetSpecs.length; si++) {
-      const st = copaCrossStreetSpecs[si];
-      row2Specs.push({
-        s: st.midS,
-        facadeW: 34.0 + hash01(st.midS * 0.53 + si) * 6.0, // 34..40 m (>3x street width -> airtight backdrop closure)
-        setback2: 2.60 + st.depth + 4.0, // front face positioned strictly at d + 4 m past the avenue curb
-      });
+      if (copaCrossStreetSpecs[si].closure === 'deep') {
+        deepCopaStreetMidS.push(copaCrossStreetSpecs[si].midS);
+      }
     }
-    for (let bi = 0; bi < blocksPlan.length; bi++) {
-      const blk = blocksPlan[bi];
-      const bMid = blk.startS + blk.len * 0.5;
-      row2Specs.push({
-        s: bMid,
-        facadeW: 36.0 + hash01(bMid * 0.61 + bi) * 6.0, // 36..42 m dense city depth backdrop
-        setback2: 41.0 + hash01(bMid * 0.87 + bi) * 9.0, // 41..50 m
-      });
-    }
-    // Corte 3A: 2ª fileira recuada atrás do Copacabana Palace (folga > 12 m da parede traseira em 41.6 m)
-    row2Specs.push({
-      s: 550.0,
-      facadeW: 42.0,
-      setback2: 54.0,
-    });
+    const isNearDeepCopaStreet = (s: number, padM: number): boolean => {
+      for (let i = 0; i < deepCopaStreetMidS.length; i++) {
+        if (Math.abs(s - deepCopaStreetMidS[i]) <= padM) return true;
+      }
+      return false;
+    };
 
-    for (let r2 = 0; r2 < row2Specs.length; r2++) {
-      const sp = row2Specs[r2];
-      const f = sampleAt(sp.s);
+    const pushInlandCopaBuilding = (
+      sMid: number,
+      recessBehindRow1: number,
+      facadeLenZ: number,
+      depthX: number,
+      hVis: number,
+      typ: 0 | 1 | 2 | 3,
+      seed: number,
+      addCrown: boolean
+    ): boolean => {
+      const f = sampleAt(sMid);
       const yaw = headingYawFromFrame(f);
-      const typ = ((r2 * 3 + 1) % 4) as 0 | 1 | 2 | 3;
-      const depthX = 18.0 + hash01(sp.s * 0.47 + r2) * 4.0;
-      const hVis = 28.0 + hash01(sp.s * 1.13 + r2 * 7) * 18.0; // 28..46 m
-      const buryM = 1.5;
-      const hGeom = hVis + buryM;
-      const latCenter = -(f.halfRoadW + sp.setback2 + depthX * 0.5);
+      const frontOffFromRoad = ROW1_FRONT_OFF_M + recessBehindRow1;
+      const latCenter = -(f.halfRoadW + frontOffFromRoad + depthX * 0.5);
       const wx = f.posX + f.rightX * latCenter;
       const wz = f.posZ + f.rightZ * latCenter;
 
-      if (!isBuildingFootprintClearOfTunnels(wx, wz, yaw, depthX, sp.facadeW)) continue;
+      if (!isBuildingFootprintClearOfTunnels(wx, wz, yaw, depthX, facadeLenZ)) return false;
+      const found = sampleCopaTerrainFoundation(wx, wz, yaw, depthX, facadeLenZ, f.posY, true);
+      if (!found) return false;
 
+      const topY = found.groundRefY + hVis;
+      const hGeom = topY - found.yBase;
       const tints = typeTints[typ];
-      const colorHex = tints[Math.floor(hash01(sp.s * 1.61 + r2) * tints.length) % tints.length];
+      const colorHex = tints[Math.floor(hash01(seed * 1.61) * tints.length) % tints.length];
       copaBldgsByType[typ].push({
-        s: sp.s,
+        s: sMid,
         x: wx,
-        y: f.posY - buryM + hGeom * 0.5,
+        y: found.yBase + hGeom * 0.5,
         z: wz,
         yaw,
         depthX,
         hGeom,
-        facadeLenZ: sp.facadeW,
+        facadeLenZ,
         colorHex,
       });
+      if (addCrown) {
+        pushRooftopVolumes(sMid, wx, topY, wz, yaw, depthX, facadeLenZ, seed + 101);
+      }
+      return true;
+    };
 
-      if ((r2 * 13 + 7) % 20 < 13) {
-        pushRooftopVolumes(sp.s, wx, f.posY + hVis, wz, yaw, depthX, sp.facadeW, sp.s + r2 * 29 + 101);
+    // (A) 2nd-row airtight cross-street closures (28 streets: 27 standard at +45.4..+46.0 m, 1 deep at +64.0 m)
+    let row2Serial = 0;
+    for (let si = 0; si < copaCrossStreetSpecs.length; si++) {
+      const st = copaCrossStreetSpecs[si];
+      const isDeep = st.closure === 'deep';
+      const seed = st.midS * 0.53 + si * 17 + 11;
+      // 16.4..18.0 m width seals the 10.8..11.8 m cross-street + flanking 2.2 m sidewalks (<= 16.2 m) with <= 3.2 m overhang
+      const facadeW = isDeep ? 20.0 + hash01(seed * 1.13) * 4.0 : 16.4 + hash01(seed * 1.13) * 1.6;
+      // Standard streets end at 54.6 m -> recess +45.4..+46.0 m puts front at 54.8..55.4 m (strictly inside +32..+46 m)
+      // Deep street ends at 72.6 m -> recess +64.0 m puts front at 73.4 m (aligns seamlessly with 3rd row)
+      const recess = isDeep ? 64.0 : 45.4 + hash01(seed * 1.37) * 0.6;
+      const depthX = isDeep ? 14.0 + hash01(seed * 0.79) * 4.0 : 12.0 + hash01(seed * 0.79) * 3.8;
+      const hVis = Math.max(
+        24.0,
+        Math.min(46.0, row2HeightCycle[row2Serial % row2HeightCycle.length] + (hash01(seed * 1.91) - 0.5) * 3.0)
+      );
+      const typ = typeCycle[(row2Serial + 2) % typeCycle.length];
+      pushInlandCopaBuilding(st.midS, recess, facadeW, depthX, hVis, typ, seed, row2Serial % 2 === 0);
+      row2Serial++;
+    }
+
+    // (B) 2nd-row multi-building urban core behind all 31 Copacabana blocks (+32.0..+46.0 m behind 1st row)
+    for (let bi = 0; bi < blocksPlan.length; bi++) {
+      const blk = blocksPlan[bi];
+      const hasStartStreet = findCrossStreetAt(blk.startS - 5.5, 4.0, 'copa') !== null;
+      const hasEndStreet = findCrossStreetAt(blk.startS + blk.len + 5.5, 4.0, 'copa') !== null;
+      const startPad = isNearDeepCopaStreet(blk.startS, 8.0) ? 13.5 : hasStartStreet ? 4.2 : 1.0;
+      const endPad = isNearDeepCopaStreet(blk.startS + blk.len, 8.0) ? 13.5 : hasEndStreet ? 4.2 : 1.0;
+      const spanStart = blk.startS + startPad;
+      const spanEnd = blk.startS + blk.len - endPad;
+
+      let cursorS = spanStart;
+      let lotIdx = 0;
+      while (cursorS <= spanEnd - 14.0) {
+        const seed = blk.startS * 0.43 + bi * 29 + lotIdx * 13 + 7;
+        const remain = spanEnd - cursorS;
+        const rawW = 14.0 + hash01(seed * 0.83) * 12.0; // 14..26 m
+        const isLastLot = remain < 30.5;
+        const bWidth = isLastLot
+          ? Math.max(14.0, Math.min(26.0, remain))
+          : Math.max(14.0, Math.min(rawW, remain - 16.5));
+        const sMid = cursorS + bWidth * 0.5;
+        const lotGap = 1.4 + hash01(seed * 1.29) * 1.6;
+        cursorS = isLastLot ? spanEnd + 1.0 : cursorS + bWidth + lotGap;
+        lotIdx++;
+
+        // Behind flanking side-street facades (ending at 53.8 m), seat cleanly at +44.6..+46.0 m;
+        // inside the open block core, stagger across +32.0..+44.0 m with ±1.5 m micro-setbacks
+        const nearSideFacade = findCrossStreetAt(sMid, 12.8, 'copa') !== null;
+        const microShift = (hash01(seed * 2.11) - 0.5) * 3.0; // ±1.5 m
+        const recess = nearSideFacade
+          ? Math.max(44.6, Math.min(46.0, 45.3 + microShift * 0.45))
+          : Math.max(32.0, Math.min(44.0, 33.5 + hash01(seed * 0.97) * 9.0 + microShift));
+
+        // Keep 2nd-row rear <= 71.4 m so there is ALWAYS a clean >= 2 m corridor before 3rd row (73.4+ m)
+        const maxSafeDepth = Math.max(12.0, Math.min(20.0, 71.4 - (ROW1_FRONT_OFF_M + recess)));
+        const depthX = 12.0 + hash01(seed * 0.61) * (maxSafeDepth - 12.0);
+        const hVis = Math.max(
+          22.0,
+          Math.min(46.0, row2HeightCycle[row2Serial % row2HeightCycle.length] + (hash01(seed * 1.73) - 0.5) * 3.0)
+        );
+        const typ = typeCycle[(row2Serial + bi + 1) % typeCycle.length];
+        pushInlandCopaBuilding(sMid, recess, bWidth, depthX, hVis, typ, seed, (row2Serial * 7) % 10 < 4);
+        row2Serial++;
+      }
+    }
+
+    // (C) 2nd-row urban skyline behind Copacabana Palace (s = 512..588 m, Palace rear wall at 41.6 m -> >12 m gap)
+    const palaceBackLots: readonly { sMid: number; width: number }[] = [
+      { sMid: 524.0, width: 21.0 },
+      { sMid: 550.0, width: 24.0 },
+      { sMid: 576.0, width: 21.0 },
+    ];
+    for (let pi = 0; pi < palaceBackLots.length; pi++) {
+      const lot = palaceBackLots[pi];
+      const seed = 5500 + pi * 37;
+      const recess = 44.6 + hash01(seed * 0.71) * 1.4; // +44.6..+46.0 m -> front at 54.0..55.4 m
+      const depthX = 12.5 + hash01(seed * 1.19) * 3.5; // rear <= 71.4 m
+      const hVis = 32.0 + hash01(seed * 1.43) * 14.0; // 32..46 m
+      const typ = typeCycle[(row2Serial + pi) % typeCycle.length];
+      pushInlandCopaBuilding(lot.sMid, recess, lot.width, depthX, hVis, typ, seed, true);
+      row2Serial++;
+    }
+
+    // (D) 3rd-row deep nocturnal backdrop up to the foothill (+64.0..+82.0 m behind 1st-row line)
+    //     Automatic discard whenever footprint approaches any track segment, steep mountain slope, or terrain border
+    const copaRow3Spans: readonly (readonly [number, number])[] = [
+      [4.0, 2378.0],
+      [7256.0, 7496.0],
+    ];
+    let row3Serial = 0;
+    for (let spIdx = 0; spIdx < copaRow3Spans.length; spIdx++) {
+      const spanStart = copaRow3Spans[spIdx][0];
+      const spanEnd = copaRow3Spans[spIdx][1];
+      let cursorS = spanStart;
+      while (cursorS <= spanEnd - 14.0) {
+        const seed = cursorS * 0.37 + spIdx * 97 + row3Serial * 19 + 313;
+        const remain = spanEnd - cursorS;
+        const rawW = 14.0 + hash01(seed * 0.77) * 12.0; // 14..26 m
+        const isLastLot = remain < 32.0;
+        const bWidth = isLastLot
+          ? Math.max(14.0, Math.min(26.0, remain))
+          : Math.max(14.0, Math.min(rawW, remain - 18.0));
+        const sMid = cursorS + bWidth * 0.5;
+        const lotGap = 2.6 + hash01(seed * 1.41) * 3.4; // 2.6..6.0 m urban depth alleys
+        cursorS = isLastLot ? spanEnd + 1.0 : cursorS + bWidth + lotGap;
+
+        // Avoid overlapping the single deep cross-street backdrop seated at +64.0 m
+        if (isNearDeepCopaStreet(sMid, 16.0)) {
+          row3Serial++;
+          continue;
+        }
+
+        const microShift = (hash01(seed * 2.27) - 0.5) * 3.0; // ±1.5 m
+        const recess = Math.max(64.0, Math.min(82.0, 65.5 + hash01(seed * 0.91) * 15.0 + microShift));
+        const depthX = 12.0 + hash01(seed * 0.59) * 8.0; // 12..20 m
+        const hVis = Math.max(
+          22.0,
+          Math.min(46.0, row3HeightCycle[row3Serial % row3HeightCycle.length] + (hash01(seed * 1.83) - 0.5) * 3.0)
+        );
+        const typ = typeCycle[(row3Serial * 5 + 3) % typeCycle.length];
+        pushInlandCopaBuilding(sMid, recess, bWidth, depthX, hVis, typ, seed, false);
+        row3Serial++;
       }
     }
 
