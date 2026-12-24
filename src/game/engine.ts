@@ -1,27 +1,32 @@
 import { ArcadeAudioEngine } from './audio';
 import { SteerSensitivity, resolveSteerAxis } from './touchControls';
 import {
-  RIO_LAP_LENGTH_METERS,
   RIO_METERS_PER_PX,
   RIO_PX_PER_METER,
+  RIO_SPRINT_FINISH_S,
+  RIO_SPRINT_LENGTH_KM,
   RIO_TOTAL_LAPS,
   RIO_TOTAL_RACE_METERS,
   RioSectorSample,
   isRioCircuitTrack,
   sampleRioSectorInto,
-  wrapRioLapMeters,
 } from './rioCircuit';
 import {
   type RioLapProgressState,
   type RioSplineFrame,
   type RioSurfaceSample,
   advanceRioLapProgress,
+  clampRioSprintS,
   createRioLapProgressState,
   createRioSplineFrame,
   createRioSurfaceSample,
+  getRoadHalfWidth,
+  getRoadLateralBoundsInto,
+  isInOrlaMedianOpening,
   resetRioLapProgressState,
   sampleRioSplineInto,
   sampleRioSurfaceAtInto,
+  type RioRoadLateralBounds,
 } from './rioSpline3d';
 import {
   RushN64Physics,
@@ -563,7 +568,7 @@ function getEffectiveRoadBoundsAtWorldY(
       );
       sampleRioSplineInto(RIO_BOUNDS_FRAME_SCRATCH, sMeters);
       halfWidth = clamp(
-        RIO_BOUNDS_FRAME_SCRATCH.halfRoadW * RIO_PX_PER_METER,
+        getRoadHalfWidth(sMeters) * RIO_PX_PER_METER,
         MIN_SAFE_HALF_ROAD_WIDTH_PX,
         Math.min(MAX_SAFE_HALF_ROAD_WIDTH_PX, (CANVAS_W - SAFE_CANVAS_ROAD_MARGIN_PX * 2) * 0.5)
       );
@@ -1276,15 +1281,19 @@ export class RoadFighterEngine {
   private rioLapStartTimeSec = 0;
   private rioBestLapTimeSec: number | null = null;
   private rioLastLapTimeSec: number | null = null;
+  private rioSprintFinished = false;
+  private rioSprintFinishTimeSec: number | null = null;
+  private rioSprintCoastTimer = 0;
   private readonly rioSectorScratch: RioSectorSample = {
     sectorId: 1,
-    sectorName: 'ZONA SUL',
+    sectorName: 'IPANEMA · LEBLON',
+    sprintSector: 'orla_ipanema_leblon',
     lapMeters: 0,
     lapProgress: 0,
     w1: 1,
     w2: 0,
     w3: 0,
-    roadWidthMeters: 14,
+    roadWidthMeters: 10,
     miranteFactor: 0,
   };
   private readonly rioFrameScratch: RioSplineFrame = createRioSplineFrame();
@@ -1413,6 +1422,13 @@ export class RoadFighterEngine {
   private readonly rushPhysics = new RushN64Physics();
   private rushLastOutput: RushN64StepOutput | null = null;
   private readonly rushCar3d: RushCarState3D = createRushCarState3D();
+  private readonly rioLateralBoundsScratch: RioRoadLateralBounds = {
+    left: -5.25,
+    right: 5.25,
+    hasMedian: false,
+    medianLeft: 0,
+    medianRight: 0,
+  };
   private readonly rushInput3d: RushCarInput3D = {
     throttle: 0,
     brake: 0,
@@ -2198,6 +2214,9 @@ export class RoadFighterEngine {
     this.rioLapStartTimeSec = 0;
     this.rioBestLapTimeSec = null;
     this.rioLastLapTimeSec = null;
+    this.rioSprintFinished = false;
+    this.rioSprintFinishTimeSec = null;
+    this.rioSprintCoastTimer = 0;
     if (isRioCircuitTrack(trackId)) {
       resetRioLapProgressState(this.rioLapProgress, 0);
       resetRushCarState3D(this.rushCar3d, 0, 0);
@@ -2372,13 +2391,18 @@ export class RoadFighterEngine {
     }
   }
 
+  private addCameraTrauma(impactStrength: number): void {
+    const impulse = clamp(impactStrength, 0.16, 0.68);
+    this.shakeTrauma = Math.min(1.0, this.shakeTrauma + impulse);
+  }
+
   private triggerDirectionalShake(dirX: number, dirY: number, trauma: number): void {
     const len = Math.hypot(dirX, dirY);
     if (len > 0.01) {
       this.shakeDirX = dirX / len;
       this.shakeDirY = dirY / len;
     }
-    this.shakeTrauma = Math.max(this.shakeTrauma, trauma);
+    this.addCameraTrauma(trauma);
   }
 
   private triggerArcadeVehicleExplosion(
@@ -2513,6 +2537,7 @@ export class RoadFighterEngine {
     this.crashesInStage += 1;
     this.audio.playExplosion();
     triggerHaptic([80, 40, 120]);
+    this.addCameraTrauma(0.68);
     this.triggerArcadeVehicleExplosion(this.player.x, this.player.y, 1.1);
 
     this.addFloatingText(
@@ -2602,6 +2627,7 @@ export class RoadFighterEngine {
       this.cameraZoom = 1.0;
       this.currentCurve = 0;
       this.cameraOffsetX = 0;
+      this.shakeTrauma = 0;
       return;
     }
 
@@ -2615,8 +2641,8 @@ export class RoadFighterEngine {
     }
 
     this.cameraZoom = computeNitroCameraZoom(this.cameraZoom, this.player.nosActive, dt);
-    this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.4);
-    if (this.shakeTrauma <= 0.01) {
+    this.shakeTrauma = Math.max(0, this.shakeTrauma - 1.65 * dt);
+    if (this.shakeTrauma <= 0.005) {
       this.shakeDirX = 0;
       this.shakeDirY = 0;
     }
@@ -2758,7 +2784,7 @@ export class RoadFighterEngine {
       );
     }
     if (jumpArc.justLanded) {
-      this.shakeTrauma = Math.max(this.shakeTrauma, 0.28);
+      this.addCameraTrauma(0.28);
       for (let p = 0; p < 10; p++) {
         const ang = (Math.PI * 2 * p) / 10;
         this.spawnParticle(
@@ -2983,12 +3009,15 @@ export class RoadFighterEngine {
 
     if (nosRes.justActivated) {
       this.audio.playNitroBoost();
-      this.shakeTrauma = Math.max(this.shakeTrauma, 0.35);
+      this.shakeTrauma = Math.min(1.0, this.shakeTrauma + 0.22);
       triggerHaptic(24);
       this.addFloatingText(this.player.x, this.player.y - 45, 'NITRO NOS!', '#38bdf8');
     }
 
     if (this.player.nosActive) {
+      if (this.player.speedKmh > 180) {
+        this.shakeTrauma = Math.max(this.shakeTrauma, 0.1);
+      }
       // Spawn twin exhaust sparks tinted by car's signature NOS trail style
       const trailStyle = carProfile.nosTrailStyle ?? 'default';
       const nosPrimary =
@@ -3190,14 +3219,14 @@ export class RoadFighterEngine {
     const curbAllowancePx = isRioTrack ? 0 : ZEBRA_CURB_WIDTH_PX;
     const preLeftEdge = getRoadLeftEdge(boundsAtPlayer, PLAYER_WIDTH);
     const preRightEdge = getRoadRightEdge(boundsAtPlayer, PLAYER_WIDTH);
-    const preRioWallLimitPx = isRioTrack
-      ? Math.max(12, (this.rioSurfaceScratch.wallHalfW - 0.95) * RIO_PX_PER_METER)
-      : 0;
+    if (isRioTrack) {
+      getRoadLateralBoundsInto(this.rioLateralBoundsScratch, this.distanceMeters);
+    }
     const preWallLeftEdge = isRioTrack
-      ? boundsAtPlayer.center - preRioWallLimitPx
+      ? boundsAtPlayer.center + Math.min(-12, (this.rioLateralBoundsScratch.left + 0.95) * RIO_PX_PER_METER)
       : preLeftEdge - curbAllowancePx;
     const preWallRightEdge = isRioTrack
-      ? boundsAtPlayer.center + preRioWallLimitPx
+      ? boundsAtPlayer.center + Math.max(12, (this.rioLateralBoundsScratch.right - 0.95) * RIO_PX_PER_METER)
       : preRightEdge + curbAllowancePx;
 
     const skidRes = stepSkidAndSteer(
@@ -3465,10 +3494,7 @@ export class RoadFighterEngine {
 
       // Landing micro-shake proportional to |vy| + misaligned rear kick requiring counter-steer
       if (rushOut.justLanded) {
-        this.shakeTrauma = Math.max(
-          this.shakeTrauma,
-          clamp(rushOut.landingShake * 0.58, 0.1, 0.54)
-        );
+        this.addCameraTrauma(clamp(rushOut.landingShake * 0.58, 0.16, 0.54));
         this.shakeDirX = 0;
         this.shakeDirY = 1;
         if (rushOut.landingImpactSpeed > 4.8) {
@@ -3594,30 +3620,24 @@ export class RoadFighterEngine {
     this.distanceMeters += stepMeters;
     this.totalDistanceMeters += stepMeters;
     if (isRioTrack) {
-      const wrappedLapMeters = wrapRioLapMeters(this.distanceMeters);
-      const lapJustCompleted = advanceRioLapProgress(this.rioLapProgress, wrappedLapMeters);
-      if (lapJustCompleted && this.rioCurrentLap <= RIO_TOTAL_LAPS) {
-        const completedLaps = this.rioLapProgress.completedLaps;
-        const lapTime = Math.max(1, this.stageTimeSec - this.rioLapStartTimeSec);
-        this.rioLastLapTimeSec = lapTime;
-        const isNewBest = this.rioBestLapTimeSec === null || lapTime < this.rioBestLapTimeSec;
-        if (isNewBest) {
-          this.rioBestLapTimeSec = lapTime;
+      const clampedSprintS = clampRioSprintS(this.distanceMeters);
+      const sprintJustFinished = advanceRioLapProgress(this.rioLapProgress, clampedSprintS);
+      if (sprintJustFinished && !this.rioSprintFinished) {
+        this.rioSprintFinished = true;
+        this.rioSprintFinishTimeSec = this.stageTimeSec;
+        this.rioLastLapTimeSec = this.stageTimeSec;
+        if (this.rioBestLapTimeSec === null || this.stageTimeSec < this.rioBestLapTimeSec) {
+          this.rioBestLapTimeSec = this.stageTimeSec;
         }
-        this.rioLapStartTimeSec = this.stageTimeSec;
-        if (completedLaps < RIO_TOTAL_LAPS) {
-          this.rioCurrentLap = completedLaps + 1;
-          this.audio.playCheckpointChime();
-          triggerHaptic(18);
-          const lapLabel =
-            this.rioCurrentLap === RIO_TOTAL_LAPS
-              ? `ÚLTIMA VOLTA! (${this.rioCurrentLap}/${RIO_TOTAL_LAPS})`
-              : isNewBest
-                ? `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS} · MELHOR VOLTA!`
-                : `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS}`;
-          emitHudBannerEvent(lapLabel, 'gain');
-          this.addFloatingText(this.player.x, this.player.y - 46, lapLabel, '#fde047');
-        }
+        this.audio.playCheckpointChime();
+        triggerHaptic(24);
+        emitHudBannerEvent(`CHEGADA · ${RIO_SPRINT_LENGTH_KM.toFixed(1)} KM BARRA!`, 'gain');
+        this.addFloatingText(
+          this.player.x,
+          this.player.y - 46,
+          `CHEGADA ${RIO_SPRINT_LENGTH_KM.toFixed(1)} KM!`,
+          '#34d399'
+        );
       }
     }
     const progress = clamp(this.distanceMeters / this.getEffectiveStageDistance(), 0, 1);
@@ -3686,15 +3706,14 @@ export class RoadFighterEngine {
         playerRoadOffset * RIO_METERS_PER_PX
       );
     }
-    const rioWallLimitPx = isRioTrack
-      ? Math.max(12, (this.rioSurfaceScratch.wallHalfW - 0.95) * RIO_PX_PER_METER)
-      : 0;
-    // Rio unlocks driving across curbs, promenade, sand, dirt, bike lane & grass up to ±(wallHalfW - 0.95m)
+    if (isRioTrack) {
+      getRoadLateralBoundsInto(this.rioLateralBoundsScratch, this.distanceMeters);
+    }
     const wallLeftEdge = isRioTrack
-      ? bounds.center - rioWallLimitPx
+      ? bounds.center + Math.min(-12, (this.rioLateralBoundsScratch.left + 0.95) * RIO_PX_PER_METER)
       : leftEdge - curbAllowancePx;
     const wallRightEdge = isRioTrack
-      ? bounds.center + rioWallLimitPx
+      ? bounds.center + Math.max(12, (this.rioLateralBoundsScratch.right - 0.95) * RIO_PX_PER_METER)
       : rightEdge + curbAllowancePx;
 
     if (this.player.x <= wallLeftEdge || this.player.x >= wallRightEdge) {
@@ -3733,7 +3752,11 @@ export class RoadFighterEngine {
         if (this.player.scrapeCooldown <= 0 && this.player.speedKmh > 55) {
           this.player.scrapeCooldown = 0.12;
           this.audio.playSpark();
-          this.triggerDirectionalShake(hitLeft ? 1 : -1, 0, 0.12 + slideRes.sparkIntensity * 0.14);
+          this.triggerDirectionalShake(
+            hitLeft ? 1 : -1,
+            0,
+            clamp(0.16 + slideRes.sparkIntensity * 0.18, 0.16, 0.34)
+          );
           triggerHaptic(10);
           for (let i = 0; i < 6; i++) {
             this.spawnParticle(
@@ -3819,7 +3842,7 @@ export class RoadFighterEngine {
           if (wallRes.heavyImpact) {
             this.audio.playCarImpact(false);
           }
-          this.triggerDirectionalShake(hitLeft ? 1 : -1, 0, wallRes.heavyImpact ? 0.42 : 0.20);
+          this.triggerDirectionalShake(hitLeft ? 1 : -1, 0, wallRes.heavyImpact ? 0.52 : 0.24);
           triggerHaptic(wallRes.heavyImpact ? [30, 15, 30] : 12);
           const sparkCount = wallRes.heavyImpact ? 8 : 5;
           for (let i = 0; i < sparkCount; i++) {
@@ -4138,29 +4161,103 @@ export class RoadFighterEngine {
     }
     if (nosRes.justActivated) {
       this.audio.playNitroBoost();
-      this.shakeTrauma = Math.max(this.shakeTrauma, 0.35);
+      this.shakeTrauma = Math.min(1.0, this.shakeTrauma + 0.22);
       triggerHaptic(24);
       this.addFloatingText(this.player.x, this.player.y - 45, 'NITRO NOS!', '#38bdf8');
     }
+    if (this.player.nosActive && this.rushCar3d.speedKmh > 180) {
+      this.shakeTrauma = Math.max(this.shakeTrauma, 0.1);
+    }
 
-    // 2. Step Free-World 3D Rush Car Physics (zero 1D rail coupling)
+    // 2. Step Free-World 3D Rush Car Physics (open 10 km Sprint with [-180, +10320] escape zones)
     const spec = this.buildRushCarHandlingSpec(this.rushHandlingSpecScratch);
-    const brakePressed = this.input.brake;
+    const inPostFinishCoast = this.rioSprintFinished;
+    const atPreStartStop = this.rushCar3d.trackS <= -145 && this.rushCar3d.forwardSpeedMs < -0.5;
+    const brakePressed = inPostFinishCoast ? true : this.input.brake;
     const throttleHeld =
-      !brakePressed && (this.input.accelerate || this.input.autoGas || this.player.nosActive);
-    const steerAxis = resolveSteerAxis(this.input);
+      !inPostFinishCoast &&
+      !brakePressed &&
+      (this.input.accelerate || this.input.autoGas || this.player.nosActive);
+    const steerAxis = inPostFinishCoast ? resolveSteerAxis(this.input) * 0.35 : resolveSteerAxis(this.input);
 
     this.rushInput3d.throttle = throttleHeld ? 1 : 0;
-    this.rushInput3d.brake = brakePressed ? 1 : 0;
+    this.rushInput3d.brake = inPostFinishCoast
+      ? clamp(0.28 + this.rioSprintCoastTimer * 0.24, 0.28, 0.72)
+      : brakePressed
+        ? 1
+        : 0;
     this.rushInput3d.steer = steerAxis;
-    this.rushInput3d.nitroActive = this.player.nosActive;
+    this.rushInput3d.nitroActive = !inPostFinishCoast && this.player.nosActive;
     this.rushInput3d.tcsEnabled = this.tcsEnabled;
     this.rushInput3d.handbrakeOrDrift =
-      brakePressed && Math.abs(steerAxis) > 0.25 && this.rushCar3d.speedKmh > 65;
+      !inPostFinishCoast &&
+      brakePressed &&
+      Math.abs(steerAxis) > 0.25 &&
+      this.rushCar3d.speedKmh > 65;
 
     const prevGrounded = this.rushCar3d.isGrounded;
     stepRushCarPhysics3D(this.rushCar3d, this.rushInput3d, spec, dt);
     const rc = this.rushCar3d;
+    // Enforce exact asymmetric lateral containment from getRoadLateralBounds(s)
+    // (unlocks full dual-carriageway Av. Vieira Souto / Av. Delfim Moreira d ∈ [-16.35, +5.25]
+    //  with smooth funnel before C1, keeping car cleanly inside curbs everywhere)
+    sampleRioSplineInto(this.rioFrameScratch, rc.trackS);
+    const bnd = this.rioLateralBoundsScratch;
+    getRoadLateralBoundsInto(bnd, rc.trackS);
+    rc.wallHalfW = Math.max(Math.abs(bnd.left), Math.abs(bnd.right));
+    const leftLimitM = bnd.left + 0.95;
+    const rightLimitM = bnd.right - 0.95;
+    if (rc.lateralOffsetM < leftLimitM || rc.lateralOffsetM > rightLimitM) {
+      const wallSide = (rc.lateralOffsetM > rightLimitM ? 1 : -1) as -1 | 1;
+      const clampedLat = wallSide > 0 ? rightLimitM : leftLimitM;
+      rc.lateralOffsetM = clampedLat;
+      rc.worldX = this.rioFrameScratch.posX + this.rioFrameScratch.rightX * clampedLat;
+      rc.worldZ = this.rioFrameScratch.posZ + this.rioFrameScratch.rightZ * clampedLat;
+      const vOut =
+        (rc.vx * this.rioFrameScratch.rightX + rc.vz * this.rioFrameScratch.rightZ) * wallSide;
+      if (vOut > 0) {
+        const pushBack = vOut * 1.18 * wallSide;
+        rc.vx -= this.rioFrameScratch.rightX * pushBack;
+        rc.vz -= this.rioFrameScratch.rightZ * pushBack;
+        const speedScrub = 1 - clamp(vOut * 0.016, 0, 0.24);
+        rc.vx *= speedScrub;
+        rc.vz *= speedScrub;
+        rc.speedMs = Math.hypot(rc.vx, rc.vz);
+        rc.speedKmh = rc.speedMs * 3.6;
+        rc.wallGrindSide = wallSide;
+        if (vOut > 3.2 && rc._wallImpactCooldownSec <= 0) {
+          rc.wallImpactSeq += 1;
+          rc.wallImpactIntensity = clamp(vOut / 14, 0.22, 1.0);
+          rc._wallImpactCooldownSec = 0.22;
+        }
+      } else {
+        rc.wallGrindSide = wallSide;
+      }
+    }
+
+    // Gentle tactile drag (~2.5%) & suspension micro-vibration when crossing a raised central median island
+    // (14 m cross-street openings pass completely smooth on flat asphalt!)
+    const onRaisedMedianIsland =
+      bnd.hasMedian &&
+      rc.lateralOffsetM >= bnd.medianLeft &&
+      rc.lateralOffsetM <= bnd.medianRight &&
+      !isInOrlaMedianOpening(rc.trackS);
+    if (onRaisedMedianIsland && rc.isGrounded && rc.speedKmh > 12) {
+      const medianDrag = Math.exp(-0.52 * dt);
+      rc.vx *= medianDrag;
+      rc.vz *= medianDrag;
+      rc.speedMs = Math.hypot(rc.vx, rc.vz);
+      rc.speedKmh = rc.speedMs * 3.6;
+      rc.onCurb = true;
+      const vibAmp = clamp((rc.speedKmh - 12) / 220, 0.04, 0.14);
+      this.addCameraTrauma(vibAmp * dt * 6.5);
+    }
+
+    rc.onOffroad = rc.lateralOffsetM < bnd.left - 0.35 || rc.lateralOffsetM > bnd.right + 0.35;
+    if (atPreStartStop && rc.forwardSpeedMs < 0) {
+      rc.vx *= Math.exp(-8.0 * dt);
+      rc.vz *= Math.exp(-8.0 * dt);
+    }
 
     // 3. Sync HUD & audio state from 3D world telemetry
     this.player.speedKmh = rc.speedKmh;
@@ -4220,33 +4317,35 @@ export class RoadFighterEngine {
     const rioRoadOffsetPx = rc.lateralOffsetM * RIO_PX_PER_METER;
     this.player.x = ROAD_CENTER_X + rioRoadOffsetPx;
 
-    // 4. Signed Closed-Loop Lap Progress (free driving: never auto-teleports on wrong-way)
-    const lapJustCompleted = advanceRioLapProgress(this.rioLapProgress, rc.trackS);
-    if (lapJustCompleted && this.rioCurrentLap <= RIO_TOTAL_LAPS) {
-      const completedLaps = this.rioLapProgress.completedLaps;
-      const lapTime = Math.max(1, this.stageTimeSec - this.rioLapStartTimeSec);
-      this.rioLastLapTimeSec = lapTime;
-      const isNewBest = this.rioBestLapTimeSec === null || lapTime < this.rioBestLapTimeSec;
+    // 4. Open 10 km Sprint Linear Progress (s ∈ [-180, +10320] m, ZERO modular wrap)
+    const sprintJustFinished = advanceRioLapProgress(this.rioLapProgress, rc.trackS);
+    if (sprintJustFinished && !this.rioSprintFinished) {
+      this.rioSprintFinished = true;
+      this.rioSprintFinishTimeSec = this.stageTimeSec;
+      this.rioSprintCoastTimer = 0;
+      this.rioLastLapTimeSec = this.stageTimeSec;
+      const isNewBest =
+        this.rioBestLapTimeSec === null || this.stageTimeSec < this.rioBestLapTimeSec;
       if (isNewBest) {
-        this.rioBestLapTimeSec = lapTime;
+        this.rioBestLapTimeSec = this.stageTimeSec;
       }
-      this.rioLapStartTimeSec = this.stageTimeSec;
-      if (completedLaps < RIO_TOTAL_LAPS) {
-        this.rioCurrentLap = completedLaps + 1;
-        this.audio.playCheckpointChime();
-        triggerHaptic(18);
-        const lapLabel =
-          this.rioCurrentLap === RIO_TOTAL_LAPS
-            ? `ÚLTIMA VOLTA! (${this.rioCurrentLap}/${RIO_TOTAL_LAPS})`
-            : isNewBest
-              ? `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS} · MELHOR VOLTA!`
-              : `VOLTA ${this.rioCurrentLap}/${RIO_TOTAL_LAPS}`;
-        emitHudBannerEvent(lapLabel, 'gain');
-        this.addFloatingText(this.player.x, this.player.y - 46, lapLabel, '#fde047');
-      }
+      this.audio.playCheckpointChime();
+      triggerHaptic([24, 18, 32]);
+      const sprintKmLabel = RIO_SPRINT_LENGTH_KM.toFixed(1);
+      const finishLabel = `CHEGADA! ${sprintKmLabel} KM · ${formatTimeAttackClock(this.stageTimeSec)}`;
+      emitHudBannerEvent(finishLabel, 'gain');
+      this.addFloatingText(
+        this.player.x,
+        this.player.y - 46,
+        `CHEGADA · BARRA ${sprintKmLabel} KM!`,
+        '#34d399'
+      );
+    }
+    if (this.rioSprintFinished) {
+      this.rioSprintCoastTimer += dt;
     }
 
-    this.distanceMeters = Math.max(0, this.rioLapProgress.totalProgressMeters);
+    this.distanceMeters = clamp(rc.trackS, 0, RIO_SPRINT_FINISH_S);
     this.totalDistanceMeters = this.distanceMeters;
     const stepForwardMeters = Math.max(0, rc.forwardSpeedMs) * dt;
     this.trackDistance += stepForwardMeters * RIO_PX_PER_METER;
@@ -4269,7 +4368,7 @@ export class RoadFighterEngine {
       this.triggerDirectionalShake(
         hitDirX,
         0,
-        clamp(0.18 + rc.wallImpactIntensity * 0.42, 0.18, 0.6)
+        clamp(0.18 + rc.wallImpactIntensity * 0.5, 0.16, 0.68)
       );
       triggerHaptic(rc.wallImpactIntensity > 0.6 ? [28, 14, 24] : 12);
       this.player.wallGrindTimer = Math.max(this.player.wallGrindTimer ?? 0, 0.18);
@@ -4281,7 +4380,7 @@ export class RoadFighterEngine {
       if (this.player.scrapeCooldown <= 0) {
         this.player.scrapeCooldown = 0.12;
         this.audio.playSpark();
-        this.triggerDirectionalShake(-rc.wallGrindSide, 0, 0.14);
+        this.triggerDirectionalShake(-rc.wallGrindSide, 0, 0.18);
         triggerHaptic(10);
       }
     } else if ((this.player.wallGrindTimer ?? 0) > 0) {
@@ -4290,7 +4389,9 @@ export class RoadFighterEngine {
 
     if (!prevGrounded && rc.isGrounded) {
       const comp = rc.landingCompression;
-      this.shakeTrauma = Math.max(this.shakeTrauma, clamp(comp * 0.48, 0.08, 0.46));
+      if (comp > 0.08) {
+        this.addCameraTrauma(clamp(comp * 0.52, 0.16, 0.52));
+      }
       this.shakeDirX = 0;
       this.shakeDirY = 1;
       if (comp > 0.32) {
@@ -4353,7 +4454,10 @@ export class RoadFighterEngine {
       throttleHeld
     );
 
-    if (this.rioLapProgress.completedLaps >= RIO_TOTAL_LAPS) {
+    if (
+      this.rioSprintFinished &&
+      (this.rioSprintCoastTimer >= 2.1 || rc.trackS >= RIO_SPRINT_FINISH_S + 260 || rc.speedKmh <= 18)
+    ) {
       if (!this.isCurrentRunEligibleForCompletion()) {
         this.lastLossByCrash = (this.player.hp ?? 0) <= 0 || this.playerDestroyedInDuel;
         this.finishGameOver();
@@ -4563,7 +4667,7 @@ export class RoadFighterEngine {
       ? `FANTASMA BATIDO! ${formatTimeAttackClock(this.stageTimeSec)}`
       : saveRes.isNewRecord
         ? `NOVO RECORDE! ${formatTimeAttackClock(this.stageTimeSec)}`
-        : `VOLTA CONCLUÍDA · ${formatTimeAttackClock(this.stageTimeSec)}`;
+        : `SPRINT 10 KM CONCLUÍDO · ${formatTimeAttackClock(this.stageTimeSec)}`;
     this.bannerTimer = 3.2;
     this.phase = 'victory';
     this.endReason = 'victory';
@@ -4659,10 +4763,12 @@ export class RoadFighterEngine {
       driveMode: this.player.gear === 'HI' ? 'SPORT' : 'DRIVE',
       stageId: this.stageId,
       bonusTrackId: this.settings.bonusTrackId,
-      stageName: stage.name,
-      currentLap: isRioSnap ? Math.min(RIO_TOTAL_LAPS, this.rioCurrentLap) : undefined,
+      stageName: isRioSnap ? `RIO SPRINT ${RIO_SPRINT_LENGTH_KM.toFixed(1)} KM` : stage.name,
+      currentLap: isRioSnap ? 1 : undefined,
       totalLaps: isRioSnap ? RIO_TOTAL_LAPS : undefined,
-      currentLapTimeSec: isRioSnap ? Math.max(0, this.stageTimeSec - this.rioLapStartTimeSec) : undefined,
+      currentLapTimeSec: isRioSnap
+        ? Math.max(0, this.rioSprintFinishTimeSec ?? this.stageTimeSec)
+        : undefined,
       bestLapTimeSec: isRioSnap ? this.rioBestLapTimeSec : undefined,
       lastLapTimeSec: isRioSnap ? this.rioLastLapTimeSec : undefined,
       rioSectorName: isRioSnap ? this.rioSectorScratch.sectorName : undefined,
@@ -4929,11 +5035,12 @@ export class RoadFighterEngine {
     }
 
     const cOut = f.camera;
-    cOut.shakeTrauma = this.shakeTrauma;
-    cOut.shakeDirX = this.shakeDirX;
-    cOut.shakeDirY = this.shakeDirY;
-    cOut.explosionShakeX = expShakeX;
-    cOut.explosionShakeY = expShakeY;
+    const freeCamOn = this.freeCamActive && this.phase === 'playing';
+    cOut.shakeTrauma = freeCamOn ? 0 : this.shakeTrauma;
+    cOut.shakeDirX = freeCamOn ? 0 : this.shakeDirX;
+    cOut.shakeDirY = freeCamOn ? 0 : this.shakeDirY;
+    cOut.explosionShakeX = freeCamOn ? 0 : expShakeX;
+    cOut.explosionShakeY = freeCamOn ? 0 : expShakeY;
     cOut.zoomScale = this.cameraZoomScale;
     cOut.currentRoadSlope = this.currentRoadSlope;
     cOut.currentCurvature = useRioFreeWorld ? 0 : sampleCurveCurvatureLut(this.player.y);
@@ -4944,13 +5051,13 @@ export class RoadFighterEngine {
           this.rioSurfaceScratch.surfaceKind !== 'asphalt'
         : onCurb;
 
-    const freeCamOn = this.freeCamActive && this.phase === 'playing';
     cOut.freeCamActive = freeCamOn;
     if (freeCamOn) {
       cOut.freeCamMoveForward = (this.input.accelerate ? 1 : 0) - (this.input.brake ? 1 : 0);
+      const freeCamSteerAxis = this.input.steerAxis ?? 0;
       cOut.freeCamMoveRight =
-        Math.abs(this.input.steerAxis) > 0.05
-          ? this.input.steerAxis
+        Math.abs(freeCamSteerAxis) > 0.05
+          ? freeCamSteerAxis
           : (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
       cOut.freeCamMoveUp = (this.freeCamAscend ? 1 : 0) - (this.freeCamDescend ? 1 : 0);
       cOut.freeCamSpeedMult = this.freeCamSpeedMult;

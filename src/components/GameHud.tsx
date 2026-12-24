@@ -10,6 +10,7 @@ import {
   Minimize2,
 } from 'lucide-react';
 import { RadioStateSnapshot } from '../game/audio';
+import { RIO_SPRINT_LENGTH_KM } from '../game/rioCircuit';
 import { formatTimeAttackClock } from '../game/timeAttack';
 import { HudSnapshot } from '../game/types';
 
@@ -270,8 +271,12 @@ export const GameHud: React.FC<GameHudProps> = ({
     );
   }
 
-  const currentLapDisplay = hud.currentLap ?? 1;
-  const totalLapsDisplay = hud.totalLaps ?? 5;
+  const sprintProgress = Math.max(0, Math.min(1, hud.progress ?? 0));
+  const sprintTotalKm = RIO_SPRINT_LENGTH_KM;
+  const sprintTotalKmText = sprintTotalKm.toFixed(1);
+  const sprintKm = sprintProgress * sprintTotalKm;
+  const sprintPct = Math.round(sprintProgress * 100);
+  const sprintFinished = sprintProgress >= 0.9995;
   const currentLapClock = formatTimeAttackClock(hud.currentLapTimeSec ?? hud.stageTimeSec);
   const bestLapClock =
     hud.bestLapTimeSec !== null && hud.bestLapTimeSec !== undefined
@@ -280,20 +285,24 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between">
-      {/* 1. FAIXA SUPERIOR SOLO LIMPA (Volta + Velocidade à esquerda | Tempo da Volta + Melhor Volta no centro | Controles à direita) */}
+      {/* 1. FAIXA SUPERIOR SOLO LIMPA (Progresso Sprint + Velocidade à esquerda | Tempo + Recorde no centro | Controles à direita) */}
       <div
         ref={topBarClusterRef}
         className="pointer-events-none absolute top-2 inset-x-2.5 sm:inset-x-4 z-20 flex flex-col"
       >
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-          {/* TOPO ESQUERDA: Volta atual (1/5 a 5/5) + Velocidade (km/h) */}
+          {/* TOPO ESQUERDA: Progresso Sprint (0.0 / X.X KM · %) + Velocidade (km/h) */}
           <div className="flex items-center justify-start min-w-0">
             <div className="inline-flex items-center gap-2 rounded-lg bg-[#0B0F14]/88 border border-white/15 px-2.5 py-1.5 shadow-sm max-w-full">
               <span
                 data-testid="hud-lap-counter"
-                className="whitespace-nowrap font-arcade text-[10.5px] font-bold leading-none tracking-wider text-amber-300 tabular-nums"
+                className={`whitespace-nowrap font-arcade text-[10.5px] font-bold leading-none tracking-wider tabular-nums ${
+                  sprintFinished ? 'text-emerald-300' : 'text-amber-300'
+                }`}
               >
-                VOLTA {currentLapDisplay}/{totalLapsDisplay}
+                {sprintFinished
+                  ? `CHEGADA · ${sprintTotalKmText} KM`
+                  : `${sprintKm.toFixed(1)} / ${sprintTotalKmText} KM · ${sprintPct}%`}
               </span>
               <span aria-hidden="true" className="h-3 w-px bg-white/15 shrink-0" />
               <span
@@ -306,12 +315,12 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* TOPO CENTRO: Tempo da volta atual + Melhor volta */}
+          {/* TOPO CENTRO: Tempo do Sprint + Melhor tempo */}
           <div className="flex flex-col items-center justify-center">
             <div className="inline-flex items-center gap-2.5 rounded-lg bg-[#0B0F14]/88 border border-white/15 px-3 py-1.5 shadow-sm">
               <div data-testid="rio-lap-timer-hud" className="flex items-baseline gap-1.5">
                 <span className="font-arcade text-[8px] font-bold uppercase tracking-wider text-slate-400">
-                  VOLTA
+                  SPRINT
                 </span>
                 <span className="font-arcade text-[13px] font-bold leading-none tracking-wider text-white tabular-nums">
                   {currentLapClock}
@@ -320,7 +329,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <span aria-hidden="true" className="h-3.5 w-px bg-white/15 shrink-0" />
               <div data-testid="rio-best-lap-hud" className="flex items-baseline gap-1.5">
                 <span className="font-arcade text-[8px] font-bold uppercase tracking-wider text-emerald-400/90">
-                  MELHOR
+                  RECORDE
                 </span>
                 <span className="font-arcade text-[11.5px] font-bold leading-none tracking-wider text-emerald-300 tabular-nums">
                   {bestLapClock}
@@ -561,8 +570,12 @@ export const LandscapeLeftHud: React.FC<
 > = ({ hud, gamepadActive, onControlPress }) => {
   const asideRef = useRef<HTMLElement | null>(null);
   useBlockTouchMenus(asideRef);
-  const currentLapDisplay = hud.currentLap ?? 1;
-  const totalLapsDisplay = hud.totalLaps ?? 5;
+  const sprintProgress = Math.max(0, Math.min(1, hud.progress ?? 0));
+  const sprintTotalKm = RIO_SPRINT_LENGTH_KM;
+  const sprintTotalKmText = sprintTotalKm.toFixed(1);
+  const sprintKm = sprintProgress * sprintTotalKm;
+  const sprintPct = Math.round(sprintProgress * 100);
+  const sprintFinished = sprintProgress >= 0.9995;
   const currentLapClock = formatTimeAttackClock(hud.currentLapTimeSec ?? hud.stageTimeSec);
   const bestLapClock =
     hud.bestLapTimeSec !== null && hud.bestLapTimeSec !== undefined
@@ -576,21 +589,30 @@ export const LandscapeLeftHud: React.FC<
       onContextMenu={(e) => e.preventDefault()}
       className="flex h-full flex-1 min-w-[140px] max-w-[260px] flex-col justify-between border-r border-white/[0.06] bg-[#0a0d14] px-3.5 py-2.5 touch-none select-none"
     >
-      {/* Top Left Minimalist Solo Lap Telemetry */}
+      {/* Top Left Minimalist Solo Sprint Telemetry */}
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-col">
           <span
             data-testid="hud-lap-counter"
-            className="font-arcade text-base font-bold leading-none tracking-wider text-amber-300/95 tabular-nums"
+            className={`font-arcade text-sm font-bold leading-none tracking-wider tabular-nums ${
+              sprintFinished ? 'text-emerald-300' : 'text-amber-300/95'
+            }`}
           >
-            VOLTA {currentLapDisplay}/{totalLapsDisplay}
+            {sprintFinished
+              ? `CHEGADA · ${sprintTotalKmText} KM`
+              : `${sprintKm.toFixed(1)} / ${sprintTotalKmText} KM`}
           </span>
+          {!sprintFinished && (
+            <span className="mt-1 font-arcade text-[9px] font-semibold uppercase tracking-wider text-slate-400 tabular-nums">
+              PROGRESSO {sprintPct}%
+            </span>
+          )}
         </div>
 
         <div className="flex flex-col gap-1.5">
           <div data-testid="rio-lap-timer-hud" className="flex flex-col">
             <span className="font-arcade text-[8px] font-semibold uppercase tracking-wider text-slate-400">
-              TEMPO VOLTA
+              TEMPO SPRINT
             </span>
             <span className="font-arcade text-sm font-bold leading-none text-white tabular-nums">
               {currentLapClock}
@@ -598,7 +620,7 @@ export const LandscapeLeftHud: React.FC<
           </div>
           <div data-testid="rio-best-lap-hud" className="flex flex-col">
             <span className="font-arcade text-[8px] font-semibold uppercase tracking-wider text-emerald-400/85">
-              MELHOR VOLTA
+              MELHOR SPRINT
             </span>
             <span className="font-arcade text-sm font-bold leading-none text-emerald-300 tabular-nums">
               {bestLapClock}

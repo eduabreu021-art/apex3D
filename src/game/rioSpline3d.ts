@@ -1,260 +1,225 @@
-import {
-  RIO_CREST_1_AMP_M,
-  RIO_CREST_1_CENTER_M,
-  RIO_CREST_1_SIGMA_M,
-  RIO_CREST_2_AMP_M,
-  RIO_CREST_2_CENTER_M,
-  RIO_CREST_2_SIGMA_M,
-  RIO_LAP_LENGTH_METERS,
-  RIO_SECTOR_1_END,
-  RIO_SECTOR_2_END,
-  sampleRioSectorInto,
-  wrapRioLapMeters,
-  type RioSectorId,
-  type RioSectorSample,
-} from './rioCircuit';
+import * as THREE from 'three';
 
 // ============================================================================
-// CONSTANTS & SURFACE TYPES (ZERO-THREEJS PURE MATH)
+// TECHNICAL GEODESIC C2 COASTAL SPRINT SPLINE (WGS-84 -> LOCAL METERS)
+// Route: Ipanema/Leblon -> Av. Niemeyer (Mirante / Vidigal / Pedreira)
+//        -> Miolo São Conrado -> Orla São Conrado
+//        -> Complexo do Joá (Túnel SC + Elevado + Túnel do Joá + Ponte) -> Barra
+//
+// Local Geodetic Reference (lat0 = -22.9960, lon0 = -43.2500):
+//   +X = East, -X = West, +Z = South (Atlantic Ocean), -Z = North (Continent)
+//   Orthonormal frame (T, R, U) with U = (0, 1, 0):
+//     landDir = normalize(T × U) = +R (Right of car)
+//     seaDir  = -landDir         = -R (Left of car)
+// - ZERO modular wrap (%) anywhere; strictly clamped to [RIO_SPRINT_MIN_S, RIO_SPRINT_MAX_S].
+// - All sector boundaries and SPRINT_LENGTH_M are derived automatically from exact 3D arc length.
 // ============================================================================
 
-export const RIO_SPLINE_LENGTH_METERS = RIO_LAP_LENGTH_METERS; // 7,500 m
-export const RIO_SPLINE_LUT_COUNT = 3750;
-export const RIO_SPLINE_LUT_STEP_M = RIO_SPLINE_LENGTH_METERS / RIO_SPLINE_LUT_COUNT; // 2.0 m
-export const RIO_CURB_WIDTH_M = 0.85;
+export type RioTrackSector =
+  | 'orla_ipanema_leblon'
+  | 'niemeyer_mirante'
+  | 'niemeyer_vidigal'
+  | 'niemeyer_pedreira'
+  | 'sao_conrado_miolo'
+  | 'sao_conrado_orla'
+  | 'joa_acesso'
+  | 'joa_tunel_sc'
+  | 'joa_elevado'
+  | 'joa_tunel_joa'
+  | 'joa_ponte'
+  | 'barra_chegada';
+
+export interface RioSectorBoundaries {
+  readonly orlaIpanemaStart: number;
+  readonly niemeyerMiranteStart: number;
+  readonly niemeyerVidigalStart: number;
+  readonly niemeyerPedreiraStart: number;
+  readonly saoConradoMioloStart: number;
+  readonly saoConradoChicaneStart: number;
+  readonly saoConradoOrlaStart: number;
+  readonly joaAcessoStart: number;
+  readonly joaTunelScStart: number;
+  readonly joaElevadoStart: number;
+  readonly joaTunelJoaStart: number;
+  readonly joaPonteStart: number;
+  readonly barraChegadaStart: number;
+  readonly miranteC2S: number;
+  readonly hotelNacionalS: number;
+  readonly grutaImprensaS: number;
+  readonly c1AtahualpaS: number;
+  readonly c6CurvaMorteS: number;
+  readonly c7aPedreiraS: number;
+  readonly c12aS: number;
+  readonly c12bS: number;
+  readonly pepinoRoundaboutS: number;
+}
+
+export interface RioTunnelRange {
+  readonly id: 1 | 2;
+  readonly name: string;
+  readonly startS: number;
+  readonly endS: number;
+}
+
+export const RIO_SPLINE_LUT_STEP_M = 2.0;
+export const RIO_CURB_WIDTH_M = 0.25;
 export const RIO_CURB_STEP_HEIGHT_M = 0.035;
-export const RIO_MAX_BANK_RAD = 0.125; // ~7.16 deg progressive banking in tight hairpins
 export const RIO_CHECKPOINT_COUNT = 8;
 
-export const RIO_GRASS_CHICANE_RANGE = {
-  startS: 6150,
-  endS: 6650,
-} as const;
+// Orla Ipanema/Leblon cross-street & segmented central median rhythm (115 m block + 14 m opening = 129 m)
+export const ORLA_CROSS_STREET_BLOCK_M = 115.0;
+export const ORLA_CROSS_STREET_OPENING_M = 14.0;
+export const ORLA_CROSS_STREET_PERIOD_M = ORLA_CROSS_STREET_BLOCK_M + ORLA_CROSS_STREET_OPENING_M; // 129.0 m
+// Phase offset places start (s = 0) and all 3 CET-Rio gantries (650, 1450, 1920 m) squarely on solid islands
+export const ORLA_OPENING_PHASE_OFFSET_M = 25.0;
 
-export const RIO_OPEN_RIGHT_CLIFF_RANGE = {
-  startS: 3820,
-  endS: 4480,
-} as const;
-
-export const RIO_CHICANE_EXPANDED_WALL_HALF_W = 23.0; // 21-24m transitável corridor in Barra grass cut
-
-const BANK_CURVATURE_GAIN = 5.4;
-const LOCAL_PROJ_HALF_WINDOW_M = 96;
-const LOCAL_PROJ_FALLBACK_DIST_SQ = 30 * 30;
-const COARSE_LUT_STRIDE = 4;
+export interface RioRoadLateralBounds {
+  left: number;
+  right: number;
+  hasMedian: boolean;
+  medianLeft: number;
+  medianRight: number;
+}
 
 export type RioSurfaceKind =
   | 'asphalt'
   | 'curb'
   | 'promenade'
+  | 'bike_lane'
   | 'sand'
   | 'dirt'
-  | 'grass'
-  | 'bike_lane';
+  | 'grass';
 
 export interface RioSurfacePhysicsProps {
-  gripMult: number;
-  rollingDragMult: number;
-  bumpAmpM: number;
-  bumpFreqHz: number;
-  offroad: boolean;
+  readonly gripMult: number;
+  readonly rollingDragMult: number;
+  readonly dragDecelMps2: number;
+  readonly bumpAmpM: number;
+  readonly bumpFreqHz: number;
+  readonly offroad: boolean;
 }
 
-export const RIO_SURFACE_PHYSICS: Record<RioSurfaceKind, RioSurfacePhysicsProps> = {
-  asphalt: {
-    gripMult: 1.0,
-    rollingDragMult: 1.0,
-    bumpAmpM: 0.002,
-    bumpFreqHz: 14,
-    offroad: false,
-  },
-  curb: {
-    gripMult: 0.9,
-    rollingDragMult: 1.08,
-    bumpAmpM: 0.016,
-    bumpFreqHz: 32,
-    offroad: false,
-  },
-  promenade: {
-    gripMult: 0.78,
-    rollingDragMult: 1.24,
-    bumpAmpM: 0.012,
-    bumpFreqHz: 24,
-    offroad: true,
-  },
-  bike_lane: {
-    gripMult: 0.84,
-    rollingDragMult: 1.16,
-    bumpAmpM: 0.006,
-    bumpFreqHz: 18,
-    offroad: true,
-  },
-  dirt: {
-    gripMult: 0.62,
-    rollingDragMult: 1.55,
-    bumpAmpM: 0.028,
-    bumpFreqHz: 22,
-    offroad: true,
-  },
-  grass: {
-    gripMult: 0.72,
-    rollingDragMult: 1.28,
-    bumpAmpM: 0.018,
-    bumpFreqHz: 22,
-    offroad: true,
-  },
-  sand: {
-    gripMult: 0.44,
-    rollingDragMult: 2.1,
-    bumpAmpM: 0.032,
-    bumpFreqHz: 16,
-    offroad: true,
-  },
+export const RIO_SURFACE_PHYSICS: Readonly<Record<RioSurfaceKind, RioSurfacePhysicsProps>> = {
+  asphalt: { gripMult: 1.0, rollingDragMult: 1.0, dragDecelMps2: 0.0, bumpAmpM: 0.0, bumpFreqHz: 0, offroad: false },
+  curb: { gripMult: 0.94, rollingDragMult: 1.04, dragDecelMps2: 0.4, bumpAmpM: 0.016, bumpFreqHz: 24, offroad: false },
+  promenade: { gripMult: 0.84, rollingDragMult: 1.18, dragDecelMps2: 2.2, bumpAmpM: 0.022, bumpFreqHz: 15, offroad: true },
+  bike_lane: { gripMult: 0.90, rollingDragMult: 1.08, dragDecelMps2: 1.2, bumpAmpM: 0.012, bumpFreqHz: 16, offroad: false },
+  sand: { gripMult: 0.56, rollingDragMult: 1.72, dragDecelMps2: 7.5, bumpAmpM: 0.045, bumpFreqHz: 9, offroad: true },
+  dirt: { gripMult: 0.68, rollingDragMult: 1.48, dragDecelMps2: 5.5, bumpAmpM: 0.038, bumpFreqHz: 12, offroad: true },
+  grass: { gripMult: 0.72, rollingDragMult: 1.42, dragDecelMps2: 4.5, bumpAmpM: 0.032, bumpFreqHz: 10, offroad: true },
 };
 
 export interface RioSplineFrame {
   s: number;
-  lapProgress: number;
-  sectorId: RioSectorId;
-  miranteFactor: number;
   posX: number;
   posY: number;
   posZ: number;
   tangentX: number;
   tangentY: number;
   tangentZ: number;
+  /** +R = landDir (Right of car). -R = seaDir (Left of car). */
   rightX: number;
   rightY: number;
   rightZ: number;
   upX: number;
   upY: number;
   upZ: number;
+  /** Signed horizontal curvature (rad/m). Positive turns right (+landDir), negative turns left (-seaDir). */
   curvature: number;
+  /** Exact analytical slope dy/ds_horiz. */
   slopeGrade: number;
+  /** Gentle inward curve banking angle (rad). */
   bankRad: number;
+  /** Variable half-width of main paved asphalt carriageway from getRoadHalfWidth(s). */
   halfRoadW: number;
+  /** Half-width of central median (0 on single-carriageway geodesic route). */
   medianHalfW: number;
+  /** Outer edge of curb (halfRoadW + RIO_CURB_WIDTH_M). */
   curbOuterW: number;
+  /** Physical containment barrier / wall half-width derived directly from getRoadHalfWidth(s). */
   wallHalfW: number;
+  /** 1 = Orla Ipanema/Leblon, 2 = Niemeyer/São Conrado, 3 = Joá/Barra. */
+  sectorId: 1 | 2 | 3;
+  /** True along Av. Niemeyer cliff vista. */
   openRightCliff: boolean;
 }
 
 export interface RioSurfaceSample {
   s: number;
   lateralOffsetM: number;
-  surfaceKind: RioSurfaceKind;
   worldX: number;
   worldY: number;
   worldZ: number;
-  normalX: number;
-  normalY: number;
-  normalZ: number;
-  curbStepM: number;
-  jointBumpM: number;
   halfRoadW: number;
   curbOuterW: number;
   wallHalfW: number;
+  surfaceKind: RioSurfaceKind;
   gripMult: number;
   rollingDragMult: number;
+  dragDecelMps2: number;
   bumpAmpM: number;
   bumpFreqHz: number;
+  jointBumpM: number;
   offroad: boolean;
-  frame: RioSplineFrame;
+  onCurb: boolean;
+  curbStepM: number;
+  curbElevationM: number;
 }
 
-export interface RioTrackProjection {
+export interface RioSplineProjection {
   s: number;
   lateralOffsetM: number;
-  distSqXZ: number;
+  distanceSq: number;
   frame: RioSplineFrame;
   surface: RioSurfaceSample;
 }
 
-export interface RioLapProgressState {
-  lastS: number;
-  lastCheckpoint: number;
-  nextExpectedCheckpoint: number;
-  checkpointsPassedMask: number;
-  completedLaps: number;
-  totalProgressMeters: number;
-  wrongWay: boolean;
-}
+export type RioTrackProjection = RioSplineProjection;
 
-export interface RioSplineGeometrySummary {
-  totalArcLength3dM: number;
-  lutChordLength3dM: number;
-  horizScaleFactor: number;
+export interface RioSplineStats {
+  totalLengthMeters: number;
+  officialSprintMeters: number;
+  minS: number;
+  maxS: number;
+  sampleCount: number;
   controlPointCount: number;
-  lutCount: number;
+  minCurveRadiusM: number;
+  minCurveRadiusS: number;
+  c1MinRadiusM: number;
+  c2MinRadiusM: number;
+  c6c7MinRadiusM: number;
+  c12aMinRadiusM: number;
+  c12bMinRadiusM: number;
+  vidigalSCurvesMinRadiusM: number;
+  pepinoRoundaboutMinRadiusM: number;
+  minNonAdjacentDistXZ: number;
+  maxSlopeGrade: number;
+  maxSlopeGradeS: number;
+  scaleFactorXZ: number;
+  startX: number;
+  startY: number;
+  startZ: number;
+  finishX: number;
+  finishY: number;
+  finishZ: number;
   minX: number;
   maxX: number;
   minY: number;
   maxY: number;
   minZ: number;
   maxZ: number;
-  minNonAdjacentDistXZ: number;
-  crest1S: number;
-  crest1Y: number;
-  crest2S: number;
-  crest2Y: number;
-  signedAreaXZ: number;
 }
 
-// ============================================================================
-// CLOSED CCW TECHNICAL CONTROL POLYGON (36 CONTROL POINTS IN +X/+Y/-Z)
-// ============================================================================
-// P[35], P[0], P[1] are collinear along (0, 0, -1) centered at (0, 0, 0) so the
-// periodic C2 cubic B-spline starts at exact (0, 0, 0) with tangent (0, 0, -1)
-// and zero curvature across the start/finish straight.
+export interface RioLapProgressState {
+  lastS: number;
+  signedLapMeters: number;
+  totalProgressMeters: number;
+  completedLaps: number;
+  wrongWay: boolean;
+}
 
-const RAW_RIO_CONTROL_POINTS: readonly (readonly [number, number, number])[] = [
-  // Sector 1: Copacabana / Ipanema / Leblon / Niemeyer (0 -> ~2600 m)
-  [0, 0.0, 0],            // 0: Start/Finish (Copacabana)
-  [0, 0.0, -220],         // 1: Copacabana straight (~220m)
-  [22, 0.5, -415],        // 2: Posto 6 coastal sweep entry
-  [160, 1.1, -485],       // 3: Fast rhythmic S-bend entry (right)
-  [150, 1.6, -640],       // 4: Fast rhythmic S-bend apex (left, R ~ 118m)
-  [20, 2.0, -710],        // 5: Fast S-bend exit into Vieira Souto
-  [-215, 2.5, -830],      // 6: Fast Leblon coastal blast
-  [-445, 2.9, -965],      // 7: Braking approach to coastal chicane
-  [-395, 3.0, -1085],     // 8: Niemeyer sweep entry (R ~ 85m)
-  [-505, 3.1, -1170],     // 9: Pre-tunnel medium-tight curve (R ~ 66m)
-  [-695, 3.3, -1315],     // 10: Niemeyer acceleration
-  [-905, 3.7, -1485],     // 11: Niemeyer sweeping straight
-  [-1045, 4.7, -1705],    // 12: Tunnel 1 São Conrado entry (~2440m, R >= 350m)
-
-  // Sector 2: Floresta da Tijuca / Alto da Boa Vista (~2600 -> ~5250 m | Hairpins + 2 Crests + Mirante)
-  [-1130, 8.2, -1910],    // 13: Tunnel 1 interior -> exit (~2620m)
-  [-1185, 13.8, -2030],   // 14: Tunnel 1 sunlit exit climb (~2750m)
-  [-1105, 20.5, -2110],   // 15: Serra entrance S-bend right (R ~ 82m)
-  [-1175, 27.5, -2185],   // 16: Hairpin 1 left switchback (R ~ 51m, R >= 46m)
-  [-1315, 34.0, -2185],   // 17: Switchback exit into high ridge
-  [-1515, 38.8, -2170],   // 18: Ridge climb approach
-  [-1785, 41.5, -2150],   // 19: Crest 1 aligned ridge (~3520m, R > 400m)
-  [-1880, 43.0, -2075],   // 20: Mirante Vista Chinesa entry (~3820m)
-  [-1865, 43.5, -1920],   // 21: Mirante panoramic LEFT curve (~3950m, R ~ 108m, +right faces sea)
-  [-1745, 42.2, -1800],   // 22: Mirante exit (~4120m)
-  [-1665, 35.0, -1715],   // 23: Mountain braking entry
-  [-1735, 27.0, -1635],   // 24: Hairpin 2 right switchback (R ~ 52m, R >= 46m)
-  [-1765, 22.0, -1455],   // 25: Descent alignment
-  [-1790, 14.5, -1180],   // 26: Crest 2 aligned descent (~4680m, R > 500m)
-  [-1770, 4.5, -860],     // 27: Lagoon Bridge entry (~5100m)
-
-  // Sector 3: Bridge S-bend + Barra Speedway + Cuttable Chicane + Tunnel 2 (5100 -> 7500 m)
-  [-1645, 2.5, -790],     // 28: Bridge S-bend left over water (R ~ 115m)
-  [-1615, 1.5, -640],     // 29: Bridge S-bend right past Ilha dos Pescadores (R ~ 110m)
-  [-1510, 0.2, -395],     // 30: Barra straight start (~5600m flat & straight)
-  [-1350, 0.0, -20],      // 31: Barra flat-out speedway (~270-290 km/h)
-  [-1240, 0.0, 90],       // 32: Grass chicane apex 1 right (R ~ 62m, 6150-6650m)
-  [-1130, 0.0, 45],       // 33: Grass chicane apex 2 left (R ~ 65m, cuttable straight)
-  [-615, 0.0, 285],       // 34: Tunnel 2 Joatinga curve (~6930-7210m, R >= 175m)
-  [0, 0.0, 220],          // 35: Final straight (symmetric to P[1] around P[0])
-];
-
-export const RIO_SPLINE_CONTROL_POINT_COUNT = RAW_RIO_CONTROL_POINTS.length;
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
 }
 
 function clamp01(v: number): number {
@@ -266,540 +231,727 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-export function getRioChicaneGrassExpansion(s: number): number {
-  const m = wrapRioLapMeters(s);
-  if (m < 6100 || m > 6700) return 0;
-  const fadeIn = smoothstep(6100, 6150, m);
-  const fadeOut = 1 - smoothstep(6650, 6700, m);
-  return fadeIn * fadeOut;
+// ----------------------------------------------------------------------------
+// 1. EXACT GEODESIC WGS-84 -> LOCAL METERS CONTROL POINTS
+//    Includes auxiliary tangent-lock points around 90° turns (C1, C12a, C12b)
+//    so CatmullRomCurve3('centripetal') stays strictly inside R = 22–28 m with zero loop/overshoot.
+// ----------------------------------------------------------------------------
+
+interface GeodesicControlPoint {
+  readonly id: string;
+  readonly pos: readonly [number, number, number];
 }
 
-function evalGaussianCrest(m: number, center: number, amp: number, sigma: number): number {
-  const u = (m - center) / sigma;
-  if (u > 4.2 || u < -4.2) return 0;
-  return amp * Math.exp(-u * u);
+const GEODESIC_CONTROL_POINTS: readonly GeodesicControlPoint[] = [
+  // Escape traseiro (~180 m)
+  { id: 'escape_start', pos: [4635, 3.5, -1090] },
+  // Setor 1: orla_ipanema_leblon (Largada oficial s = 0 na Av. Vieira Souto / Posto 9-10)
+  { id: 'start_ipanema', pos: [4455, 3.5, -1075] },
+  { id: 'jardim_alah', pos: [3615, 3.8, -1118] },
+  { id: 'delfim_posto11', pos: [2950, 4.0, -990] },
+  { id: 'pre_brake1', pos: [2365, 4.2, -875] },
+  { id: 'brake1', pos: [2325, 4.4, -867] },
+  { id: 'c1_entry_lock', pos: [2300, 4.65, -856] },     // aux tangent-lock into C1
+  { id: 'c1_atahualpa', pos: [2288, 5.1, -834] },       // C1 — curva -88° à esquerda na Praça Atahualpa (R ~24-26m)
+  { id: 'c1_exit_south', pos: [2292, 6.2, -804] },      // saída rumo Sul -> início niemeyer_mirante
+  // Setor 2: niemeyer_mirante (rampa +7% + Mirante do Leblon + S da Chácara do Céu -> Sheraton)
+  { id: 'niemeyer_ramp', pos: [2302, 12.0, -745] },
+  { id: 'c2_mirante_leblon', pos: [2318, 18.0, -673] }, // C2 — Mirante do Leblon
+  { id: 'c2_exit', pos: [2275, 19.5, -638] },
+  { id: 'chacara_ceu_s1', pos: [2130, 23.0, -605] },    // S da Chácara do Céu (arco para o continente)
+  { id: 'chacara_ceu_s2', pos: [1930, 26.5, -432] },    // S da Chácara do Céu (promontório para o mar)
+  { id: 'sheraton', pos: [1719, 30.0, -421] },          // Promontório Sheraton Grand Rio -> início niemeyer_vidigal
+  // Setor 3: niemeyer_vidigal (sequência sinuosa real de encosta Sheraton -> Vidigal -> Curva da Morte, R ≈ 60–95 m)
+  { id: 'vidigal_s1', pos: [1555, 36.0, -428] },        // Curva 1 — recuo de encosta à direita (R ~72 m)
+  { id: 'vidigal_s2', pos: [1395, 42.5, -202] },        // Curva 2 — cotovelo costeiro à esquerda (R ~68 m)
+  { id: 'c5_vidigal', pos: [1185, 50.0, -212] },        // C5 — Curva da Praça do Vidigal à direita (R ~66 m)
+  { id: 'vidigal_s3', pos: [985, 59.0, 22] },           // Curva 4 — promontório costeiro à esquerda (R ~70 m)
+  { id: 'vidigal_s4', pos: [770, 68.5, 6] },            // Curva 5 — subida sinuosa à direita antes do topo (R ~74 m)
+  { id: 'c6_curva_morte', pos: [512, 78.0, 210] },      // C6 — Ponto Culminante / Curva da Morte (y = 78 m)
+  // Setor 4: niemeyer_pedreira (Pedreira técnica -> Gruta da Imprensa -> descida Hotel Nacional)
+  { id: 'pedreira_entry', pos: [360, 72.0, 285] },
+  { id: 'c7a_pedreira_s', pos: [255, 65.0, 375] },      // C7a — "S" reverso da Pedreira
+  { id: 'c7b_pedreira_blind', pos: [140, 57.0, 325] },  // C7b — ponto cego
+  { id: 'c8_gruta_imprensa', pos: [-32, 48.0, 336] },   // C8 — Gruta da Imprensa (vista frontal Pedra da Gávea)
+  { id: 'ladeira_yucas', pos: [-360, 26.0, 245] },
+  { id: 'c9_hotel_nacional', pos: [-691, 6.0, 176] },   // C9 — Hotel Nacional -> início sao_conrado_miolo
+  // Setor 5a: sao_conrado_miolo (corredor arborizado compacto + transversal 90°-90°)
+  { id: 'aquarela', pos: [-755, 7.0, 85] },
+  { id: 'alvaro_alberto', pos: [-815, 8.2, 22] },
+  { id: 'fashion_mall', pos: [-1016, 10.0, 83] },       // Fashion Mall
+  { id: 'gavea_golf', pos: [-1360, 11.5, 42] },         // Muro Gávea Golf
+  { id: 'pre_c12a', pos: [-1498, 10.6, 33] },           // ponto de entrada transversal
+  { id: 'c12a_entry_lock', pos: [-1529, 10.2, 46] },    // aux tangent-lock C12a
+  { id: 'c12a_90l', pos: [-1539, 9.9, 76] },            // C12a — curva 90° à esquerda (R ~24-26m)
+  { id: 'c12a_exit_lock', pos: [-1536, 9.1, 118] },     // aux saída C12a
+  { id: 'transversal_mid', pos: [-1530, 6.0, 355] },
+  { id: 'pre_c12b', pos: [-1534, 4.9, 412] },           // aux entrada C12b
+  { id: 'c12b_apex', pos: [-1547, 4.5, 439] },          // C12b — curva 90° à direita (R ~25-27m)
+  { id: 'c12b_exit_lock', pos: [-1574, 4.2, 456] },     // aux saída C12b
+  { id: 'c12b_orla', pos: [-1615, 4.0, 462] },          // saída na orla -> início sao_conrado_orla
+  // Setor 5b: sao_conrado_orla (Av. Pref. Mendes de Morais mão dupla -> Rotatória da Praia do Pepino)
+  { id: 'mendes_morais', pos: [-2020, 3.8, 606] },
+  { id: 'pepino_entry', pos: [-2375, 3.55, 725] },      // aproximação Praia do Pepino
+  { id: 'pepino_rbt_in', pos: [-2438, 3.55, 724] },     // desvio à direita contornando ilha circular R = 13 m à esquerda
+  { id: 'praia_pepino', pos: [-2478, 3.65, 754] },      // Ápice da Rotatória da Praia do Pepino (Praça Pepê Lopes)
+  { id: 'pepino_rbt_out', pos: [-2504, 4.15, 796] },    // saída da rotatória embicando para a subida do Joá
+  // Setor 6: Complexo do Joá (2 túneis reais + Elevado + Ponte -> Chegada na Barra)
+  { id: 'joa_acesso_mid', pos: [-2750, 11.5, 955] },
+  { id: 'tunel_sc_in', pos: [-2965, 17.0, 1105] },      // Emboque Túnel SC (~260 m)
+  { id: 'tunel_sc_out', pos: [-3185, 20.0, 1240] },     // Desemboque Túnel SC -> Elevado das Bandeiras
+  { id: 'elevado_mid', pos: [-3580, 22.0, 1470] },      // Elevado das Bandeiras (~890 m)
+  { id: 'tunel_joa_in', pos: [-3980, 22.5, 1625] },     // Emboque Túnel do Joá (~420 m)
+  { id: 'tunel_joa_out', pos: [-4370, 19.5, 1780] },    // Desemboque Túnel do Joá -> Ponte da Joatinga
+  { id: 'ponte_out', pos: [-4860, 13.0, 1850] },        // Saída Ponte da Joatinga (~500 m) -> Barra
+  { id: 'finish_barra', pos: [-5280, 4.2, 1800] },      // Linha de Chegada Oficial s = SPRINT_LENGTH_M
+  { id: 'escape_end', pos: [-5600, 4.0, 1765] },        // Escape frontal (+320 m)
+];
+
+export const RIO_SPLINE_CONTROL_POINT_COUNT = GEODESIC_CONTROL_POINTS.length;
+
+// ----------------------------------------------------------------------------
+// 2. PRECOMPUTED UNIFORM 2.0 m ARC-LENGTH LUT + EXACT AUTO-DERIVED MARKERS
+// ----------------------------------------------------------------------------
+
+interface RioSplineLUT {
+  count: number;
+  stepM: number;
+  minS: number;
+  finishS: number;
+  maxS: number;
+  totalLengthM: number;
+  boundaries: RioSectorBoundaries;
+  tunnels: readonly [RioTunnelRange, RioTunnelRange];
+  posX: Float64Array;
+  posY: Float64Array;
+  posZ: Float64Array;
+  tanX: Float64Array;
+  tanY: Float64Array;
+  tanZ: Float64Array;
+  rightX: Float64Array;
+  rightY: Float64Array;
+  rightZ: Float64Array;
+  upX: Float64Array;
+  upY: Float64Array;
+  upZ: Float64Array;
+  curvature: Float64Array;
+  slopeGrade: Float64Array;
+  bankRad: Float64Array;
+  halfRoadW: Float64Array;
+  medianHalfW: Float64Array;
+  wallHalfW: Float64Array;
+  stats: RioSplineStats;
 }
 
-function evalCrestHeightOffset(s: number): number {
-  const m = wrapRioLapMeters(s);
-  return (
-    evalGaussianCrest(m, RIO_CREST_1_CENTER_M, RIO_CREST_1_AMP_M, RIO_CREST_1_SIGMA_M) +
-    evalGaussianCrest(m, RIO_CREST_2_CENTER_M, RIO_CREST_2_AMP_M, RIO_CREST_2_SIGMA_M)
-  );
+function computeRoadHalfWidthFromBoundaries(s: number, b: RioSectorBoundaries): number {
+  // Smooth 45–65 m transitions across every real sector boundary:
+  //   orla_ipanema_leblon: 5.25 m (10.5 m — 3 faixas Vieira Souto / Delfim Moreira)
+  //   niemeyer_mirante & niemeyer_vidigal: 3.40 m
+  //   niemeyer_pedreira: 3.05 m
+  //   sao_conrado_miolo: 4.30 m (Est. da Gávea) -> 3.60 m (transversal 90°-90°)
+  //   sao_conrado_orla: 5.50 m (11.0 m — mão dupla Mendes de Morais + faixa dupla amarela)
+  //   joa_* (acesso, tunel_sc, elevado, tunel_joa, ponte): 3.60 m (7.2 m corredor novo)
+  //   barra_chegada: 4.75 m
+  const t1 = smoothstep(b.niemeyerMiranteStart - 30, b.niemeyerMiranteStart + 30, s);      // 60 m
+  const t2 = smoothstep(b.niemeyerPedreiraStart - 28, b.niemeyerPedreiraStart + 28, s);    // 56 m
+  const t3 = smoothstep(b.saoConradoMioloStart - 28, b.saoConradoMioloStart + 28, s);      // 56 m
+  const t4 = smoothstep(b.saoConradoChicaneStart - 25, b.saoConradoChicaneStart + 25, s);  // 50 m
+  const t5 = smoothstep(b.saoConradoOrlaStart - 25, b.saoConradoOrlaStart + 25, s);        // 50 m
+  const t6 = smoothstep(b.joaAcessoStart - 15, b.joaAcessoStart + 55, s);                  // 70 m saída rotatória Pepino
+  const t7 = smoothstep(b.barraChegadaStart - 30, b.barraChegadaStart + 30, s);            // 60 m
+
+  let hw = 5.25;
+  hw += (3.40 - 5.25) * t1; // -> niemeyer_mirante & niemeyer_vidigal (3.40 m)
+  hw += (3.05 - 3.40) * t2; // -> niemeyer_pedreira (3.05 m)
+  hw += (4.30 - 3.05) * t3; // -> sao_conrado_miolo Est. da Gávea (4.30 m)
+  hw += (3.60 - 4.30) * t4; // -> sao_conrado_miolo transversal 90°-90° (3.60 m)
+  hw += (5.50 - 3.60) * t5; // -> sao_conrado_orla mão dupla (5.50 m)
+  hw += (3.60 - 5.50) * t6; // -> Complexo do Joá inteiro (3.60 m)
+  hw += (4.75 - 3.60) * t7; // -> barra_chegada (4.75 m)
+  return hw;
 }
 
-function evalUniformCubicBSpline(
-  tParam: number,
-  horizScale: number,
-  outXYZ: Float64Array
+function computeOrlaLateralBoundsFromBoundaries(
+  s: number,
+  halfRoadW: number,
+  b: RioSectorBoundaries,
+  out: RioRoadLateralBounds
 ): void {
-  const n = RIO_SPLINE_CONTROL_POINT_COUNT;
-  const wrapped = ((tParam % n) + n) % n;
-  const k = Math.floor(wrapped) % n;
-  const u = wrapped - Math.floor(wrapped);
-  const om = 1 - u;
-
-  const b0 = (om * om * om) / 6;
-  const b1 = (3 * u * u * u - 6 * u * u + 4) / 6;
-  const b2 = (-3 * u * u * u + 3 * u * u + 3 * u + 1) / 6;
-  const b3 = (u * u * u) / 6;
-
-  const p0 = RAW_RIO_CONTROL_POINTS[(k - 1 + n) % n];
-  const p1 = RAW_RIO_CONTROL_POINTS[k];
-  const p2 = RAW_RIO_CONTROL_POINTS[(k + 1) % n];
-  const p3 = RAW_RIO_CONTROL_POINTS[(k + 2) % n];
-
-  outXYZ[0] = (b0 * p0[0] + b1 * p1[0] + b2 * p2[0] + b3 * p3[0]) * horizScale;
-  outXYZ[1] = b0 * p0[1] + b1 * p1[1] + b2 * p2[1] + b3 * p3[1];
-  outXYZ[2] = (b0 * p0[2] + b1 * p1[2] + b2 * p2[2] + b3 * p3[2]) * horizScale;
+  const sC1Entry = b.c1AtahualpaS - 45.0; // Strictly before curve C1 starts turning
+  if (s <= sC1Entry) {
+    const tLeft = smoothstep(sC1Entry - 140.0, sC1Entry - 10.0, s);
+    const tRight = smoothstep(sC1Entry - 110.0, sC1Entry, s);
+    out.left = -16.35 + (-3.40 - -16.35) * tLeft;
+    out.right = 5.25 + (3.40 - 5.25) * tRight;
+    out.hasMedian = s <= sC1Entry - 165.0;
+    out.medianLeft = out.hasMedian ? -7.85 : 0;
+    out.medianRight = out.hasMedian ? -5.25 : 0;
+    return;
+  }
+  if (s < b.niemeyerMiranteStart + 35.0) {
+    const hw = Math.min(halfRoadW, 3.40);
+    out.left = -hw;
+    out.right = hw;
+    out.hasMedian = false;
+    out.medianLeft = 0;
+    out.medianRight = 0;
+    return;
+  }
+  out.left = -halfRoadW;
+  out.right = halfRoadW;
+  out.hasMedian = false;
+  out.medianLeft = 0;
+  out.medianRight = 0;
 }
 
-// ============================================================================
-// PRECOMPUTED UNIFORM ARC-LENGTH LUT (3,750 SAMPLES @ 2.0 m)
-// ============================================================================
+const WALL_BOUNDS_SCRATCH: RioRoadLateralBounds = {
+  left: -5.25,
+  right: 5.25,
+  hasMedian: false,
+  medianLeft: 0,
+  medianRight: 0,
+};
 
-const lutPosX = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutPosY = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutPosZ = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutTanX = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutTanY = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutTanZ = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutCurvature = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutSlopeGrade = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutBankRad = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutHalfRoadW = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutMedianHalfW = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutCurbOuterW = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutWallHalfW = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutMirante = new Float64Array(RIO_SPLINE_LUT_COUNT);
-const lutSectorId = new Uint8Array(RIO_SPLINE_LUT_COUNT);
-const lutOpenRightCliff = new Uint8Array(RIO_SPLINE_LUT_COUNT);
+function computeWallHalfWidthFromBoundaries(
+  s: number,
+  halfRoadW: number,
+  b: RioSectorBoundaries
+): number {
+  const isNiemeyer =
+    smoothstep(b.niemeyerMiranteStart - 25, b.niemeyerMiranteStart + 25, s) *
+    (1 - smoothstep(b.saoConradoMioloStart - 25, b.saoConradoMioloStart + 25, s));
+  const isPedreira =
+    smoothstep(b.niemeyerPedreiraStart - 25, b.niemeyerPedreiraStart + 25, s) *
+    (1 - smoothstep(b.saoConradoMioloStart - 25, b.saoConradoMioloStart + 25, s));
+  const isMiolo =
+    smoothstep(b.saoConradoMioloStart - 25, b.saoConradoMioloStart + 25, s) *
+    (1 - smoothstep(b.saoConradoOrlaStart - 25, b.saoConradoOrlaStart + 25, s));
+  const isJoa =
+    smoothstep(b.joaAcessoStart - 25, b.joaAcessoStart + 25, s) *
+    (1 - smoothstep(b.barraChegadaStart - 25, b.barraChegadaStart + 25, s));
 
-function evalRioRoadProfile(sRaw: number): {
-  halfRoadW: number;
-  medianHalfW: number;
-  shoulderMargin: number;
-  openRightCliff: boolean;
-} {
-  const s = wrapRioLapMeters(sRaw);
+  // Tight physical barrier offsets anchored strictly to lateral bounds:
+  //   Orla / Barra: +1.25 m | São Conrado miolo: +1.05 m
+  //   Niemeyer Mirante/Vidigal: +0.90 m | Pedreira: +0.75 m | Joá New Jersey/Túneis: +0.70 m
+  let extra = 1.25;
+  extra = extra * (1 - isMiolo) + 1.05 * isMiolo;
+  extra = extra * (1 - isNiemeyer) + 0.90 * isNiemeyer;
+  extra = extra * (1 - isPedreira) + 0.75 * isPedreira;
+  extra = extra * (1 - isJoa) + 0.70 * isJoa;
 
-  // C1 periodic width & central median profile around the 7,500 m loop (f(7500) === f(0)):
-  // - Copacabana (7280..7500 & 0..2370): halfRoadW = 8.10 m (16.20 m total), medianHalfW = 1.30 m (2.60 m median + 2x6.80 m carriageways)
-  // - Tunnel 1 approach (2370..2440, 70 m smoothstep): 8.10 -> 6.80 m, median 1.30 -> 0.0 m
-  // - Tunnel 1 + exit sign lead-in (2440..2770): halfRoadW = 6.80 m, medianHalfW = 0.0 m
-  // - Serra da Tijuca narrowing (2770..2850, 80 m smoothstep): 6.80 -> 4.30 m (single carriageway 2 lanes x 4.30 m)
-  // - Serra da Tijuca (2850..4900): halfRoadW = 4.30 m (8.60 m total), medianHalfW = 0.0 m
-  // - Re-expansion to Bridge/Barra (4900..5000, 100 m smoothstep): 4.30 -> 7.40 m
-  // - Lagoon Bridge + Barra Speedway (5000..6860): halfRoadW = 7.40 m (14.80 m total), medianHalfW = 0.0 m
-  // - Tunnel 2 approach (6860..6930, 70 m smoothstep): 7.40 -> 6.80 m
-  // - Tunnel 2 Joatinga (6930..7210): halfRoadW = 6.80 m, medianHalfW = 0.0 m
-  // - Tunnel 2 exit into Copacabana (7210..7280, 70 m smoothstep): 6.80 -> 8.10 m, median 0.0 -> 1.30 m
-  let halfRoadW: number;
-  let medianHalfW: number;
-  let shoulderMargin: number;
-
-  if (s < 2370) {
-    halfRoadW = 8.1;
-    medianHalfW = 1.3;
-    shoulderMargin = 2.6;
-  } else if (s < 2440) {
-    const t = smoothstep(2370, 2440, s);
-    halfRoadW = 8.1 + (6.8 - 8.1) * t;
-    medianHalfW = 1.3 * (1 - t);
-    shoulderMargin = 2.6;
-  } else if (s < 2770) {
-    halfRoadW = 6.8;
-    medianHalfW = 0.0;
-    shoulderMargin = 2.6;
-  } else if (s < 2850) {
-    const t = smoothstep(2770, 2850, s);
-    halfRoadW = 6.8 + (4.3 - 6.8) * t;
-    medianHalfW = 0.0;
-    shoulderMargin = 2.6 + (1.65 - 2.6) * t;
-  } else if (s < 4900) {
-    halfRoadW = 4.3;
-    medianHalfW = 0.0;
-    shoulderMargin = 1.65;
-  } else if (s < 5000) {
-    const t = smoothstep(4900, 5000, s);
-    halfRoadW = 4.3 + (7.4 - 4.3) * t;
-    medianHalfW = 0.0;
-    shoulderMargin = 1.65 + (1.8 - 1.65) * t;
-  } else if (s < 5520) {
-    // Lagoon Bridge (5100..5500) + immediate abutments
-    const tOut = smoothstep(5460, 5520, s);
-    halfRoadW = 7.4;
-    medianHalfW = 0.0;
-    shoulderMargin = 1.8 + (2.65 - 1.8) * tOut;
-  } else if (s < 6860) {
-    halfRoadW = 7.4;
-    medianHalfW = 0.0;
-    shoulderMargin = 2.65;
-  } else if (s < 6930) {
-    const t = smoothstep(6860, 6930, s);
-    halfRoadW = 7.4 + (6.8 - 7.4) * t;
-    medianHalfW = 0.0;
-    shoulderMargin = 2.65 + (2.6 - 2.65) * t;
-  } else if (s < 7210) {
-    halfRoadW = 6.8;
-    medianHalfW = 0.0;
-    shoulderMargin = 2.6;
-  } else if (s < 7280) {
-    const t = smoothstep(7210, 7280, s);
-    halfRoadW = 6.8 + (8.1 - 6.8) * t;
-    medianHalfW = 1.3 * t;
-    shoulderMargin = 2.6;
-  } else {
-    halfRoadW = 8.1;
-    medianHalfW = 1.3;
-    shoulderMargin = 2.6;
-  }
-
-  const openRightCliff =
-    s >= RIO_OPEN_RIGHT_CLIFF_RANGE.startS && s <= RIO_OPEN_RIGHT_CLIFF_RANGE.endS;
-
-  return { halfRoadW, medianHalfW, shoulderMargin, openRightCliff };
+  // Ensure wallHalfW spans full asymmetric Orla beach carriageway (-16.35 m) so rushCarPhysics3d never
+  // prematurely clamps the car before engine.ts enforces exact asymmetric [left + 0.95, right - 0.95].
+  computeOrlaLateralBoundsFromBoundaries(s, halfRoadW, b, WALL_BOUNDS_SCRATCH);
+  const maxSpan = Math.max(Math.abs(WALL_BOUNDS_SCRATCH.left), Math.abs(WALL_BOUNDS_SCRATCH.right));
+  return maxSpan + extra;
 }
 
-let geometrySummaryCache: RioSplineGeometrySummary | null = null;
+function buildRioSplineLUT(): RioSplineLUT {
+  const pts = GEODESIC_CONTROL_POINTS.map((cp) => new THREE.Vector3(cp.pos[0], cp.pos[1], cp.pos[2]));
+  const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+  curve.arcLengthDivisions = 6400;
+  const totalLengthM = curve.getLength();
 
-function buildRioSplineLut(): void {
-  const SUBSTEPS = 7500;
-  const n = RIO_SPLINE_CONTROL_POINT_COUNT;
-  const ptsX = new Float64Array(SUBSTEPS + 1);
-  const ptsY = new Float64Array(SUBSTEPS + 1);
-  const ptsZ = new Float64Array(SUBSTEPS + 1);
-  const cumArc = new Float64Array(SUBSTEPS + 1);
-  const sEst = new Float64Array(SUBSTEPS + 1);
-  const xyz = new Float64Array(3);
-
-  for (let j = 0; j <= SUBSTEPS; j++) {
-    sEst[j] = (j / SUBSTEPS) * RIO_SPLINE_LENGTH_METERS;
+  // Exact cumulative arc length at each control point (20 subdivisions per segment)
+  const subPerSeg = 20;
+  const nSeg = GEODESIC_CONTROL_POINTS.length - 1;
+  const uLengths = curve.getLengths(nSeg * subPerSeg);
+  const cpArcMap = new Map<string, number>();
+  for (let i = 0; i < GEODESIC_CONTROL_POINTS.length; i++) {
+    cpArcMap.set(GEODESIC_CONTROL_POINTS[i].id, uLengths[i * subPerSeg]);
   }
+  const sOriginRaw = cpArcMap.get('start_ipanema')!;
+  const sOf = (id: string): number => cpArcMap.get(id)! - sOriginRaw;
 
-  let horizScale = 1.0;
-  let totalArc3D = RIO_SPLINE_LENGTH_METERS;
+  const minS = -sOriginRaw;
+  const finishS = sOf('finish_barra');
+  const maxS = totalLengthM - sOriginRaw;
 
-  // Iterate until closed 3D spline arc length (including Tijuca elevation & 2 crests)
-  // equals exactly 7,500.0 m.
-  for (let iter = 0; iter < 10; iter++) {
-    for (let j = 0; j < SUBSTEPS; j++) {
-      const tParam = (j / SUBSTEPS) * n;
-      evalUniformCubicBSpline(tParam, horizScale, xyz);
-      ptsX[j] = xyz[0];
-      ptsY[j] = xyz[1] + evalCrestHeightOffset(sEst[j]);
-      ptsZ[j] = xyz[2];
-    }
-    ptsX[SUBSTEPS] = ptsX[0];
-    ptsY[SUBSTEPS] = ptsY[0];
-    ptsZ[SUBSTEPS] = ptsZ[0];
-
-    cumArc[0] = 0;
-    for (let j = 0; j < SUBSTEPS; j++) {
-      const dx = ptsX[j + 1] - ptsX[j];
-      const dy = ptsY[j + 1] - ptsY[j];
-      const dz = ptsZ[j + 1] - ptsZ[j];
-      cumArc[j + 1] = cumArc[j] + Math.hypot(dx, dy, dz);
-    }
-    totalArc3D = cumArc[SUBSTEPS];
-
-    const ratio = RIO_SPLINE_LENGTH_METERS / Math.max(1e-6, totalArc3D);
-    horizScale *= ratio;
-    for (let j = 0; j <= SUBSTEPS; j++) {
-      sEst[j] = (cumArc[j] / Math.max(1e-6, totalArc3D)) * RIO_SPLINE_LENGTH_METERS;
-    }
-  }
-
-  // Final evaluation with converged horizScale
-  for (let j = 0; j < SUBSTEPS; j++) {
-    const tParam = (j / SUBSTEPS) * n;
-    evalUniformCubicBSpline(tParam, horizScale, xyz);
-    ptsX[j] = xyz[0];
-    ptsY[j] = xyz[1] + evalCrestHeightOffset(sEst[j]);
-    ptsZ[j] = xyz[2];
-  }
-  ptsX[SUBSTEPS] = ptsX[0];
-  ptsY[SUBSTEPS] = ptsY[0];
-  ptsZ[SUBSTEPS] = ptsZ[0];
-
-  cumArc[0] = 0;
-  for (let j = 0; j < SUBSTEPS; j++) {
-    const dx = ptsX[j + 1] - ptsX[j];
-    const dy = ptsY[j + 1] - ptsY[j];
-    const dz = ptsZ[j + 1] - ptsZ[j];
-    cumArc[j + 1] = cumArc[j] + Math.hypot(dx, dy, dz);
-  }
-  totalArc3D = cumArc[SUBSTEPS];
-  const invLenNorm = RIO_SPLINE_LENGTH_METERS / Math.max(1e-6, totalArc3D);
-
-  // Uniform arc-length resampling into 3,750 LUT entries (step = 2.0 m)
-  let cursor = 0;
-  for (let i = 0; i < RIO_SPLINE_LUT_COUNT; i++) {
-    const targetS = i * RIO_SPLINE_LUT_STEP_M;
-    while (cursor < SUBSTEPS - 1 && cumArc[cursor + 1] * invLenNorm < targetS) {
-      cursor++;
-    }
-    const sA = cumArc[cursor] * invLenNorm;
-    const sB = cumArc[cursor + 1] * invLenNorm;
-    const span = Math.max(1e-9, sB - sA);
-    const alpha = clamp01((targetS - sA) / span);
-
-    lutPosX[i] = ptsX[cursor] + (ptsX[cursor + 1] - ptsX[cursor]) * alpha;
-    lutPosY[i] = ptsY[cursor] + (ptsY[cursor + 1] - ptsY[cursor]) * alpha;
-    lutPosZ[i] = ptsZ[cursor] + (ptsZ[cursor + 1] - ptsZ[cursor]) * alpha;
-  }
-
-  // Exact start/finish anchor
-  lutPosX[0] = 0;
-  lutPosY[0] = 0;
-  lutPosZ[0] = 0;
-
-  // Concentrated smooth Serra descent (s = 3980..5100 m | ZERO alteration to lutPosX / lutPosZ):
-  // Keeps the ridge high (y ~ 40.8..43.2 m) through s = 4450 m, then concentrates the ~36 m drop into
-  // s = 4450..5100 m (peak dive ~-8.5%..-8.7% in 4650..4920 m) with exact C1 continuity at 3980 m & 5100 m.
-  const evalBlendHermite = (
-    v: number,
-    y0: number,
-    y1: number,
-    m0: number,
-    m1: number,
-    len: number
-  ): number => {
-    const v2 = v * v;
-    const v3 = v2 * v;
-    const v4 = v3 * v;
-    const v5 = v4 * v;
-    const dy = y1 - y0;
-    const lm0 = len * m0;
-    const lm1 = len * m1;
-    // 70% C2 Quintic Hermite (gentle zero-curvature pull-out) + 30% Cubic Hermite
-    const sq = 10 * v3 - 15 * v4 + 6 * v5;
-    const t0q = v - 6 * v3 + 8 * v4 - 3 * v5;
-    const t1q = -4 * v3 + 7 * v4 - 3 * v5;
-    const yQ = y0 + dy * sq + lm0 * t0q + lm1 * t1q;
-
-    const sc = 3 * v2 - 2 * v3;
-    const t0c = v3 - 2 * v2 + v;
-    const t1c = v3 - v2;
-    const yC = y0 + dy * sc + lm0 * t0c + lm1 * t1c;
-
-    return 0.7 * yQ + 0.3 * yC;
+  const boundaries: RioSectorBoundaries = {
+    orlaIpanemaStart: 0,
+    niemeyerMiranteStart: sOf('c1_exit_south'),
+    niemeyerVidigalStart: sOf('sheraton'),
+    niemeyerPedreiraStart: sOf('c6_curva_morte'),
+    saoConradoMioloStart: sOf('c9_hotel_nacional'),
+    saoConradoChicaneStart: sOf('pre_c12a'),
+    saoConradoOrlaStart: sOf('c12b_orla'),
+    joaAcessoStart: sOf('praia_pepino'),
+    joaTunelScStart: sOf('tunel_sc_in'),
+    joaElevadoStart: sOf('tunel_sc_out'),
+    joaTunelJoaStart: sOf('tunel_joa_in'),
+    joaPonteStart: sOf('tunel_joa_out'),
+    barraChegadaStart: sOf('ponte_out'),
+    miranteC2S: sOf('c2_mirante_leblon'),
+    hotelNacionalS: sOf('c9_hotel_nacional'),
+    grutaImprensaS: sOf('c8_gruta_imprensa'),
+    c1AtahualpaS: sOf('c1_atahualpa'),
+    c6CurvaMorteS: sOf('c6_curva_morte'),
+    c7aPedreiraS: sOf('c7a_pedreira_s'),
+    c12aS: sOf('c12a_90l'),
+    c12bS: sOf('c12b_apex'),
+    pepinoRoundaboutS: sOf('praia_pepino'),
   };
 
-  const descStartIdx = Math.round(3980 / RIO_SPLINE_LUT_STEP_M); // 1990 (s = 3980 m, Vista Chinesa)
-  const descMidS = 4450;
-  const descEndIdx = Math.round(5100 / RIO_SPLINE_LUT_STEP_M); // 2550 (s = 5100 m, Lagoon Bridge entry)
-  const yDescStart = lutPosY[descStartIdx];
-  const yDescEnd = lutPosY[descEndIdx];
-  const mDescStart =
-    (lutPosY[descStartIdx + 1] - lutPosY[descStartIdx - 1]) / (2 * RIO_SPLINE_LUT_STEP_M);
-  const mDescEnd =
-    (lutPosY[descEndIdx + 1] - lutPosY[descEndIdx - 1]) / (2 * RIO_SPLINE_LUT_STEP_M);
-  const yDescMid = yDescStart - 2.3; // ~40.8..40.9 m at s = 4450 m (high Serra plateau)
-  const mDescMid = -0.01; // -1.0% gentle C1 roll-over into main dive ramp
-  const descLen1 = descMidS - 3980; // 470 m
-  const descLen2 = 5100 - descMidS; // 650 m
-  for (let i = descStartIdx + 1; i < descEndIdx; i++) {
-    const s = i * RIO_SPLINE_LUT_STEP_M;
-    if (s <= descMidS) {
-      const u = (s - 3980) / descLen1;
-      lutPosY[i] = evalBlendHermite(u, yDescStart, yDescMid, mDescStart, mDescMid, descLen1);
-    } else {
-      const v = (s - descMidS) / descLen2;
-      lutPosY[i] = evalBlendHermite(v, yDescMid, yDescEnd, mDescMid, mDescEnd, descLen2);
-    }
-  }
+  const tunnels: readonly [RioTunnelRange, RioTunnelRange] = [
+    {
+      id: 1,
+      name: 'Túnel de São Conrado',
+      startS: boundaries.joaTunelScStart,
+      endS: boundaries.joaElevadoStart,
+    },
+    {
+      id: 2,
+      name: 'Túnel da Joatinga',
+      startS: boundaries.joaTunelJoaStart,
+      endS: boundaries.joaPonteStart,
+    },
+  ];
 
-  // Compute unit tangents, horizontal tangents, slopes, sector widths
-  const hx = new Float64Array(RIO_SPLINE_LUT_COUNT);
-  const hz = new Float64Array(RIO_SPLINE_LUT_COUNT);
-  const sectorScratch: RioSectorSample = {
-    sectorId: 1,
-    sectorName: 'ZONA SUL',
-    lapMeters: 0,
-    lapProgress: 0,
-    w1: 1,
-    w2: 0,
-    w3: 0,
-    roadWidthMeters: 14,
-    miranteFactor: 0,
-  };
+  const stepM = RIO_SPLINE_LUT_STEP_M;
+  const count = Math.ceil(totalLengthM / stepM) + 1;
 
-  for (let i = 0; i < RIO_SPLINE_LUT_COUNT; i++) {
-    const im = (i - 1 + RIO_SPLINE_LUT_COUNT) % RIO_SPLINE_LUT_COUNT;
-    const ip = (i + 1) % RIO_SPLINE_LUT_COUNT;
-    const dx = lutPosX[ip] - lutPosX[im];
-    const dy = lutPosY[ip] - lutPosY[im];
-    const dz = lutPosZ[ip] - lutPosZ[im];
-    const len = Math.max(1e-9, Math.hypot(dx, dy, dz));
+  const posX = new Float64Array(count);
+  const posY = new Float64Array(count);
+  const posZ = new Float64Array(count);
+  const tanX = new Float64Array(count);
+  const tanY = new Float64Array(count);
+  const tanZ = new Float64Array(count);
+  const rightX = new Float64Array(count);
+  const rightY = new Float64Array(count);
+  const rightZ = new Float64Array(count);
+  const upX = new Float64Array(count);
+  const upY = new Float64Array(count);
+  const upZ = new Float64Array(count);
+  const curvature = new Float64Array(count);
+  const slopeGrade = new Float64Array(count);
+  const bankRad = new Float64Array(count);
+  const halfRoadW = new Float64Array(count);
+  const medianHalfW = new Float64Array(count);
+  const wallHalfW = new Float64Array(count);
 
-    const tx = dx / len;
-    const ty = dy / len;
-    const tz = dz / len;
-    lutTanX[i] = tx;
-    lutTanY[i] = ty;
-    lutTanZ[i] = tz;
-
-    const hLen = Math.max(1e-9, Math.hypot(tx, tz));
-    hx[i] = tx / hLen;
-    hz[i] = tz / hLen;
-    lutSlopeGrade[i] = ty / hLen;
-
-    const s = i * RIO_SPLINE_LUT_STEP_M;
-    sampleRioSectorInto(sectorScratch, s);
-    const roadProf = evalRioRoadProfile(s);
-    const halfRoadW = roadProf.halfRoadW;
-    const curbOuterW = halfRoadW + RIO_CURB_WIDTH_M;
-
-    lutHalfRoadW[i] = halfRoadW;
-    lutMedianHalfW[i] = roadProf.medianHalfW;
-    lutCurbOuterW[i] = curbOuterW;
-    const baseWallHalfW = halfRoadW + roadProf.shoulderMargin;
-    const chicaneExpansion = getRioChicaneGrassExpansion(s);
-    lutWallHalfW[i] =
-      baseWallHalfW * (1 - chicaneExpansion) +
-      RIO_CHICANE_EXPANDED_WALL_HALF_W * chicaneExpansion;
-    lutMirante[i] = sectorScratch.miranteFactor;
-    lutSectorId[i] = sectorScratch.sectorId;
-    lutOpenRightCliff[i] = roadProf.openRightCliff ? 1 : 0;
-  }
-
-  // Enforce exact straight initial tangent at start line
-  lutTanX[0] = 0;
-  lutTanY[0] = 0;
-  lutTanZ[0] = -1;
-  hx[0] = 0;
-  hz[0] = -1;
-  lutSlopeGrade[0] = 0;
-
-  // Compute signed horizontal curvature (rad/m; + = right turn, - = left turn) and banking
-  const twoStep = 2 * RIO_SPLINE_LUT_STEP_M;
-  for (let i = 0; i < RIO_SPLINE_LUT_COUNT; i++) {
-    const im = (i - 1 + RIO_SPLINE_LUT_COUNT) % RIO_SPLINE_LUT_COUNT;
-    const ip = (i + 1) % RIO_SPLINE_LUT_COUNT;
-    const dhx = (hx[ip] - hx[im]) / twoStep;
-    const dhz = (hz[ip] - hz[im]) / twoStep;
-    const flatRightX = -hz[i];
-    const flatRightZ = hx[i];
-    const curv = dhx * flatRightX + dhz * flatRightZ;
-    lutCurvature[i] = curv;
-
-    const s = i * RIO_SPLINE_LUT_STEP_M;
-    const distFromStart = Math.min(s, RIO_SPLINE_LENGTH_METERS - s);
-    const startFade = smoothstep(80, 220, distFromStart);
-    lutBankRad[i] = clamp(curv * BANK_CURVATURE_GAIN, -RIO_MAX_BANK_RAD, RIO_MAX_BANK_RAD) * startFade;
-  }
-
-  // Compute geometric validation summary
-  let lutChordLen = 0;
+  const pScratch = new THREE.Vector3();
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
   let minZ = Infinity;
   let maxZ = -Infinity;
-  let signedAreaXZ = 0;
-  let crest1S = RIO_CREST_1_CENTER_M;
-  let crest1Y = -Infinity;
-  let crest2S = RIO_CREST_2_CENTER_M;
-  let crest2Y = -Infinity;
 
-  for (let i = 0; i < RIO_SPLINE_LUT_COUNT; i++) {
-    const ip = (i + 1) % RIO_SPLINE_LUT_COUNT;
-    const x0 = lutPosX[i];
-    const y0 = lutPosY[i];
-    const z0 = lutPosZ[i];
-    const x1 = lutPosX[ip];
-    const y1 = lutPosY[ip];
-    const z1 = lutPosZ[ip];
+  // Pass 1: Uniform 2.0 m arc-length sampling with C∞ elevation safety floor (>= +2.0 m above ocean)
+  for (let i = 0; i < count; i++) {
+    const dist = Math.min(totalLengthM, i * stepM);
+    const u = dist / totalLengthM;
+    curve.getPointAt(u, pScratch);
+    const dyFloor = pScratch.y - 2.0;
+    const safeY = 2.0 + 0.5 * (dyFloor + Math.sqrt(dyFloor * dyFloor + 0.04));
+    posX[i] = pScratch.x;
+    posY[i] = safeY;
+    posZ[i] = pScratch.z;
 
-    lutChordLen += Math.hypot(x1 - x0, y1 - y0, z1 - z0);
-    if (x0 < minX) minX = x0;
-    if (x0 > maxX) maxX = x0;
-    if (y0 < minY) minY = y0;
-    if (y0 > maxY) maxY = y0;
-    if (z0 < minZ) minZ = z0;
-    if (z0 > maxZ) maxZ = z0;
-
-    // Viewed from +Y (screen +X right, -Z up): positive area = CCW
-    signedAreaXZ += x0 * -z1 - -z0 * x1;
-
-    const s = i * RIO_SPLINE_LUT_STEP_M;
-    if (Math.abs(s - RIO_CREST_1_CENTER_M) <= 80 && y0 > crest1Y) {
-      crest1Y = y0;
-      crest1S = s;
-    }
-    if (Math.abs(s - RIO_CREST_2_CENTER_M) <= 80 && y0 > crest2Y) {
-      crest2Y = y0;
-      crest2S = s;
-    }
+    if (pScratch.x < minX) minX = pScratch.x;
+    if (pScratch.x > maxX) maxX = pScratch.x;
+    if (safeY < minY) minY = safeY;
+    if (safeY > maxY) maxY = safeY;
+    if (pScratch.z < minZ) minZ = pScratch.z;
+    if (pScratch.z > maxZ) maxZ = pScratch.z;
   }
-  signedAreaXZ *= 0.5;
 
-  // Minimum XZ separation between non-adjacent sections (> 250 m arc distance)
-  let minNonAdjDistSq = Infinity;
-  for (let i = 0; i < RIO_SPLINE_LUT_COUNT; i += COARSE_LUT_STRIDE) {
-    const sI = i * RIO_SPLINE_LUT_STEP_M;
-    const xi = lutPosX[i];
-    const zi = lutPosZ[i];
-    for (let j = i + COARSE_LUT_STRIDE; j < RIO_SPLINE_LUT_COUNT; j += COARSE_LUT_STRIDE) {
-      const sJ = j * RIO_SPLINE_LUT_STEP_M;
-      const dArc = Math.min(sJ - sI, RIO_SPLINE_LENGTH_METERS - (sJ - sI));
-      if (dArc <= 250) continue;
-      const dx = lutPosX[j] - xi;
-      const dz = lutPosZ[j] - zi;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minNonAdjDistSq) minNonAdjDistSq = dSq;
+  // Pass 2: Central-difference unit tangents & exact slope grade
+  let maxSlopeGrade = 0;
+  let maxSlopeGradeS = 0;
+  for (let i = 0; i < count; i++) {
+    const iPrev = i === 0 ? 0 : i - 1;
+    const iNext = i === count - 1 ? count - 1 : i + 1;
+    const dx = posX[iNext] - posX[iPrev];
+    const dy = posY[iNext] - posY[iPrev];
+    const dz = posZ[iNext] - posZ[iPrev];
+    const len = Math.max(1e-9, Math.hypot(dx, dy, dz));
+    const hLen = Math.max(1e-9, Math.hypot(dx, dz));
+    tanX[i] = dx / len;
+    tanY[i] = dy / len;
+    tanZ[i] = dz / len;
+
+    const grade = dy / hLen;
+    slopeGrade[i] = grade;
+    if (Math.abs(grade) > maxSlopeGrade) {
+      maxSlopeGrade = Math.abs(grade);
+      maxSlopeGradeS = minS + i * stepM;
     }
   }
 
-  geometrySummaryCache = {
-    totalArcLength3dM: totalArc3D,
-    lutChordLength3dM: lutChordLen,
-    horizScaleFactor: horizScale,
-    controlPointCount: n,
-    lutCount: RIO_SPLINE_LUT_COUNT,
+  // Pass 3: Horizontal curvature κ(s) using ±4 m window (preserves crisp 22–28 m 90° radius fidelity)
+  const rawCurv = new Float64Array(count);
+  const kWin = 2; // ±4 m
+  for (let i = 0; i < count; i++) {
+    const i0 = Math.max(0, i - kWin);
+    const i1 = Math.min(count - 1, i + kWin);
+    const spanM = Math.max(stepM, (i1 - i0) * stepM);
+    const h0 = Math.max(1e-9, Math.hypot(tanX[i0], tanZ[i0]));
+    const h1 = Math.max(1e-9, Math.hypot(tanX[i1], tanZ[i1]));
+    const ax = tanX[i0] / h0;
+    const az = tanZ[i0] / h0;
+    const bx = tanX[i1] / h1;
+    const bz = tanZ[i1] / h1;
+    // Signed turn toward +landDir (flatRight = (-tz, tx)): dot(b, flatRight_a) = ax * bz - az * bx
+    const crossY = ax * bz - az * bx;
+    const dot = clamp(ax * bx + az * bz, -1, 1);
+    rawCurv[i] = Math.atan2(crossY, dot) / spanM;
+  }
+
+  // Gentle 2-pass smoothing on curvature for smooth banking
+  let curvSrc = rawCurv;
+  let curvDst = new Float64Array(count);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < count; i++) {
+      const im = i > 0 ? i - 1 : 0;
+      const ip = i < count - 1 ? i + 1 : count - 1;
+      curvDst[i] = (curvSrc[im] + curvSrc[i] * 2 + curvSrc[ip]) * 0.25;
+    }
+    const tmp = curvSrc;
+    curvSrc = curvDst;
+    curvDst = tmp;
+  }
+
+  const measureMinRadius = (sA: number, sB: number): number => {
+    let minR = Infinity;
+    const iA = Math.max(2, Math.floor((sA - minS) / stepM));
+    const iB = Math.min(count - 3, Math.ceil((sB - minS) / stepM));
+    for (let i = iA; i <= iB; i++) {
+      const t0x = posX[i] - posX[i - 2];
+      const t0z = posZ[i] - posZ[i - 2];
+      const t1x = posX[i + 2] - posX[i];
+      const t1z = posZ[i + 2] - posZ[i];
+      const l0 = Math.hypot(t0x, t0z);
+      const l1 = Math.hypot(t1x, t1z);
+      if (l0 < 1e-6 || l1 < 1e-6) continue;
+      const ang = Math.acos(clamp((t0x * t1x + t0z * t1z) / (l0 * l1), -1, 1));
+      if (ang > 1e-5) {
+        const r = (2 * stepM) / ang;
+        if (r < minR) minR = r;
+      }
+    }
+    return minR;
+  };
+
+  let maxAbsCurv = 1e-6;
+  let minRadiusS = 0;
+  for (let i = 0; i < count; i++) {
+    const s = minS + i * stepM;
+    const k = curvSrc[i];
+    curvature[i] = k;
+    if (Math.abs(k) > maxAbsCurv) {
+      maxAbsCurv = Math.abs(k);
+      minRadiusS = s;
+    }
+
+    // Subtle inward banking (max ±3.5°, zero banking on tight 90° flat intersections & tunnels)
+    const inTunnel =
+      (s >= tunnels[0].startS - 20 && s <= tunnels[0].endS + 20) ||
+      (s >= tunnels[1].startS - 20 && s <= tunnels[1].endS + 20);
+    const bank = inTunnel ? 0 : clamp(-k * 6.0, -0.055, 0.055);
+    bankRad[i] = bank;
+
+    // Orthonormal frame (T, R, U) where +R = landDir = normalize(T × (0,1,0)) = (-tz/hLen, 0, tx/hLen)
+    const tx = tanX[i];
+    const ty = tanY[i];
+    const tz = tanZ[i];
+    const hLen = Math.max(1e-9, Math.hypot(tx, tz));
+    const frx = -tz / hLen;
+    const frz = tx / hLen;
+
+    // baseUp = flatRight × T
+    let bux = -frz * ty;
+    let buy = frz * tx - frx * tz;
+    let buz = frx * ty;
+    const bLen = Math.max(1e-9, Math.hypot(bux, buy, buz));
+    bux /= bLen;
+    buy /= bLen;
+    buz /= bLen;
+
+    const cb = Math.cos(bank);
+    const sb = Math.sin(bank);
+    rightX[i] = frx * cb + bux * sb;
+    rightY[i] = buy * sb;
+    rightZ[i] = frz * cb + buz * sb;
+
+    upX[i] = bux * cb - frx * sb;
+    upY[i] = buy * cb;
+    upZ[i] = buz * cb - frz * sb;
+
+    const hw = computeRoadHalfWidthFromBoundaries(s, boundaries);
+    halfRoadW[i] = hw;
+    medianHalfW[i] = 0;
+    wallHalfW[i] = computeWallHalfWidthFromBoundaries(s, hw, boundaries);
+  }
+
+  // Self-intersection verification (non-adjacent samples > 50 m apart along spline)
+  let minNonAdjacentDistXZ = Infinity;
+  for (let i = 0; i < count; i += 3) {
+    for (let j = i + 26; j < count; j += 3) {
+      const d = Math.hypot(posX[i] - posX[j], posZ[i] - posZ[j]);
+      if (d < minNonAdjacentDistXZ) minNonAdjacentDistXZ = d;
+    }
+  }
+
+  const startIdx = clamp(Math.round((0 - minS) / stepM), 0, count - 1);
+  const finishIdx = clamp(Math.round((finishS - minS) / stepM), 0, count - 1);
+
+  const c1MinRadiusM = measureMinRadius(boundaries.c1AtahualpaS - 80, boundaries.c1AtahualpaS + 80);
+  const c2MinRadiusM = measureMinRadius(boundaries.miranteC2S - 90, boundaries.miranteC2S + 90);
+  const c6c7MinRadiusM = measureMinRadius(
+    boundaries.c6CurvaMorteS - 100,
+    boundaries.grutaImprensaS + 80
+  );
+  const c12aMinRadiusM = measureMinRadius(boundaries.c12aS - 80, boundaries.c12aS + 80);
+  const c12bMinRadiusM = measureMinRadius(boundaries.c12bS - 80, boundaries.c12bS + 80);
+  const vidigalSCurvesMinRadiusM = measureMinRadius(
+    boundaries.niemeyerVidigalStart - 60,
+    boundaries.niemeyerPedreiraStart - 60
+  );
+  const pepinoRoundaboutMinRadiusM = measureMinRadius(
+    boundaries.pepinoRoundaboutS - 80,
+    boundaries.pepinoRoundaboutS + 80
+  );
+  const globalMinR = measureMinRadius(minS + 10, maxS - 10);
+
+  const stats: RioSplineStats = {
+    totalLengthMeters: totalLengthM,
+    officialSprintMeters: finishS,
+    minS,
+    maxS,
+    sampleCount: count,
+    controlPointCount: GEODESIC_CONTROL_POINTS.length,
+    minCurveRadiusM: globalMinR,
+    minCurveRadiusS: minRadiusS,
+    c1MinRadiusM,
+    c2MinRadiusM,
+    c6c7MinRadiusM,
+    c12aMinRadiusM,
+    c12bMinRadiusM,
+    vidigalSCurvesMinRadiusM,
+    pepinoRoundaboutMinRadiusM,
+    minNonAdjacentDistXZ,
+    maxSlopeGrade,
+    maxSlopeGradeS,
+    scaleFactorXZ: 1.0,
+    startX: posX[startIdx],
+    startY: posY[startIdx],
+    startZ: posZ[startIdx],
+    finishX: posX[finishIdx],
+    finishY: posY[finishIdx],
+    finishZ: posZ[finishIdx],
     minX,
     maxX,
     minY,
     maxY,
     minZ,
     maxZ,
-    minNonAdjacentDistXZ: Math.sqrt(minNonAdjDistSq),
-    crest1S,
-    crest1Y,
-    crest2S,
-    crest2Y,
-    signedAreaXZ,
+  };
+
+  return {
+    count,
+    stepM,
+    minS,
+    finishS,
+    maxS,
+    totalLengthM,
+    boundaries,
+    tunnels,
+    posX,
+    posY,
+    posZ,
+    tanX,
+    tanY,
+    tanZ,
+    rightX,
+    rightY,
+    rightZ,
+    upX,
+    upY,
+    upZ,
+    curvature,
+    slopeGrade,
+    bankRad,
+    halfRoadW,
+    medianHalfW,
+    wallHalfW,
+    stats,
   };
 }
 
-buildRioSplineLut();
+// Build LUT eagerly once at module load so SPRINT_LENGTH_M, boundaries & tunnel ranges are exact constants
+const SPLINE_LUT: RioSplineLUT = buildRioSplineLUT();
 
-export function getRioSplineGeometrySummary(): Readonly<RioSplineGeometrySummary> {
-  return geometrySummaryCache!;
+export const RIO_SECTOR_BOUNDARIES: RioSectorBoundaries = SPLINE_LUT.boundaries;
+export const RIO_SPRINT_MIN_S = SPLINE_LUT.minS;
+export const SPRINT_LENGTH_M = SPLINE_LUT.finishS;
+export const RIO_SPRINT_FINISH_S = SPLINE_LUT.finishS;
+export const RIO_SPRINT_MAX_S = SPLINE_LUT.maxS;
+export const RIO_SPRINT_TOTAL_LENGTH_M = SPLINE_LUT.totalLengthM;
+export const RIO_SPLINE_LENGTH_METERS = SPLINE_LUT.finishS;
+export const RIO_SPLINE_LUT_COUNT = SPLINE_LUT.count;
+export const RIO_OPEN_RIGHT_CLIFF_RANGE: readonly [number, number] = [
+  RIO_SECTOR_BOUNDARIES.niemeyerMiranteStart,
+  RIO_SECTOR_BOUNDARIES.saoConradoMioloStart,
+];
+export const RIO_SPLINE_TUNNEL_RANGES: readonly [RioTunnelRange, RioTunnelRange] = SPLINE_LUT.tunnels;
+
+export function clampRioSprintS(s: number): number {
+  if (!Number.isFinite(s)) return 0;
+  return clamp(s, RIO_SPRINT_MIN_S, RIO_SPRINT_MAX_S);
 }
 
-// ============================================================================
-// JOINT MICRO-BUMPS & FRAME/SURFACE ZERO-ALLOCATION QUERIES
-// ============================================================================
+/**
+ * Resolves the exact real geodesic Sprint sector from auto-derived arc-length boundaries.
+ */
+export function getTrackSector(s: number): RioTrackSector {
+  const b = RIO_SECTOR_BOUNDARIES;
+  if (s < b.niemeyerMiranteStart) return 'orla_ipanema_leblon';
+  if (s < b.niemeyerVidigalStart) return 'niemeyer_mirante';
+  if (s < b.niemeyerPedreiraStart) return 'niemeyer_vidigal';
+  if (s < b.saoConradoMioloStart) return 'niemeyer_pedreira';
+  if (s < b.saoConradoOrlaStart) return 'sao_conrado_miolo';
+  if (s < b.joaAcessoStart) return 'sao_conrado_orla';
+  if (s < b.joaTunelScStart) return 'joa_acesso';
+  if (s < b.joaElevadoStart) return 'joa_tunel_sc';
+  if (s < b.joaTunelJoaStart) return 'joa_elevado';
+  if (s < b.joaPonteStart) return 'joa_tunel_joa';
+  if (s < b.barraChegadaStart) return 'joa_ponte';
+  return 'barra_chegada';
+}
 
-const JOINT_BLOCK_LEN_M = 150; // Divides 7,500 m cleanly into 50 seamless blocks
-const JOINT_OFFSETS_IN_BLOCK_M: readonly number[] = [
-  4.0, 23.5, 47.0, 65.5, 92.0, 111.0, 135.5,
-];
-const JOINT_HALF_WIDTH_M = 0.24;
+export function getTrackSectorLabel(sector: RioTrackSector): string {
+  switch (sector) {
+    case 'orla_ipanema_leblon':
+      return 'IPANEMA · LEBLON';
+    case 'niemeyer_mirante':
+      return 'MIRANTE DO LEBLON';
+    case 'niemeyer_vidigal':
+      return 'NIEMEYER · VIDIGAL';
+    case 'niemeyer_pedreira':
+      return 'NIEMEYER · PEDREIRA';
+    case 'sao_conrado_miolo':
+      return 'SÃO CONRADO · GÁVEA';
+    case 'sao_conrado_orla':
+      return 'ORLA SÃO CONRADO';
+    case 'joa_acesso':
+      return 'ACESSO JOATINGA';
+    case 'joa_tunel_sc':
+      return 'TÚNEL SÃO CONRADO';
+    case 'joa_elevado':
+      return 'ELEVADO DAS BANDEIRAS';
+    case 'joa_tunel_joa':
+      return 'TÚNEL DO JOÁ';
+    case 'joa_ponte':
+      return 'PONTE DA JOATINGA';
+    case 'barra_chegada':
+      return 'BARRA DA TIJUCA';
+  }
+}
 
 /**
- * Deterministic periodic asphalt/expansion joint micro-bumps (0.012 to 0.025 m peak)
- * at realistic irregular intervals (~18.5 m to ~26.5 m) to excite suspension travel.
+ * Continuous variable carriageway half-width roadHalfWidth(s) in meters (smoothstep 45–65 m transitions).
+ * Consumed directly by terrain extrusion, asphalt/curb/barrier meshes, and lateral collision in engine.ts.
  */
-export function getRioJointBumpMeters(s: number): number {
-  const m = wrapRioLapMeters(s);
-  const blockIdx = Math.floor(m / JOINT_BLOCK_LEN_M);
-  const inBlock = m - blockIdx * JOINT_BLOCK_LEN_M;
+export function getRoadHalfWidth(s: number): number {
+  return computeRoadHalfWidthFromBoundaries(clampRioSprintS(s), RIO_SECTOR_BOUNDARIES);
+}
 
-  for (let k = 0; k < JOINT_OFFSETS_IN_BLOCK_M.length; k++) {
-    const center = JOINT_OFFSETS_IN_BLOCK_M[k];
-    const dist = Math.abs(inBlock - center);
-    if (dist < JOINT_HALF_WIDTH_M * 3.0) {
-      const jointId = blockIdx * JOINT_OFFSETS_IN_BLOCK_M.length + k;
-      // Deterministic hash in [0, 1]
-      const rawHash = Math.sin(jointId * 12.9898 + 78.233) * 43758.5453;
-      const frac = rawHash - Math.floor(rawHash);
-      const amp = 0.012 + frac * 0.013; // Strictly within [0.012, 0.025] m
-      const u = dist / JOINT_HALF_WIDTH_M;
-      return amp * Math.exp(-(u * u));
-    }
-  }
-  return 0;
+/**
+ * Physical barrier half-width wallHalfW(s) derived directly from getRoadHalfWidth(s).
+ */
+export function getWallHalfWidth(s: number): number {
+  const m = clampRioSprintS(s);
+  return computeWallHalfWidthFromBoundaries(m, getRoadHalfWidth(m), RIO_SECTOR_BOUNDARIES);
+}
+
+/**
+ * Arc-length coordinate strictly before curve C1 begins turning (Praça Atahualpa / end of Leblon).
+ */
+export function getOrlaC1EntryS(): number {
+  return RIO_SECTOR_BOUNDARIES.c1AtahualpaS - 45.0;
+}
+
+/**
+ * Returns true when arc-length s falls inside one of the 14.0 m cross-street & median openings
+ * repeated every 129.0 m along Av. Vieira Souto / Av. Delfim Moreira.
+ */
+export function isInOrlaMedianOpening(s: number): boolean {
+  const sC1Entry = RIO_SECTOR_BOUNDARIES.c1AtahualpaS - 45.0;
+  if (s < RIO_SPRINT_MIN_S || s > sC1Entry - 165.0) return false;
+  const phase =
+    (((s + ORLA_OPENING_PHASE_OFFSET_M) % ORLA_CROSS_STREET_PERIOD_M) + ORLA_CROSS_STREET_PERIOD_M) %
+    ORLA_CROSS_STREET_PERIOD_M;
+  return phase >= ORLA_CROSS_STREET_BLOCK_M;
+}
+
+/**
+ * Zero-allocation asymmetric lateral carriageway bounds at arc-length s.
+ * In 'orla_ipanema_leblon' (Av. Vieira Souto / Av. Delfim Moreira), unlocks BOTH carriageways:
+ *   - Right main carriageway: d ∈ [-5.25, +5.25] (funnels smoothly over last 110 m to +3.40)
+ *   - Segmented central median: d ∈ [-7.85, -5.25] (hasMedian = true until sC1Entry - 165 m)
+ *   - Left beach carriageway: d ∈ [-16.35, -7.85] (funnels smoothly over last 140 m to -3.40)
+ */
+export function getRoadLateralBoundsInto(out: RioRoadLateralBounds, s: number): void {
+  const m = clampRioSprintS(s);
+  computeOrlaLateralBoundsFromBoundaries(m, getRoadHalfWidth(m), RIO_SECTOR_BOUNDARIES, out);
+}
+
+/**
+ * Asymmetric lateral carriageway bounds at arc-length s.
+ */
+export function getRoadLateralBounds(s: number): RioRoadLateralBounds {
+  const out: RioRoadLateralBounds = {
+    left: -5.25,
+    right: 5.25,
+    hasMedian: false,
+    medianLeft: 0,
+    medianRight: 0,
+  };
+  getRoadLateralBoundsInto(out, s);
+  return out;
+}
+
+export function getRioJointBumpMeters(s: number): number {
+  const m = clampRioSprintS(s);
+  const b = RIO_SECTOR_BOUNDARIES;
+  const inElevated =
+    (m >= b.joaElevadoStart && m <= b.joaTunelJoaStart) ||
+    (m >= b.joaPonteStart && m <= b.barraChegadaStart);
+  if (!inElevated) return 0;
+  const local = (((m - b.joaElevadoStart) % 32) + 32) % 32;
+  const dist = Math.min(local, 32 - local);
+  if (dist > 0.55) return 0;
+  return 0.012 * (1 - smoothstep(0, 0.55, dist));
+}
+
+export function getRioSplineStats(): RioSplineStats {
+  return SPLINE_LUT.stats;
 }
 
 export function createRioSplineFrame(): RioSplineFrame {
   return {
     s: 0,
-    lapProgress: 0,
-    sectorId: 1,
-    miranteFactor: 0,
-    posX: 0,
-    posY: 0,
-    posZ: 0,
-    tangentX: 0,
+    posX: SPLINE_LUT.stats.startX,
+    posY: SPLINE_LUT.stats.startY,
+    posZ: SPLINE_LUT.stats.startZ,
+    tangentX: -1,
     tangentY: 0,
-    tangentZ: -1,
-    rightX: 1,
+    tangentZ: 0,
+    rightX: 0,
     rightY: 0,
-    rightZ: 0,
+    rightZ: -1,
     upX: 0,
     upY: 1,
     upZ: 0,
     curvature: 0,
     slopeGrade: 0,
     bankRad: 0,
-    halfRoadW: 8.1,
-    medianHalfW: 1.3,
-    curbOuterW: 8.95,
-    wallHalfW: 10.7,
+    halfRoadW: 5.0,
+    medianHalfW: 0,
+    curbOuterW: 5.75,
+    wallHalfW: 6.25,
+    sectorId: 1,
     openRightCliff: false,
   };
 }
@@ -808,255 +960,249 @@ export function createRioSurfaceSample(): RioSurfaceSample {
   return {
     s: 0,
     lateralOffsetM: 0,
+    worldX: SPLINE_LUT.stats.startX,
+    worldY: SPLINE_LUT.stats.startY,
+    worldZ: SPLINE_LUT.stats.startZ,
+    halfRoadW: 5.0,
+    curbOuterW: 5.75,
+    wallHalfW: 6.25,
     surfaceKind: 'asphalt',
-    worldX: 0,
-    worldY: 0,
-    worldZ: 0,
-    normalX: 0,
-    normalY: 1,
-    normalZ: 0,
-    curbStepM: 0,
-    jointBumpM: 0,
-    halfRoadW: 8.1,
-    curbOuterW: 8.95,
-    wallHalfW: 10.7,
-    gripMult: 1,
-    rollingDragMult: 1,
-    bumpAmpM: 0.002,
-    bumpFreqHz: 14,
+    gripMult: 1.0,
+    rollingDragMult: 1.0,
+    dragDecelMps2: 0.0,
+    bumpAmpM: 0.0,
+    bumpFreqHz: 0,
+    jointBumpM: 0.0,
     offroad: false,
-    frame: createRioSplineFrame(),
+    onCurb: false,
+    curbStepM: 0.0,
+    curbElevationM: 0.0,
   };
 }
 
-export function createRioTrackProjection(): RioTrackProjection {
+export function createRioSplineProjection(): RioSplineProjection {
   return {
     s: 0,
     lateralOffsetM: 0,
-    distSqXZ: 0,
+    distanceSq: 0,
     frame: createRioSplineFrame(),
     surface: createRioSurfaceSample(),
   };
 }
 
-export function sampleRioSplineInto(out: RioSplineFrame, s: number): void {
-  const m = wrapRioLapMeters(s);
-  const fIdx = m / RIO_SPLINE_LUT_STEP_M;
-  const i0 = Math.floor(fIdx) % RIO_SPLINE_LUT_COUNT;
-  const i1 = (i0 + 1) % RIO_SPLINE_LUT_COUNT;
-  const a = fIdx - Math.floor(fIdx);
+export function createRioTrackProjection(): RioTrackProjection {
+  return createRioSplineProjection();
+}
 
-  // Cubic Hermite interpolation on position for C1 sub-millimeter precision
-  const a2 = a * a;
-  const a3 = a2 * a;
-  const h00 = 2 * a3 - 3 * a2 + 1;
-  const h10 = (a3 - 2 * a2 + a) * RIO_SPLINE_LUT_STEP_M;
-  const h01 = -2 * a3 + 3 * a2;
-  const h11 = (a3 - a2) * RIO_SPLINE_LUT_STEP_M;
+export function getRioCheckpointIndex(s: number): number {
+  const clamped = clamp(s, 0, SPRINT_LENGTH_M);
+  const idx = Math.floor((clamped / SPRINT_LENGTH_M) * RIO_CHECKPOINT_COUNT);
+  return Math.min(RIO_CHECKPOINT_COUNT - 1, Math.max(0, idx));
+}
+
+export function getRioSplineGeometrySummary(): RioSplineStats & {
+  lutCount: number;
+  totalArcLength3dM: number;
+  signedAreaXZ: number;
+} {
+  const stats = getRioSplineStats();
+  return {
+    ...stats,
+    lutCount: stats.sampleCount,
+    totalArcLength3dM: stats.totalLengthMeters,
+    signedAreaXZ: 0,
+  };
+}
+
+/**
+ * Samples the geodesic Sprint spline at s ∈ [RIO_SPRINT_MIN_S, RIO_SPRINT_MAX_S] (zero allocations, zero wrap).
+ */
+export function sampleRioSplineInto(out: RioSplineFrame, s: number): void {
+  const lut = SPLINE_LUT;
+  const m = clampRioSprintS(s);
+  const fIdx = (m - lut.minS) / lut.stepM;
+  const i0 = Math.min(lut.count - 2, Math.max(0, Math.floor(fIdx)));
+  const i1 = i0 + 1;
+  const t = clamp01(fIdx - i0);
+  const omt = 1 - t;
 
   out.s = m;
-  out.lapProgress = m / RIO_SPLINE_LENGTH_METERS;
-  out.sectorId = (m < RIO_SECTOR_1_END ? 1 : m < RIO_SECTOR_2_END ? 2 : 3) as RioSectorId;
-  out.miranteFactor = lutMirante[i0] + (lutMirante[i1] - lutMirante[i0]) * a;
+  out.posX = lut.posX[i0] * omt + lut.posX[i1] * t;
+  out.posY = lut.posY[i0] * omt + lut.posY[i1] * t;
+  out.posZ = lut.posZ[i0] * omt + lut.posZ[i1] * t;
 
-  out.posX =
-    h00 * lutPosX[i0] + h10 * lutTanX[i0] + h01 * lutPosX[i1] + h11 * lutTanX[i1];
-  out.posY =
-    h00 * lutPosY[i0] + h10 * lutTanY[i0] + h01 * lutPosY[i1] + h11 * lutTanY[i1];
-  out.posZ =
-    h00 * lutPosZ[i0] + h10 * lutTanZ[i0] + h01 * lutPosZ[i1] + h11 * lutTanZ[i1];
-
-  const txRaw = lutTanX[i0] + (lutTanX[i1] - lutTanX[i0]) * a;
-  const tyRaw = lutTanY[i0] + (lutTanY[i1] - lutTanY[i0]) * a;
-  const tzRaw = lutTanZ[i0] + (lutTanZ[i1] - lutTanZ[i0]) * a;
-  const tLen = Math.max(1e-9, Math.hypot(txRaw, tyRaw, tzRaw));
-  const tx = txRaw / tLen;
-  const ty = tyRaw / tLen;
-  const tz = tzRaw / tLen;
-
+  let tx = lut.tanX[i0] * omt + lut.tanX[i1] * t;
+  let ty = lut.tanY[i0] * omt + lut.tanY[i1] * t;
+  let tz = lut.tanZ[i0] * omt + lut.tanZ[i1] * t;
+  const tLen = Math.max(1e-9, Math.hypot(tx, ty, tz));
+  tx /= tLen;
+  ty /= tLen;
+  tz /= tLen;
   out.tangentX = tx;
   out.tangentY = ty;
   out.tangentZ = tz;
 
-  out.curvature = lutCurvature[i0] + (lutCurvature[i1] - lutCurvature[i0]) * a;
-  out.slopeGrade = lutSlopeGrade[i0] + (lutSlopeGrade[i1] - lutSlopeGrade[i0]) * a;
-  const bankRad = lutBankRad[i0] + (lutBankRad[i1] - lutBankRad[i0]) * a;
-  out.bankRad = bankRad;
-
-  out.halfRoadW = lutHalfRoadW[i0] + (lutHalfRoadW[i1] - lutHalfRoadW[i0]) * a;
-  out.medianHalfW = lutMedianHalfW[i0] + (lutMedianHalfW[i1] - lutMedianHalfW[i0]) * a;
-  out.curbOuterW = lutCurbOuterW[i0] + (lutCurbOuterW[i1] - lutCurbOuterW[i0]) * a;
-  out.wallHalfW = lutWallHalfW[i0] + (lutWallHalfW[i1] - lutWallHalfW[i0]) * a;
-  out.openRightCliff = (a < 0.5 ? lutOpenRightCliff[i0] : lutOpenRightCliff[i1]) === 1;
-
-  // Twist-free orthonormal basis:
-  // flatRight = normalize(tangent x (0, 1, 0)), baseUp = normalize(flatRight x tangent)
   const hLen = Math.max(1e-9, Math.hypot(tx, tz));
-  const flatRightX = -tz / hLen;
-  const flatRightZ = tx / hLen;
+  const frx = -tz / hLen;
+  const frz = tx / hLen;
+  let bux = -frz * ty;
+  let buy = frz * tx - frx * tz;
+  let buz = frx * ty;
+  const bLen = Math.max(1e-9, Math.hypot(bux, buy, buz));
+  bux /= bLen;
+  buy /= bLen;
+  buz /= bLen;
 
-  const baseUpRawX = -flatRightZ * ty;
-  const baseUpRawY = flatRightZ * tx - flatRightX * tz;
-  const baseUpRawZ = flatRightX * ty;
-  const uLen = Math.max(1e-9, Math.hypot(baseUpRawX, baseUpRawY, baseUpRawZ));
-  const baseUpX = baseUpRawX / uLen;
-  const baseUpY = baseUpRawY / uLen;
-  const baseUpZ = baseUpRawZ / uLen;
+  const bank = lut.bankRad[i0] * omt + lut.bankRad[i1] * t;
+  const cb = Math.cos(bank);
+  const sb = Math.sin(bank);
+  out.rightX = frx * cb + bux * sb;
+  out.rightY = buy * sb;
+  out.rightZ = frz * cb + buz * sb;
+  out.upX = bux * cb - frx * sb;
+  out.upY = buy * cb;
+  out.upZ = buz * cb - frz * sb;
 
-  // Rotate (flatRight, baseUp) around tangent by bankRad:
-  // tangent x flatRight = -baseUp, tangent x baseUp = +flatRight
-  const cb = Math.cos(bankRad);
-  const sb = Math.sin(bankRad);
+  out.curvature = lut.curvature[i0] * omt + lut.curvature[i1] * t;
+  out.slopeGrade = lut.slopeGrade[i0] * omt + lut.slopeGrade[i1] * t;
+  out.bankRad = bank;
 
-  out.rightX = flatRightX * cb - baseUpX * sb;
-  out.rightY = -baseUpY * sb;
-  out.rightZ = flatRightZ * cb - baseUpZ * sb;
+  const hw = lut.halfRoadW[i0] * omt + lut.halfRoadW[i1] * t;
+  out.halfRoadW = hw;
+  out.medianHalfW = 0;
+  out.curbOuterW = hw + RIO_CURB_WIDTH_M;
+  out.wallHalfW = lut.wallHalfW[i0] * omt + lut.wallHalfW[i1] * t;
 
-  out.upX = baseUpX * cb + flatRightX * sb;
-  out.upY = baseUpY * cb;
-  out.upZ = baseUpZ * cb + flatRightZ * sb;
+  const b = lut.boundaries;
+  if (m < b.niemeyerMiranteStart) {
+    out.sectorId = 1;
+  } else if (m < b.joaAcessoStart) {
+    out.sectorId = 2;
+  } else {
+    out.sectorId = 3;
+  }
+  out.openRightCliff =
+    m >= b.niemeyerMiranteStart && m <= b.saoConradoMioloStart;
 }
+
+const SURFACE_FRAME_SCRATCH: RioSplineFrame = createRioSplineFrame();
+const SURFACE_BOUNDS_SCRATCH: RioRoadLateralBounds = {
+  left: -5.25,
+  right: 5.25,
+  hasMedian: false,
+  medianLeft: 0,
+  medianRight: 0,
+};
 
 export function sampleRioSurfaceAtInto(
   out: RioSurfaceSample,
   s: number,
   lateralOffsetM: number
 ): void {
-  const frame = out.frame;
-  sampleRioSplineInto(frame, s);
+  sampleRioSplineInto(SURFACE_FRAME_SCRATCH, s);
+  const f = SURFACE_FRAME_SCRATCH;
+  const sector = getTrackSector(f.s);
+  getRoadLateralBoundsInto(SURFACE_BOUNDS_SCRATCH, f.s);
+  const bnd = SURFACE_BOUNDS_SCRATCH;
 
-  const absLat = Math.abs(lateralOffsetM);
-  const halfRoadW = frame.halfRoadW;
-  const curbOuterW = frame.curbOuterW;
-  const wallHalfW = frame.wallHalfW;
+  let kind: RioSurfaceKind = 'asphalt';
+  let curbElevationM = 0;
 
-  let surfaceKind: RioSurfaceKind;
-  let curbStepM = 0;
-  let jointBumpM = 0;
-
-  if (absLat <= halfRoadW) {
-    surfaceKind = 'asphalt';
-    jointBumpM = getRioJointBumpMeters(frame.s);
-  } else if (
-    (frame.sectorId === 1 || frame.sectorId === 3) &&
-    lateralOffsetM > halfRoadW + 0.23 &&
-    lateralOffsetM <= halfRoadW + 2.43
-  ) {
-    // Oceanfront (+R) 2.20 m red cycleway in both Copacabana (S1) and Barra (S3); ZERO bike lane on -R!
-    surfaceKind = 'bike_lane';
-    jointBumpM = getRioJointBumpMeters(frame.s) * 0.35;
-  } else if (absLat <= curbOuterW) {
-    surfaceKind = 'curb';
-    curbStepM = RIO_CURB_STEP_HEIGHT_M;
-    jointBumpM = getRioJointBumpMeters(frame.s) * 0.5;
-  } else {
-    if (frame.sectorId === 1) {
-      if (lateralOffsetM < 0) {
-        surfaceKind = 'promenade';
-      } else {
-        surfaceKind = lateralOffsetM <= halfRoadW + 7.63 ? 'promenade' : 'sand';
-      }
-    } else if (frame.sectorId === 2) {
-      surfaceKind = 'dirt';
+  if (lateralOffsetM >= bnd.left && lateralOffsetM <= bnd.right) {
+    if (
+      bnd.hasMedian &&
+      lateralOffsetM >= bnd.medianLeft &&
+      lateralOffsetM <= bnd.medianRight &&
+      !isInOrlaMedianOpening(f.s)
+    ) {
+      kind = 'curb';
+      curbElevationM = RIO_CURB_STEP_HEIGHT_M;
     } else {
-      // Sector 3 (Barra): grass/restinga outside road & +R oceanfront bike lane
-      surfaceKind = 'grass';
+      kind = 'asphalt';
+    }
+  } else if (
+    lateralOffsetM >= bnd.left - RIO_CURB_WIDTH_M &&
+    lateralOffsetM <= bnd.right + RIO_CURB_WIDTH_M
+  ) {
+    kind = 'curb';
+    curbElevationM = RIO_CURB_STEP_HEIGHT_M;
+  } else {
+    if (
+      sector === 'orla_ipanema_leblon' ||
+      sector === 'sao_conrado_orla' ||
+      sector === 'barra_chegada'
+    ) {
+      if (lateralOffsetM < 0) {
+        const distOut = Math.abs(lateralOffsetM - (bnd.left - RIO_CURB_WIDTH_M));
+        kind = distOut <= 2.7 ? 'bike_lane' : 'promenade';
+      } else {
+        kind = 'promenade';
+      }
+    } else if (sector === 'sao_conrado_miolo') {
+      kind = 'promenade';
+    } else if (
+      sector === 'niemeyer_mirante' ||
+      sector === 'niemeyer_vidigal' ||
+      sector === 'niemeyer_pedreira'
+    ) {
+      kind = 'dirt';
+    } else {
+      kind = 'curb';
+      curbElevationM = RIO_CURB_STEP_HEIGHT_M;
     }
   }
 
-  const phys = RIO_SURFACE_PHYSICS[surfaceKind];
-  const vertOffsetM = curbStepM + jointBumpM;
-
-  out.s = frame.s;
+  const props = RIO_SURFACE_PHYSICS[kind];
+  const jointBumpM = getRioJointBumpMeters(f.s);
+  out.s = f.s;
   out.lateralOffsetM = lateralOffsetM;
-  out.surfaceKind = surfaceKind;
-  out.worldX = frame.posX + frame.rightX * lateralOffsetM + frame.upX * vertOffsetM;
-  out.worldY = frame.posY + frame.rightY * lateralOffsetM + frame.upY * vertOffsetM;
-  out.worldZ = frame.posZ + frame.rightZ * lateralOffsetM + frame.upZ * vertOffsetM;
-  out.normalX = frame.upX;
-  out.normalY = frame.upY;
-  out.normalZ = frame.upZ;
-  out.curbStepM = curbStepM;
+  out.worldX = f.posX + f.rightX * lateralOffsetM;
+  out.worldY = f.posY + f.rightY * lateralOffsetM + curbElevationM;
+  out.worldZ = f.posZ + f.rightZ * lateralOffsetM;
+  out.halfRoadW = f.halfRoadW;
+  out.curbOuterW = f.curbOuterW;
+  out.wallHalfW = f.wallHalfW;
+  out.surfaceKind = kind;
+  out.gripMult = props.gripMult;
+  out.rollingDragMult = props.rollingDragMult;
+  out.dragDecelMps2 = props.dragDecelMps2;
+  out.bumpAmpM = props.bumpAmpM;
+  out.bumpFreqHz = props.bumpFreqHz;
   out.jointBumpM = jointBumpM;
-  out.halfRoadW = halfRoadW;
-  out.curbOuterW = curbOuterW;
-  out.wallHalfW = wallHalfW;
-  out.gripMult = phys.gripMult;
-  out.rollingDragMult = phys.rollingDragMult;
-  out.bumpAmpM = phys.bumpAmpM;
-  out.bumpFreqHz = phys.bumpFreqHz;
-  out.offroad = phys.offroad;
+  out.offroad = props.offroad;
+  out.onCurb = kind === 'curb';
+  out.curbStepM = curbElevationM;
+  out.curbElevationM = curbElevationM;
 }
 
-// ============================================================================
-// SPATIAL PROJECTION (worldX, worldZ) -> (s, lateralOffsetM)
-// ============================================================================
-
-const PROJ_REFINE_SCRATCH: RioSplineFrame = createRioSplineFrame();
-
-function projectSegmentXZ(
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  px: number,
-  pz: number
-): number {
-  const abX = bx - ax;
-  const abZ = bz - az;
-  const abLenSq = abX * abX + abZ * abZ;
-  if (abLenSq <= 1e-12) return 0;
-  return clamp01(((px - ax) * abX + (pz - az) * abZ) / abLenSq);
-}
-
-function findGlobalBestLutIndexXZ(worldX: number, worldZ: number): number {
-  let bestCoarseIdx = 0;
-  let bestCoarseDistSq = Infinity;
-
-  for (let i = 0; i < RIO_SPLINE_LUT_COUNT; i += COARSE_LUT_STRIDE) {
-    const dx = lutPosX[i] - worldX;
-    const dz = lutPosZ[i] - worldZ;
-    const dSq = dx * dx + dz * dz;
-    if (dSq < bestCoarseDistSq) {
-      bestCoarseDistSq = dSq;
-      bestCoarseIdx = i;
-    }
-  }
-
-  let bestIdx = bestCoarseIdx;
-  let bestDistSq = bestCoarseDistSq;
-  for (let off = -COARSE_LUT_STRIDE - 2; off <= COARSE_LUT_STRIDE + 2; off++) {
-    const idx = ((bestCoarseIdx + off) % RIO_SPLINE_LUT_COUNT + RIO_SPLINE_LUT_COUNT) % RIO_SPLINE_LUT_COUNT;
-    const dx = lutPosX[idx] - worldX;
-    const dz = lutPosZ[idx] - worldZ;
-    const dSq = dx * dx + dz * dz;
-    if (dSq < bestDistSq) {
-      bestDistSq = dSq;
-      bestIdx = idx;
-    }
-  }
-  return bestIdx;
-}
-
+/**
+ * Projects any world XZ point onto the open geodesic Sprint spline (clamped, zero wrap).
+ */
 export function projectWorldPointToRioSplineInto(
-  out: RioTrackProjection,
+  out: RioSplineProjection,
   worldX: number,
   worldZ: number,
   hintS?: number
 ): void {
-  let bestIdx = -1;
+  const lut = SPLINE_LUT;
+  const count = lut.count;
+  const stepM = lut.stepM;
+
+  let bestIdx = 0;
   let bestDistSq = Infinity;
 
   if (hintS !== undefined && Number.isFinite(hintS)) {
-    const centerIdx =
-      Math.round(wrapRioLapMeters(hintS) / RIO_SPLINE_LUT_STEP_M) % RIO_SPLINE_LUT_COUNT;
-    const halfSpanIdx = Math.ceil(LOCAL_PROJ_HALF_WINDOW_M / RIO_SPLINE_LUT_STEP_M);
-
-    for (let off = -halfSpanIdx; off <= halfSpanIdx; off++) {
-      const idx =
-        ((centerIdx + off) % RIO_SPLINE_LUT_COUNT + RIO_SPLINE_LUT_COUNT) % RIO_SPLINE_LUT_COUNT;
-      const dx = lutPosX[idx] - worldX;
-      const dz = lutPosZ[idx] - worldZ;
+    const clampedHint = clampRioSprintS(hintS);
+    const centerIdx = Math.min(
+      count - 1,
+      Math.max(0, Math.round((clampedHint - lut.minS) / stepM))
+    );
+    const radius = 90; // ±180 m local search window
+    const lo = Math.max(0, centerIdx - radius);
+    const hi = Math.min(count - 1, centerIdx + radius);
+    for (let idx = lo; idx <= hi; idx++) {
+      const dx = worldX - lut.posX[idx];
+      const dz = worldZ - lut.posZ[idx];
       const dSq = dx * dx + dz * dz;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
@@ -1065,161 +1211,132 @@ export function projectWorldPointToRioSplineInto(
     }
   }
 
-  if (bestIdx < 0 || bestDistSq > LOCAL_PROJ_FALLBACK_DIST_SQ) {
-    bestIdx = findGlobalBestLutIndexXZ(worldX, worldZ);
+  // Global coarse fallback if far from hint or no hint provided
+  if (bestDistSq > 140 * 140) {
+    bestDistSq = Infinity;
+    for (let idx = 0; idx < count; idx += 8) {
+      const dx = worldX - lut.posX[idx];
+      const dz = worldZ - lut.posZ[idx];
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = idx;
+      }
+    }
+    const lo = Math.max(0, bestIdx - 10);
+    const hi = Math.min(count - 1, bestIdx + 10);
+    for (let idx = lo; idx <= hi; idx++) {
+      const dx = worldX - lut.posX[idx];
+      const dz = worldZ - lut.posZ[idx];
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = idx;
+      }
+    }
   }
 
-  // Analytical projection onto both LUT segments adjacent to bestIdx
-  const im = (bestIdx - 1 + RIO_SPLINE_LUT_COUNT) % RIO_SPLINE_LUT_COUNT;
-  const ip = (bestIdx + 1) % RIO_SPLINE_LUT_COUNT;
+  const im = Math.max(0, bestIdx - 1);
+  const ip = Math.min(count - 1, bestIdx + 1);
 
-  const tPrev = projectSegmentXZ(
-    lutPosX[im],
-    lutPosZ[im],
-    lutPosX[bestIdx],
-    lutPosZ[bestIdx],
-    worldX,
-    worldZ
-  );
-  const pxPrev = lutPosX[im] + (lutPosX[bestIdx] - lutPosX[im]) * tPrev;
-  const pzPrev = lutPosZ[im] + (lutPosZ[bestIdx] - lutPosZ[im]) * tPrev;
-  const dPrevSq = (pxPrev - worldX) * (pxPrev - worldX) + (pzPrev - worldZ) * (pzPrev - worldZ);
+  const projectOnEdge = (a: number, b: number): { s: number; dSq: number } => {
+    if (a === b) {
+      const dx = worldX - lut.posX[a];
+      const dz = worldZ - lut.posZ[a];
+      return { s: lut.minS + a * stepM, dSq: dx * dx + dz * dz };
+    }
+    const ax = lut.posX[a];
+    const az = lut.posZ[a];
+    const vx = lut.posX[b] - ax;
+    const vz = lut.posZ[b] - az;
+    const lenSq = Math.max(1e-9, vx * vx + vz * vz);
+    const t = clamp01(((worldX - ax) * vx + (worldZ - az) * vz) / lenSq);
+    const px = ax + vx * t;
+    const pz = az + vz * t;
+    const dx = worldX - px;
+    const dz = worldZ - pz;
+    return {
+      s: lut.minS + (a + (b - a) * t) * stepM,
+      dSq: dx * dx + dz * dz,
+    };
+  };
 
-  const tNext = projectSegmentXZ(
-    lutPosX[bestIdx],
-    lutPosZ[bestIdx],
-    lutPosX[ip],
-    lutPosZ[ip],
-    worldX,
-    worldZ
-  );
-  const pxNext = lutPosX[bestIdx] + (lutPosX[ip] - lutPosX[bestIdx]) * tNext;
-  const pzNext = lutPosZ[bestIdx] + (lutPosZ[ip] - lutPosZ[bestIdx]) * tNext;
-  const dNextSq = (pxNext - worldX) * (pxNext - worldX) + (pzNext - worldZ) * (pzNext - worldZ);
+  const prevProj = projectOnEdge(im, bestIdx);
+  const nextProj = projectOnEdge(bestIdx, ip);
+  let sEst = prevProj.dSq < nextProj.dSq ? prevProj.s : nextProj.s;
 
-  let sEst =
-    dPrevSq <= dNextSq
-      ? wrapRioLapMeters((im + tPrev) * RIO_SPLINE_LUT_STEP_M)
-      : wrapRioLapMeters((bestIdx + tNext) * RIO_SPLINE_LUT_STEP_M);
-
-  // Continuous tangential Newton-style refinement on the Hermite spline
+  // 3 Newton-Raphson iterations along horizontal tangent (clamped, zero wrap)
   for (let iter = 0; iter < 3; iter++) {
-    sampleRioSplineInto(PROJ_REFINE_SCRATCH, sEst);
-    const dx = worldX - PROJ_REFINE_SCRATCH.posX;
-    const dz = worldZ - PROJ_REFINE_SCRATCH.posZ;
-    const hLen = Math.max(
-      1e-9,
-      Math.hypot(PROJ_REFINE_SCRATCH.tangentX, PROJ_REFINE_SCRATCH.tangentZ)
-    );
-    const hx = PROJ_REFINE_SCRATCH.tangentX / hLen;
-    const hz = PROJ_REFINE_SCRATCH.tangentZ / hLen;
-    const ds = dx * hx + dz * hz;
-    if (Math.abs(ds) < 1e-4) break;
-    sEst = wrapRioLapMeters(sEst + ds);
+    sampleRioSplineInto(out.frame, sEst);
+    const f = out.frame;
+    const dx = worldX - f.posX;
+    const dz = worldZ - f.posZ;
+    const hLen = Math.max(1e-9, Math.hypot(f.tangentX, f.tangentZ));
+    const htx = f.tangentX / hLen;
+    const htz = f.tangentZ / hLen;
+    const ds = dx * htx + dz * htz;
+    const nextS = clampRioSprintS(sEst + ds);
+    if (Math.abs(nextS - sEst) < 1e-4) {
+      sEst = nextS;
+      break;
+    }
+    sEst = nextS;
   }
 
-  const frame = out.frame;
-  sampleRioSplineInto(frame, sEst);
-  const dx = worldX - frame.posX;
-  const dz = worldZ - frame.posZ;
-  const hLen = Math.max(1e-9, Math.hypot(frame.tangentX, frame.tangentZ));
-  const flatRightX = -frame.tangentZ / hLen;
-  const flatRightZ = frame.tangentX / hLen;
-  const lateralOffsetM = dx * flatRightX + dz * flatRightZ;
+  sampleRioSplineInto(out.frame, sEst);
+  const f = out.frame;
+  const dx = worldX - f.posX;
+  const dz = worldZ - f.posZ;
+  const hLen = Math.max(1e-9, Math.hypot(f.tangentX, f.tangentZ));
+  const frx = -f.tangentZ / hLen;
+  const frz = f.tangentX / hLen;
+  const lat = dx * frx + dz * frz;
 
-  out.s = frame.s;
-  out.lateralOffsetM = lateralOffsetM;
-  out.distSqXZ = dx * dx + dz * dz;
-  sampleRioSurfaceAtInto(out.surface, frame.s, lateralOffsetM);
+  out.s = f.s;
+  out.lateralOffsetM = lat;
+  out.distanceSq = dx * dx + dz * dz;
+  sampleRioSurfaceAtInto(out.surface, f.s, lat);
 }
 
-// ============================================================================
-// ORDERED 8-CHECKPOINT LAP VALIDATION (ANTI-REVERSE / ANTI-CUT)
-// ============================================================================
-
-const ALL_CHECKPOINTS_MASK = (1 << RIO_CHECKPOINT_COUNT) - 1; // 0b11111111 = 255
-
-export function getRioCheckpointIndex(s: number): number {
-  const m = wrapRioLapMeters(s);
-  const idx = Math.floor((m / RIO_SPLINE_LENGTH_METERS) * RIO_CHECKPOINT_COUNT);
-  return idx >= RIO_CHECKPOINT_COUNT ? RIO_CHECKPOINT_COUNT - 1 : idx < 0 ? 0 : idx;
-}
+// ----------------------------------------------------------------------------
+// 3. OPEN SPRINT PROGRESS TRACKING (ZERO MODULAR WRAP)
+// ----------------------------------------------------------------------------
 
 export function createRioLapProgressState(initialS = 0): RioLapProgressState {
-  const wrapped = wrapRioLapMeters(initialS);
-  const cp = getRioCheckpointIndex(wrapped);
+  const clamped = clampRioSprintS(initialS);
   return {
-    lastS: wrapped,
-    lastCheckpoint: cp,
-    nextExpectedCheckpoint: (cp + 1) % RIO_CHECKPOINT_COUNT,
-    checkpointsPassedMask: 1 << cp,
-    completedLaps: 0,
-    totalProgressMeters: 0,
+    lastS: clamped,
+    signedLapMeters: clamped,
+    totalProgressMeters: Math.max(0, clamped),
+    completedLaps: clamped >= SPRINT_LENGTH_M ? 1 : 0,
     wrongWay: false,
   };
 }
 
-export function resetRioLapProgressState(
-  state: RioLapProgressState,
-  initialS = 0
-): void {
-  const wrapped = wrapRioLapMeters(initialS);
-  const cp = getRioCheckpointIndex(wrapped);
-  state.lastS = wrapped;
-  state.lastCheckpoint = cp;
-  state.nextExpectedCheckpoint = (cp + 1) % RIO_CHECKPOINT_COUNT;
-  state.checkpointsPassedMask = 1 << cp;
-  state.completedLaps = 0;
-  state.totalProgressMeters = 0;
+export function resetRioLapProgressState(state: RioLapProgressState, initialS = 0): void {
+  const clamped = clampRioSprintS(initialS);
+  state.lastS = clamped;
+  state.signedLapMeters = clamped;
+  state.totalProgressMeters = Math.max(0, clamped);
+  state.completedLaps = clamped >= SPRINT_LENGTH_M ? 1 : 0;
   state.wrongWay = false;
 }
 
-function wrapSignedDeltaMeters(fromS: number, toS: number): number {
-  let d = toS - fromS;
-  const half = RIO_SPLINE_LENGTH_METERS * 0.5;
-  if (d > half) d -= RIO_SPLINE_LENGTH_METERS;
-  else if (d < -half) d += RIO_SPLINE_LENGTH_METERS;
-  return d;
-}
-
 /**
- * Advances ordered 8-checkpoint lap progression. Returns `true` only when a full
- * forward lap passing all 8 checkpoints in order crosses the start/finish seam.
- * Immune to reversing across the start line or skipping sectors.
+ * Advances linear Sprint progress along s ∈ [RIO_SPRINT_MIN_S, RIO_SPRINT_MAX_S] (zero modular wrap).
+ * Returns true on the exact frame the car crosses SPRINT_LENGTH_M in Barra da Tijuca.
  */
-export function advanceRioLapProgress(
-  state: RioLapProgressState,
-  nextS: number
-): boolean {
-  const wrappedS = wrapRioLapMeters(nextS);
-  const deltaS = wrapSignedDeltaMeters(state.lastS, wrappedS);
-  state.totalProgressMeters += deltaS;
-  state.wrongWay = deltaS < -0.25;
+export function advanceRioLapProgress(state: RioLapProgressState, nextS: number): boolean {
+  const clampedS = clampRioSprintS(nextS);
+  const delta = clampedS - state.lastS;
+  state.lastS = clampedS;
+  state.signedLapMeters = clampedS;
+  state.totalProgressMeters = Math.max(0, clampedS);
+  state.wrongWay = delta < -0.25;
 
-  const cp = getRioCheckpointIndex(wrappedS);
-  let lapJustCompleted = false;
-
-  if (deltaS > 0) {
-    const crossedFinishForward =
-      state.lastS > RIO_SPLINE_LENGTH_METERS * 0.75 &&
-      wrappedS < RIO_SPLINE_LENGTH_METERS * 0.25;
-
-    if (
-      crossedFinishForward &&
-      state.checkpointsPassedMask === ALL_CHECKPOINTS_MASK &&
-      state.nextExpectedCheckpoint === 0
-    ) {
-      state.completedLaps += 1;
-      state.checkpointsPassedMask = 1 << 0;
-      state.nextExpectedCheckpoint = 1;
-      lapJustCompleted = true;
-    } else if (cp === state.nextExpectedCheckpoint && state.nextExpectedCheckpoint !== 0) {
-      state.checkpointsPassedMask |= 1 << cp;
-      state.nextExpectedCheckpoint = (cp + 1) % RIO_CHECKPOINT_COUNT;
-    }
+  if (state.completedLaps === 0 && clampedS >= SPRINT_LENGTH_M) {
+    state.completedLaps = 1;
+    return true;
   }
-
-  state.lastS = wrappedS;
-  state.lastCheckpoint = cp;
-  return lapJustCompleted;
+  return false;
 }

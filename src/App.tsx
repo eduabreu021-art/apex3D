@@ -44,6 +44,7 @@ import {
 } from './game/renderer3d';
 import { runSaveMigrationV3 } from './game/saveMigration';
 import { resetCareerStats } from './game/stats';
+import { RIO_SPRINT_LENGTH_KM } from './game/rioCircuit';
 import { GameSettings, HudSnapshot } from './game/types';
 
 // Execute one-time safe save migration (v3: 30 tracks) before reading persisted state
@@ -88,13 +89,13 @@ const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
   stageId: 1,
   bonusTrackId: 'rio_de_janeiro',
-  stageName: 'Rio de Janeiro',
+  stageName: `RIO SPRINT ${RIO_SPRINT_LENGTH_KM.toFixed(1)} KM`,
   currentLap: 1,
-  totalLaps: 5,
+  totalLaps: 1,
   currentLapTimeSec: 0,
   bestLapTimeSec: null,
   lastLapTimeSec: null,
-  rioSectorName: 'ZONA SUL',
+  rioSectorName: 'IPANEMA · LEBLON',
   roadWidthMeters: 14,
   mode: 'arcade',
   mirrorMode: false,
@@ -1732,6 +1733,17 @@ export default function App() {
               onToggleTransmission={handleToggleTransmission}
               onPause={handlePause}
             />
+          )}
+
+          {hud.phase === 'playing' && hud.progress >= 0.9995 && hud.bannerText && (
+            <div
+              data-testid="sprint-finish-banner"
+              className="pointer-events-none fixed top-[52px] left-1/2 -translate-x-1/2 z-[32] rounded-lg border border-emerald-400/55 bg-[#0B0F14]/92 px-4 py-1.5 shadow-md"
+            >
+              <span className="font-arcade text-xs font-black uppercase tracking-widest text-emerald-300 tabular-nums">
+                {hud.bannerText}
+              </span>
+            </div>
           )}
 
           {/* Center-Screen Look Drag Surface (active only in Free Inspection Camera mode) */}

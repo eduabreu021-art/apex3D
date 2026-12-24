@@ -1106,9 +1106,29 @@ export class CelShadedRenderer3D {
   private readonly camSmoothedPos = new THREE.Vector3(0, 2.22, 7.45);
   private readonly camLookTarget = new THREE.Vector3(0, 0.72, -32);
   private readonly camLastPlayerWorldPos = new THREE.Vector3();
+  private readonly camBasePos = new THREE.Vector3(0, 2.22, 7.45);
+  private readonly camBaseQuat = new THREE.Quaternion();
+  private readonly camShakeRightVec = new THREE.Vector3(1, 0, 0);
+  private camShakeTime = 0;
+  private camActiveTrauma = 0;
+  private camShakeApplied = false;
   private lastCameraS = 0;
   private hasRaceCamInitialized = false;
   private lastCameraPhase: GamePhase = 'title';
+  private renderedRaceFrameCount = 0;
+  private perfBaselineLogged = false;
+  private readonly rioPerfGetter: () => {
+    calls: number;
+    triangles: number;
+    lines: number;
+    points: number;
+    geometries: number;
+    textures: number;
+    programs: number;
+    dpr: number;
+    near: number;
+    far: number;
+  };
 
   // Zero-allocation Free Inspection Camera state (yaw/pitch clamped to ±1.45 rad)
   private static readonly FREE_CAM_BASE_SPEED_MPS = 42;
@@ -1182,6 +1202,12 @@ export class CelShadedRenderer3D {
       powerPreference: 'high-performance',
       stencil: false,
     });
+    this.renderer.debug.checkShaderErrors = Boolean(
+      (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
+    );
+    this.renderer.debug.checkShaderErrors = Boolean(
+      (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
+    );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 0.78;
@@ -1214,7 +1240,8 @@ export class CelShadedRenderer3D {
     this.cssHeight = initH;
     this.dynamicPixelRatio = this.getMaxPixelRatio();
     this.updateQualityTier();
-    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 2600);
+    this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 4400);
+    this.camera.updateProjectionMatrix();
     this.camera.position.set(3.6, 1.92, -4.6);
     this.camera.lookAt(0, 0.78, 0);
 
@@ -1676,6 +1703,21 @@ export class CelShadedRenderer3D {
     this.mountPlayerVehicleModel(this.activePlayerVehicleId);
 
     this.resize(initW, initH);
+
+    // Real renderer.info telemetry hook (zero per-frame overhead; snapshot computed only on demand or frame 120)
+    this.rioPerfGetter = () => this.getPerfSnapshot();
+    if (typeof window !== 'undefined') {
+      (
+        window as unknown as {
+          __rioPerf?: () => ReturnType<CelShadedRenderer3D['getPerfSnapshot']>;
+        }
+      ).__rioPerf = this.rioPerfGetter;
+    }
+
+    // Non-blocking WebGL2 shader pre-compilation after scene, lights, rioWorld and player car are mounted
+    if (typeof this.renderer.compileAsync === 'function') {
+      void this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
+    }
   }
 
   private applyVehicleRimShader<T extends THREE.MeshToonMaterial | THREE.MeshStandardMaterial>(
@@ -3057,6 +3099,30 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.hidePlayerLoadingBadge();
     this.disposeFpsDebugBadge();
     this.disposeMangaSpeedLinesOverlay();
+
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as {
+        __rioPerf?: () => ReturnType<CelShadedRenderer3D['getPerfSnapshot']>;
+      };
+      if (win.__rioPerf === this.rioPerfGetter) {
+        delete win.__rioPerf;
+      }
+    }
+
+    // Strict WebGL2 cleanup order: detach meshes/groups from Scene graph FIRST, then .dispose() GPU resources
+    this.playerGlbGroup.clear();
+    this.playerGlbWheelsGroup.clear();
+    this.playerProceduralGroup.clear();
+    this.camera.remove(this.speedLinesGroup);
+    this.raceWorldGroup.remove(this.rioWorld.group);
+    this.raceWorldGroup.clear();
+    this.garageShowroomGroup.clear();
+    while (this.scene.children.length > 0) {
+      this.scene.remove(this.scene.children[this.scene.children.length - 1]);
+    }
+    this.scene.environment = null;
+    this.scene.fog = null;
+
     if (this.activeBuiltCar) {
       this.activeBuiltCar.dispose();
       this.activeBuiltCar = null;
@@ -3072,7 +3138,6 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.disposableTextures[i].dispose();
     }
     this.toonGradient.dispose();
-    this.scene.environment = null;
     this.envMapTarget.dispose();
     this.shadowTex.dispose();
     this.neonUnderglowTex.dispose();
@@ -3161,11 +3226,11 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       a.skyHorG = 0.1490;
       a.skyHorB = 0.2510;
 
-      // FogExp2 azul-noturno profundo (#081122, density = 0.00046)
+      // FogExp2 azul-noturno profundo (#081122, density = 0.00042 calibrado para camera.far = 4400 e oceano expandido)
       a.fogR = 0.0314;
       a.fogG = 0.0667;
       a.fogB = 0.1333;
-      let rioFogDensity = 0.00046;
+      let rioFogDensity = 0.00042;
 
       // HemisphereLight: céu noturno (#243d6b) + bounce urbano quente (#1c1614), intensidade 0.62
       a.hemiSkyR = 0.1412;
@@ -3897,6 +3962,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
     if (state.phase === 'title' || state.phase === 'garage') {
       this.freeCamInitialized = false;
+      this.camActiveTrauma = 0;
       // Elevated 3/4 Garage Showroom framing dead-center on the rotating turntable (adapts cleanly to resize/fullscreen)
       const rig = this.getShowroomCameraTargets();
       const enteringShowroom =
@@ -3910,12 +3976,13 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         this.camLookY = rig.lookY;
         this.hasRaceCamInitialized = false;
       } else {
-        this.camSmoothedX = THREE.MathUtils.damp(this.camSmoothedX, 0, 10, dt);
-        this.camSmoothedY = THREE.MathUtils.damp(this.camSmoothedY, rig.camY, 10, dt);
-        this.camSmoothedZ = THREE.MathUtils.damp(this.camSmoothedZ, rig.camZ, 10, dt);
-        this.camSmoothedFov = THREE.MathUtils.damp(this.camSmoothedFov, rig.fov, 10, dt);
-        this.camSmoothedRoll = THREE.MathUtils.damp(this.camSmoothedRoll, 0, 10, dt);
-        this.camLookY = THREE.MathUtils.damp(this.camLookY, rig.lookY, 10, dt);
+        const showroomAlpha = 1 - Math.exp(-10 * dt);
+        this.camSmoothedX += (0 - this.camSmoothedX) * showroomAlpha;
+        this.camSmoothedY += (rig.camY - this.camSmoothedY) * showroomAlpha;
+        this.camSmoothedZ += (rig.camZ - this.camSmoothedZ) * showroomAlpha;
+        this.camSmoothedFov += (rig.fov - this.camSmoothedFov) * showroomAlpha;
+        this.camSmoothedRoll += (0 - this.camSmoothedRoll) * showroomAlpha;
+        this.camLookY += (rig.lookY - this.camLookY) * showroomAlpha;
       }
 
       if (Math.abs(this.camera.fov - this.camSmoothedFov) > 0.02 || enteringShowroom) {
@@ -3924,15 +3991,21 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       }
       this.camera.position.set(this.camSmoothedX, this.camSmoothedY, this.camSmoothedZ);
       this.camera.lookAt(0, this.camLookY, 0);
+      this.camBasePos.copy(this.camera.position);
+      this.camBaseQuat.copy(this.camera.quaternion);
       this.lastCameraPhase = state.phase;
       return;
     }
 
-    // Free Inspection Camera (zero per-frame allocations, seamless entry/exit)
+    // Free Inspection Camera (zero per-frame allocations, seamless entry/exit, strictly ZERO shake)
     if (camIn.freeCamActive) {
+      this.camActiveTrauma = 0;
       if (!this.freeCamInitialized) {
-        this.freeCamPos.copy(this.camera.position);
-        this.freeCamEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+        this.freeCamPos.copy(this.hasRaceCamInitialized ? this.camBasePos : this.camera.position);
+        this.freeCamEuler.setFromQuaternion(
+          this.hasRaceCamInitialized ? this.camBaseQuat : this.camera.quaternion,
+          'YXZ'
+        );
         this.freeCamYaw = this.freeCamEuler.y;
         this.freeCamPitch = THREE.MathUtils.clamp(
           this.freeCamEuler.x,
@@ -3970,6 +4043,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
       this.camera.position.copy(this.freeCamPos);
       this.camera.quaternion.copy(this.freeCamQuat);
+      this.camBasePos.copy(this.freeCamPos);
+      this.camBaseQuat.copy(this.freeCamQuat);
       const inspectFov = 58;
       if (Math.abs(this.camera.fov - inspectFov) > 0.02) {
         this.camera.fov = inspectFov;
@@ -4063,7 +4138,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         : rushAltitude * 0.48;
       const airLagRate = !p.rushIsGrounded ? 2.4 : 6.8;
       if (!shouldSnap) {
-        this.rushCamAirLagY = THREE.MathUtils.damp(this.rushCamAirLagY, targetAirLagY, airLagRate, dt);
+        const airLagAlpha = 1 - Math.exp(-airLagRate * dt);
+        this.rushCamAirLagY += (targetAirLagY - this.rushCamAirLagY) * airLagAlpha;
       }
       const camHeight = baseHeight + this.rushCamAirLagY;
 
@@ -4082,43 +4158,24 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         this.camSmoothedFov = targetFov;
         this.camSmoothedRoll = 0;
       } else {
-        this.camSmoothedFov = THREE.MathUtils.damp(this.camSmoothedFov, targetFov, 6.5, dt);
+        const fovAlpha = 1 - Math.exp(-6.5 * dt);
+        this.camSmoothedFov += (targetFov - this.camSmoothedFov) * fovAlpha;
         const targetCamRoll = THREE.MathUtils.clamp(
           -p.driftAngle * 0.02 - steerClamped * 0.008,
           -0.026,
           0.026
         );
-        this.camSmoothedRoll = THREE.MathUtils.damp(this.camSmoothedRoll, targetCamRoll, 6.2, dt);
+        const rollAlpha = 1 - Math.exp(-6.2 * dt);
+        this.camSmoothedRoll += (targetCamRoll - this.camSmoothedRoll) * rollAlpha;
       }
 
-      const traumaSq = camIn.shakeTrauma * camIn.shakeTrauma;
-      const impactAmp = Math.min(0.55, traumaSq * 0.48);
-      const curbAmp = camIn.onCurb && p.speedKmh > 60 && p.rushIsGrounded ? 0.055 : 0;
-      const highSpdVib =
-        state.phase === 'playing' && p.speedKmh > 250 && p.rushIsGrounded
-          ? THREE.MathUtils.clamp((p.speedKmh - 250) / 100, 0, 1) * 0.014
-          : 0;
-      const shakeX =
-        Math.sin(state.animTime * 79) * impactAmp +
-        camIn.shakeDirX * impactAmp * 0.35 +
-        camIn.explosionShakeX * 0.035 +
-        Math.sin(state.animTime * 95) * curbAmp +
-        Math.sin(state.animTime * 118) * highSpdVib;
-      const shakeY =
-        Math.cos(state.animTime * 91) * impactAmp * 0.75 +
-        camIn.shakeDirY * impactAmp * 0.3 +
-        camIn.explosionShakeY * 0.035 +
-        Math.cos(state.animTime * 112) * curbAmp +
-        Math.cos(state.animTime * 134) * highSpdVib * 0.72;
-
-      // Anchor chase camera directly to current-frame playerRoadBasePos along car's 360 vector (ZERO longitudinal lerp)
+      // Compute clean unshaken base chase pose (trauma shake is applied ONLY right before renderer.render)
       this.camera.position
         .copy(this.playerRoadBasePos)
-        .addScaledVector(this.camSmoothFwdXZ, -camDist)
-        .addScaledVector(this.camRightXZ, shakeX);
+        .addScaledVector(this.camSmoothFwdXZ, -camDist);
       this.camera.position.y = Math.max(
         p.roadHeightY + 0.85,
-        this.camera.position.y + camHeight + shakeY
+        this.camera.position.y + camHeight
       );
       this.camSmoothedPos.copy(this.camera.position);
 
@@ -4146,7 +4203,12 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         this.camera.rotateZ(this.camSmoothedRoll);
       }
 
-      this.skyGroup.position.copy(this.camera.position);
+      this.camBasePos.copy(this.camera.position);
+      this.camBaseQuat.copy(this.camera.quaternion);
+      this.camActiveTrauma = THREE.MathUtils.clamp(camIn.shakeTrauma, 0, 1);
+      this.camShakeTime += dt;
+
+      this.skyGroup.position.copy(this.camBasePos);
       this.lastCameraS = s;
       this.camLastPlayerWorldPos.copy(this.playerWorldPos);
       this.hasRaceCamInitialized = true;
@@ -4245,7 +4307,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       : 0;
     const airLagRate = p.rushActive && !p.rushIsGrounded ? 2.4 : 6.8;
     if (!shouldSnap) {
-      this.rushCamAirLagY = THREE.MathUtils.damp(this.rushCamAirLagY, targetAirLagY, airLagRate, dt);
+      const airLagAlpha = 1 - Math.exp(-airLagRate * dt);
+      this.rushCamAirLagY += (targetAirLagY - this.rushCamAirLagY) * airLagAlpha;
     }
     const camAirOffset = p.rushActive ? this.rushCamAirLagY : Math.max(0, p.jumpZ * 0.022);
     const camHeight = baseHeight + camAirOffset;
@@ -4264,43 +4327,25 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.camSmoothedFov = targetFov;
       this.camSmoothedRoll = 0;
     } else {
-      this.camSmoothedFov = THREE.MathUtils.damp(this.camSmoothedFov, targetFov, 6.5, dt);
+      const fovAlpha = 1 - Math.exp(-6.5 * dt);
+      this.camSmoothedFov += (targetFov - this.camSmoothedFov) * fovAlpha;
       const targetCamRoll = THREE.MathUtils.clamp(
         -camIn.currentCurvature * 0.015 - p.driftAngle * 0.022 - steerClamped * 0.007,
         -0.028,
         0.028
       );
-      this.camSmoothedRoll = THREE.MathUtils.damp(this.camSmoothedRoll, targetCamRoll, 6.2, dt);
+      const rollAlpha = 1 - Math.exp(-6.2 * dt);
+      this.camSmoothedRoll += (targetCamRoll - this.camSmoothedRoll) * rollAlpha;
     }
 
-    const traumaSq = camIn.shakeTrauma * camIn.shakeTrauma;
-    const impactAmp = Math.min(0.55, traumaSq * 0.48);
-    const curbAmp = camIn.onCurb && p.speedKmh > 60 && (!p.rushActive || p.rushIsGrounded) ? 0.055 : 0;
-    const highSpdVib =
-      state.phase === 'playing' && p.speedKmh > 250 && (!p.rushActive || p.rushIsGrounded)
-        ? THREE.MathUtils.clamp((p.speedKmh - 250) / 100, 0, 1) * 0.014
-        : 0;
-    const shakeX =
-      Math.sin(state.animTime * 79) * impactAmp +
-      camIn.shakeDirX * impactAmp * 0.35 +
-      camIn.explosionShakeX * 0.035 +
-      Math.sin(state.animTime * 95) * curbAmp +
-      Math.sin(state.animTime * 118) * highSpdVib;
-    const shakeY =
-      Math.cos(state.animTime * 91) * impactAmp * 0.75 +
-      camIn.shakeDirY * impactAmp * 0.3 +
-      camIn.explosionShakeY * 0.035 +
-      Math.cos(state.animTime * 112) * curbAmp +
-      Math.cos(state.animTime * 134) * highSpdVib * 0.72;
-
-    // Anchor camera directly to current-frame carRoadBasePos (ZERO world-space longitudinal lerp)
+    // Compute clean unshaken base chase pose (trauma shake is applied ONLY right before renderer.render)
     this.camera.position
       .copy(this.playerRoadBasePos)
       .addScaledVector(this.camSmoothFwdXZ, -camDist)
-      .addScaledVector(this.camRightXZ, this.camLateralLag + shakeX);
+      .addScaledVector(this.camRightXZ, this.camLateralLag);
     this.camera.position.y = Math.max(
       surf.worldY + 0.85,
-      this.camera.position.y + camHeight + shakeY
+      this.camera.position.y + camHeight
     );
     this.camSmoothedPos.copy(this.camera.position);
 
@@ -4324,11 +4369,85 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.camera.rotateZ(this.camSmoothedRoll);
     }
 
-    this.skyGroup.position.copy(this.camera.position);
+    this.camBasePos.copy(this.camera.position);
+    this.camBaseQuat.copy(this.camera.quaternion);
+    this.camActiveTrauma = THREE.MathUtils.clamp(camIn.shakeTrauma, 0, 1);
+    this.camShakeTime += dt;
+
+    this.skyGroup.position.copy(this.camBasePos);
     this.lastCameraS = s;
     this.camLastPlayerWorldPos.copy(this.playerWorldPos);
     this.hasRaceCamInitialized = true;
     this.lastCameraPhase = state.phase;
+  }
+
+  private applyCameraTraumaShake(state: Renderer3DFrameState): void {
+    this.camShakeApplied = false;
+    if (
+      state.phase !== 'playing' ||
+      state.camera.freeCamActive ||
+      this.camActiveTrauma <= 1e-4
+    ) {
+      return;
+    }
+
+    const shake = this.camActiveTrauma * this.camActiveTrauma;
+    const t = this.camShakeTime;
+    const nX = Math.sin(t * 37.3) * 0.6 + Math.sin(t * 71.9 + 1.3) * 0.4;
+    const nY = Math.sin(t * 43.1 + 2.1) * 0.6 + Math.sin(t * 67.7 + 0.7) * 0.4;
+    const nR = Math.sin(t * 29.7 + 4.2) * 0.6 + Math.sin(t * 53.3 + 2.8) * 0.4;
+
+    this.camShakeRightVec.set(1, 0, 0).applyQuaternion(this.camBaseQuat);
+    this.camera.position
+      .copy(this.camBasePos)
+      .addScaledVector(this.camShakeRightVec, nX * 0.2 * shake);
+    this.camera.position.y += nY * 0.12 * shake;
+    this.camera.quaternion.copy(this.camBaseQuat);
+    this.camera.rotateZ(nR * 0.02 * shake);
+    this.camShakeApplied = true;
+  }
+
+  private restoreCameraBasePose(): void {
+    if (!this.camShakeApplied) return;
+    this.camera.position.copy(this.camBasePos);
+    this.camera.quaternion.copy(this.camBaseQuat);
+    this.camShakeApplied = false;
+  }
+
+  private getPerfSnapshot(): {
+    calls: number;
+    triangles: number;
+    lines: number;
+    points: number;
+    geometries: number;
+    textures: number;
+    programs: number;
+    dpr: number;
+    near: number;
+    far: number;
+  } {
+    const info = this.renderer.info;
+    return {
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+      lines: info.render.lines,
+      points: info.render.points,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs ? info.programs.length : 0,
+      dpr: this.renderer.getPixelRatio(),
+      near: this.camera.near,
+      far: this.camera.far,
+    };
+  }
+
+  private recordRenderTelemetry(isShowroom: boolean): void {
+    if (isShowroom || this.perfBaselineLogged) return;
+    this.renderedRaceFrameCount += 1;
+    if (this.renderedRaceFrameCount === 120) {
+      this.perfBaselineLogged = true;
+      console.info('[RIO_PERF_BASELINE]', this.getPerfSnapshot());
+    }
   }
 
   // ==================== WORLD-SPACE ANIME & WEATHER VFX ====================
@@ -4741,6 +4860,9 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.updateAnimeVfx(state);
     this.updateWeatherVfx(state);
 
+    this.applyCameraTraumaShake(state);
     this.renderer.render(this.scene, this.camera);
+    this.restoreCameraBasePose();
+    this.recordRenderTelemetry(false);
   }
 }
