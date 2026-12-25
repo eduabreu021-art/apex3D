@@ -9,19 +9,19 @@ export const RIO_MOON_DIR = new THREE.Vector3(-0.30, 0.2588, 0.9182).normalize()
 export const RIO_LIGHT_CONFIG = {
   moonDir: RIO_MOON_DIR,
   sodiumColorLinear: RIO_SCENE_CONFIG.lighting.lampColorLinear,
-  floodlightColorHex: 0xfff0d4,
-  floodlightColorLinear: [1.0, 0.871, 0.658] as const,
-  kioskWarmColorHex: 0xffd48a,
+  floodlightColorHex: 0xffe8c8,
+  floodlightColorLinear: [0.96, 0.90, 0.78] as const,
+  kioskWarmColorHex: 0xffcf88,
   kioskWarmColorLinear: [1.0, 0.658, 0.254] as const,
   heightFogColorHex: 0x0a1529,
   heightFogDensity: 0.00175,
   heightFogFalloff: 0.024,
   oceanY: -1.35,
-  // Circuit spline extrema [-5315, +4635] x [-1121, +1850] with mandatory >= +80 m margin
-  worldBoundsMinX: -5400,
-  worldBoundsMaxX: 4720,
-  worldBoundsMinZ: -1205,
-  worldBoundsMaxZ: 1935,
+  // Circuit spline extrema [-5315, +4635] x [-1121, +1850] with generous margin (no clipping on Orla/Av.2/Lagoon)
+  worldBoundsMinX: -5440,
+  worldBoundsMaxX: 4760,
+  worldBoundsMinZ: -1380,
+  worldBoundsMaxZ: 1960,
 } as const;
 
 export type RioWorldLightChannel = 0 | 1 | 2;
@@ -370,10 +370,9 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float fLag = aGGX / dDen;
           mediump float D_ggx = (fLag * fLag) * 0.318309886;
 
-          mediump vec3 streetDiff = worldLightCol * diffuseColor.rgb * 1.45;
-          streetDiff = streetDiff / (1.0 + streetDiff * 0.35);
-          mediump vec3 streetSpec = worldLightCol * (D_ggx * fresnelView * 0.78);
-          streetSpec = streetSpec / (1.0 + streetSpec * 0.42);
+          mediump vec3 streetDiffRaw = worldLightCol * diffuseColor.rgb * 1.38;
+          mediump vec3 streetSpec = worldLightCol * (D_ggx * fresnelView * 0.76);
+          streetSpec = streetSpec / (1.0 + streetSpec * 0.45);
 
           // Subtle cool lunar specular sheen along polished asphalt tire tracks
           mediump vec3 moonL_v = normalize((viewMatrix * vec4(uMoonDir, 0.0)).xyz);
@@ -385,7 +384,6 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float fLagM = aGGX / dDenM;
           mediump float D_moon = (fLagM * fLagM) * 0.318309886;
 
-          reflectedLight.directDiffuse += streetDiff;
           reflectedLight.indirectSpecular += streetSpec + vec3(0.18, 0.28, 0.45) * (D_moon * fresnelView * 0.16);
 
           // 2. Calibrated analytical low-beam headlights (zFwd >= 1.85 m), compact brake taillights & nitro
@@ -405,10 +403,12 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float leftLobe = exp(-pow((float(xLat) + 0.72) / beamW, 2.0));
           mediump float rightLobe = exp(-pow((float(xLat) - 0.72) / beamW, 2.0));
           mediump float headRaw = (leftLobe + rightLobe) * fwdEnv * latFence * heightMask;
-          mediump float headDiffuse = (headRaw * 0.42) / (1.0 + headRaw * 0.45);
+          mediump float headDiffuse = (headRaw * 0.38) / (1.0 + headRaw * 0.55);
           mediump vec3 headCol = vec3(1.0, 0.96, 0.88);
-          reflectedLight.directDiffuse += headCol * diffuseColor.rgb * headDiffuse * 1.45;
-          reflectedLight.indirectSpecular += headCol * headDiffuse * 0.32 * (1.0 - rSafe * 0.65);
+          // Joint soft Reinhard compression prevents white lane stripes from washing out where headlights + streetlights overlap
+          mediump vec3 jointRoadDiff = streetDiffRaw + headCol * diffuseColor.rgb * (headDiffuse * 1.25);
+          reflectedLight.directDiffuse += jointRoadDiff / (1.0 + jointRoadDiff * 0.65);
+          reflectedLight.indirectSpecular += headCol * headDiffuse * 0.28 * (1.0 - rSafe * 0.65);
 
           highp float zBack = -zFwd;
           mediump float rearEnv = smoothstep(0.85, 1.35, float(zBack)) * exp(-0.78 * max(float(zBack) - 1.1, 0.0));
@@ -454,12 +454,17 @@ export function applyGlobalSurfaceLightShader<T extends THREE.Material & { fog?:
   opts: {
     lightGain?: number;
     carUniforms?: RioCarShaderUniforms;
+    heightFade?: boolean;
+    reinhardK?: number;
   } = {}
 ): T {
-  const lightGain = (opts.lightGain ?? 0.65).toFixed(2);
+  const lightGain = (opts.lightGain ?? 0.65).toFixed(3);
   const carUniforms = opts.carUniforms;
+  const heightFade = opts.heightFade === true;
+  const reinhardK = (opts.reinhardK ?? 0.35).toFixed(2);
   mat.fog = true;
-  mat.customProgramCacheKey = () => `rio_global_surface_lit_v1_${cacheTag}`;
+  mat.customProgramCacheKey = () =>
+    `rio_global_surface_lit_v2_${cacheTag}_${heightFade ? 'hf' : 'flat'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
     shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
@@ -501,8 +506,8 @@ export function applyGlobalSurfaceLightShader<T extends THREE.Material & { fog?:
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
         {
-          mediump vec3 wSpill = rioSampleWorldLightColor(vRioWorldPos.xz) * diffuseColor.rgb * (${lightGain} * 1.55);
-          reflectedLight.directDiffuse += wSpill / (1.0 + wSpill * 0.35);
+          ${heightFade ? 'mediump float hFade = exp(-max(float(vRioWorldPos.y) - 1.2, 0.0) * 0.24);' : 'mediump float hFade = 1.0;'}
+          mediump vec3 wSpill = rioSampleWorldLightColor(vRioWorldPos.xz) * diffuseColor.rgb * (${lightGain} * 1.55 * hFade);
           ${
             carUniforms
               ? `
@@ -517,9 +522,12 @@ export function applyGlobalSurfaceLightShader<T extends THREE.Material & { fog?:
           mediump float fwdEnv = smoothstep(1.85, 3.4, float(zFwd)) * smoothstep(32.0, 6.5, float(zFwd)) * exp(-0.070 * max(float(zFwd) - 1.85, 0.0));
           mediump float beamW = 0.56 + max(float(zFwd) - 1.5, 0.0) * 0.105;
           mediump float headRaw = (exp(-pow((float(xLat) + 0.72) / beamW, 2.0)) + exp(-pow((float(xLat) - 0.72) / beamW, 2.0))) * fwdEnv * latFence * heightMask;
-          reflectedLight.directDiffuse += vec3(1.0, 0.96, 0.88) * diffuseColor.rgb * ((headRaw * 0.40) / (1.0 + headRaw * 0.45));
+          mediump vec3 totalSurfDiff = wSpill + vec3(1.0, 0.96, 0.88) * diffuseColor.rgb * ((headRaw * 0.34) / (1.0 + headRaw * 0.55));
+          reflectedLight.directDiffuse += totalSurfDiff / (1.0 + totalSurfDiff * ${reinhardK});
           `
-              : ''
+              : `
+          reflectedLight.directDiffuse += wSpill / (1.0 + wSpill * ${reinhardK});
+          `
           }
         }`
       )

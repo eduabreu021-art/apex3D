@@ -4966,6 +4966,9 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.softwareGlRenderCount++;
       this.lastSoftwareGlRenderMs = nowRenderMs;
     }
+    if (this.isRioTrackActive) {
+      this.rioWorld.syncSkyToCamera(this.camera.position);
+    }
     this.renderer.render(this.scene, this.camera);
     this.restoreCameraBasePose();
 

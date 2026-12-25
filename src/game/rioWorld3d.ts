@@ -2867,12 +2867,12 @@ function createParkedCarSilhouetteGeomUint16(): THREE.BufferGeometry {
   const yDeck1 = 0.84;
 
   const PAINT = 0xffffff;
-  const ROOF = 0xf4f6fa;
-  const GLASS = 0x1d2530;
-  const TRIM = 0x242830;
-  const HEAD = 0xbac6d6;
-  const TAIL = 0x7a2222;
-  const TIRE = 0x1c1e22;
+  const ROOF = 0xc2c8d0;
+  const GLASS = 0x526b8c;
+  const TRIM = 0x2c3440;
+  const HEAD = 0x9aa6b8;
+  const TAIL = 0x7a2424;
+  const TIRE = 0x20242b;
 
   // 1. Centerline front, hood, trunk, taillights & rear bumper (6 quads = 12 tris)
   // Front lower grille (-Z normal): a=(+W,yBot,zF), b=(-W,yBot,zF), c=(+W,0.52,zF), d=(-W,0.52,zF)
@@ -3523,10 +3523,12 @@ export class RioWorld3D {
   private readonly updateFrameScratch: RioSplineFrame = createRioSplineFrame();
   private readonly dummy = new THREE.Object3D();
 
-  // S2-A.6 Zero-allocation macro-sector distance culling registries (toggled by .visible only in update())
+  // S2-A.6 / S2-A.13a Zero-allocation macro-sector distance culling registries (toggled by .visible only in update())
   private readonly orlaNearObjects: THREE.Object3D[] = [];
+  private readonly miranteNiemeyerNearObjects: THREE.Object3D[] = [];
   private readonly scJoaBarraNearObjects: THREE.Object3D[] = [];
   private lastOrlaNearVisible = true;
+  private lastMiranteNiemeyerVisible = false;
   private lastScJoaNearVisible = false;
 
   constructor(options: RioWorld3DOptions) {
@@ -4576,6 +4578,7 @@ export class RioWorld3D {
       mirCarInst.computeBoundingSphere();
       mirCarInst.frustumCulled = true;
       this.group.add(mirCarInst);
+      this.miranteNiemeyerNearObjects.push(mirCarInst);
 
       // 3. 3 Low Beach Kiosks + 9 Blue Umbrellas (#1d6fa5 & #2884bf) consolidated into 1 vertex-colored mesh (-1 draw call!)
       const mirTerraceParts: THREE.BufferGeometry[] = [];
@@ -4664,6 +4667,7 @@ export class RioWorld3D {
       mirTerraceMesh.name = 'rioMiranteKiosksAndUmbrellas';
       mirTerraceMesh.frustumCulled = true;
       this.group.add(mirTerraceMesh);
+      this.miranteNiemeyerNearObjects.push(mirTerraceMesh);
     }
 
     // ------------------------------------------------------------------------
@@ -5479,6 +5483,7 @@ export class RioWorld3D {
       portalsMesh.name = 'rioTunnelPortalsFrames';
       portalsMesh.frustumCulled = true;
       this.group.add(portalsMesh);
+      this.scJoaBarraNearObjects.push(portalsMesh);
     }
 
     const tLedInst = new THREE.InstancedMesh(
@@ -5747,20 +5752,17 @@ export class RioWorld3D {
         color: 0x020916,
         emissive: 0x020814,
         emissiveIntensity: 0.02,
-        roughness: 0.095,
+        roughness: 0.098,
         metalness: 0.04,
         envMapIntensity: 0.22,
         side: THREE.FrontSide,
         fog: true,
       })
     );
-    this.oceanMat.customProgramCacheKey = () => 'rio_ocean_night_v6';
+    this.oceanMat.customProgramCacheKey = () => 'rio_ocean_night_v7_a13a';
     this.oceanMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = rioLiveShaderUniforms.uTime;
       shader.uniforms.uMoonDir = rioGlobalLightUniforms.uMoonDir;
-      shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
-      shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
-      shader.uniforms.uWorldLightInvSize = rioGlobalLightUniforms.uWorldLightInvSize;
       shader.uniforms.uHeightFogColor = rioGlobalLightUniforms.uHeightFogColor;
       shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
       shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
@@ -5787,26 +5789,27 @@ export class RioWorld3D {
           uniform highp float uTime;
           uniform mediump vec3 uMoonDir;
           varying highp vec3 vRioWorldPos;
-          ${getWorldLightSampleGLSL()}
           ${getHeightFogGLSL()}
 
-          mediump vec3 rioEvalOceanWorldNormal(highp vec2 wp, highp float timeS, highp float distCam) {
-            mediump float fade = exp(-float(distCam) * 0.0052);
-            // Non-orthogonal golden-angle wave directions + gentle domain warp -> ZERO periodic grid artifacts
-            mediump float wx = float(wp.x) + sin(float(wp.y) * 0.041) * 2.4;
-            mediump float wz = float(wp.y) + cos(float(wp.x) * 0.037) * 2.4;
-            mediump float f1 = wx * 0.097 + wz * 0.313 - float(timeS) * 1.12;
-            mediump float f2 = -wx * 0.241 + wz * 0.267 + float(timeS) * 1.48;
-            mediump float f3 = wx * 0.359 - wz * 0.149 - float(timeS) * 1.83;
-            mediump float f4 = -wx * 0.433 + wz * 0.527 + float(timeS) * 2.31;
-            mediump float f5 = wx * 0.619 + wz * 0.389 - float(timeS) * 2.87;
-            mediump float c1 = cos(f1);
-            mediump float c2 = cos(f2);
-            mediump float c3 = cos(f3);
-            mediump float c4 = cos(f4);
-            mediump float c5 = cos(f5);
-            mediump float dhx = (0.019*0.097*c1 - 0.015*0.241*c2 + 0.011*0.359*c3 - 0.008*0.433*c4 + 0.006*0.619*c5) * 4.4 * fade;
-            mediump float dhz = (0.019*0.313*c1 + 0.015*0.267*c2 - 0.011*0.149*c3 + 0.008*0.527*c4 + 0.006*0.389*c5) * 4.4 * fade;
+          // 100% highp per-fragment 5-wave analytical normal with domain warp + 2*PI*100 modulo:
+          // Eliminates FP16 coordinate quantization and 2x2 quad checkerboarding in the Moon Path!
+          highp vec3 rioEvalOceanWorldNormal(highp vec2 wp, highp float timeS, highp float distCam) {
+            highp float fade = exp(-distCam * 0.0028);
+            highp vec2 wpM = mod(wp, 628.3185307);
+            highp float wx = wpM.x + sin(wpM.y * 0.041 + timeS * 0.14) * 2.4;
+            highp float wz = wpM.y + cos(wpM.x * 0.037 - timeS * 0.11) * 2.4;
+            highp float f1 = wx * 0.097 + wz * 0.313 - timeS * 1.12;
+            highp float f2 = -wx * 0.241 + wz * 0.267 + timeS * 1.48;
+            highp float f3 = wx * 0.359 - wz * 0.149 - timeS * 1.83;
+            highp float f4 = -wx * 0.433 + wz * 0.527 + timeS * 2.31;
+            highp float f5 = wx * 0.619 + wz * 0.389 - timeS * 2.87;
+            highp float c1 = cos(f1);
+            highp float c2 = cos(f2);
+            highp float c3 = cos(f3);
+            highp float c4 = cos(f4);
+            highp float c5 = cos(f5);
+            highp float dhx = (0.018*0.097*c1 - 0.015*0.241*c2 + 0.011*0.359*c3 - 0.008*0.433*c4 + 0.006*0.619*c5) * 4.2 * fade;
+            highp float dhz = (0.018*0.313*c1 + 0.015*0.267*c2 - 0.011*0.149*c3 + 0.008*0.527*c4 + 0.006*0.389*c5) * 4.2 * fade;
             return normalize(vec3(-dhx, 1.0, -dhz));
           }`
         )
@@ -5815,12 +5818,10 @@ export class RioWorld3D {
           `#include <normal_fragment_maps>
           {
             highp float distCamO = length(cameraPosition - vRioWorldPos);
-            mediump vec3 oceanN_WS = rioEvalOceanWorldNormal(vRioWorldPos.xz, uTime, distCamO);
+            highp vec3 oceanN_WS = rioEvalOceanWorldNormal(vRioWorldPos.xz, uTime, distCamO);
             normal = normalize((viewMatrix * vec4(oceanN_WS, 0.0)).xyz);
-            mediump vec3 dndu = dFdx(normal);
-            mediump vec3 dndv = dFdy(normal);
-            mediump float kernelR2 = min(2.0 * 0.16 * (dot(dndu, dndu) + dot(dndv, dndv)), 0.10);
-            roughnessFactor = clamp(sqrt(0.095 * 0.095 + kernelR2), 0.089, 0.96);
+            // Smooth analytical distance roughness (NO dFdx/dFdy quad-block artifacts, safe floor >= 0.089)
+            roughnessFactor = clamp(mix(0.098, 0.24, smoothstep(80.0, 1200.0, float(distCamO))), 0.089, 0.96);
           }`
         )
         .replace(
@@ -5829,29 +5830,26 @@ export class RioWorld3D {
           {
             highp vec2 wp = vRioWorldPos.xz;
             highp float distCamO = length(cameraPosition - vRioWorldPos);
-            mediump float horizonFade = 1.0 - smoothstep(900.0, 3900.0, float(distCamO));
-            mediump vec3 oceanN_WS = rioEvalOceanWorldNormal(wp, uTime, distCamO);
-            mediump vec3 oceanMoonN_WS = normalize(vec3(oceanN_WS.x * 2.1, oceanN_WS.y, oceanN_WS.z * 2.1));
-            mediump vec3 viewW = normalize(cameraPosition - vRioWorldPos);
-            mediump vec3 moonDirW = normalize(uMoonDir);
-            mediump vec3 halfVec = normalize(viewW + moonDirW);
+            mediump float horizonFade = 1.0 - smoothstep(1100.0, 4100.0, float(distCamO));
+            highp vec3 oceanN_WS = rioEvalOceanWorldNormal(wp, uTime, distCamO);
+            highp vec3 oceanMoonN_WS = normalize(vec3(oceanN_WS.x * 1.85, oceanN_WS.y, oceanN_WS.z * 1.85));
+            highp vec3 viewW = normalize(cameraPosition - vRioWorldPos);
+            highp vec3 moonDirW = normalize(vec3(uMoonDir));
+            highp vec3 halfVec = normalize(viewW + moonDirW);
 
-            // Lagrange D_GGX_FP16 lunar shimmer path ("Caminho da Lua") aligned to uMoonDir
-            mediump float aSea = max(roughnessFactor * roughnessFactor, 0.014);
-            mediump float NoH = max(dot(oceanMoonN_WS, halfVec), 0.0);
-            mediump vec3 NxH = cross(oceanMoonN_WS, halfVec);
-            mediump float kSea = NoH * aSea;
-            mediump float fSea = aSea / max(dot(NxH, NxH) + kSea * kSea, 1e-4);
-            mediump float D_moonSea = (fSea * fSea) * 0.318309886;
-            mediump float shimmerSpread = pow(NoH, 16.0);
-            mediump float glitterPath = D_moonSea * horizonFade * 0.34 + shimmerSpread * horizonFade * 0.52;
-            mediump float fresnelSea = 0.03 + 0.97 * pow(1.0 - max(dot(oceanN_WS, viewW), 0.0), 4.0);
+            // Lagrange D_GGX_FP16 silvery lunar shimmer path ("Caminho da Lua") — 100% per-fragment highp, ZERO uWorldLightMap grid leak!
+            highp float aSea = max(float(roughnessFactor) * float(roughnessFactor), 0.012);
+            highp float NoH = max(dot(oceanMoonN_WS, halfVec), 0.0);
+            highp vec3 NxH = cross(oceanMoonN_WS, halfVec);
+            highp float kSea = NoH * aSea;
+            highp float fSea = aSea / max(dot(NxH, NxH) + kSea * kSea, 1e-4);
+            highp float D_moonSea = (fSea * fSea) * 0.318309886;
+            highp float shimmerSpread = pow(NoH, 20.0);
+            mediump float glitterPath = float(D_moonSea) * horizonFade * 0.36 + float(shimmerSpread) * horizonFade * 0.50;
+            mediump float fresnelSea = 0.03 + 0.97 * pow(1.0 - clamp(float(max(dot(oceanN_WS, viewW), 0.0)), 0.0, 1.0), 4.0);
 
-            // Subtle coastal city & beach floodlight bounce on near-shore swells (ZERO periodic white arcs in open sea!)
-            mediump vec3 coastSpill = rioSampleWorldLightColor(wp) * 0.24;
-
-            reflectedLight.indirectSpecular += vec3(0.80, 0.90, 1.0) * glitterPath * fresnelSea + coastSpill * fresnelSea;
-            reflectedLight.indirectDiffuse += vec3(0.035, 0.085, 0.175) * fresnelSea * (0.38 + 0.62 * horizonFade) * 0.55;
+            reflectedLight.indirectSpecular += vec3(0.78, 0.89, 1.0) * glitterPath * fresnelSea;
+            reflectedLight.indirectDiffuse += vec3(0.032, 0.078, 0.165) * fresnelSea * (0.40 + 0.60 * horizonFade) * 0.55;
           }`
         )
         .replace(
@@ -6061,10 +6059,13 @@ export class RioWorld3D {
       );
       hotelGroup.add(trimMesh);
       this.group.add(hotelGroup);
+      this.scJoaBarraNearObjects.push(hotelGroup);
     }
 
     // ------------------------------------------------------------------------
-    // 11. CAMERA-TRACKING STUDIO NIGHT SKY DOME: MOON + 3-OCTAVE FBM CLOUDS + STARS + SEA MIST ('rio_sky_night_studio_v3')
+    // 11. OPAQUE CAMERA-CENTERED STUDIO NIGHT SKY DOME: FULL CIRCULAR MOON + 3-OCTAVE FBM CLOUDS + PINPOINT STARS ('rio_sky_night_studio_v4')
+    //     - Radius 3200 m (< camera.far * 0.80 = 3520 m), full sphere, centered on camera.position every frame -> ZERO far-plane slice!
+    //     - Opaque single-pass (transparent: false, depthWrite: false, renderOrder: -8) -> ZERO alpha-premultiply black smudge below Moon!
     // ------------------------------------------------------------------------
     this.skyCloudMat = this.trackMat(
       new THREE.ShaderMaterial({
@@ -6073,8 +6074,9 @@ export class RioWorld3D {
           uTime: rioGlobalLightUniforms.uTime,
           uHeightFogColor: rioGlobalLightUniforms.uHeightFogColor,
         },
-        transparent: true,
+        transparent: false,
         depthWrite: false,
+        depthTest: true,
         side: THREE.BackSide,
         toneMapped: true,
         fog: false,
@@ -6113,57 +6115,86 @@ export class RioWorld3D {
           }
 
           void main() {
-            mediump vec3 dir = normalize(vec3(vSkyDir));
-            mediump vec3 moonW = normalize(uMoonDir);
-            mediump float mDot = dot(dir, moonW);
-            mediump float angDist = acos(clamp(mDot, -1.0, 1.0));
+            highp vec3 dirH = normalize(vSkyDir);
+            mediump vec3 dir = vec3(dirH);
+            highp vec3 moonW = normalize(vec3(uMoonDir));
+            highp float sunCos = clamp(dot(dirH, moonW), -1.0, 1.0);
+            mediump float h = clamp(dir.y, -0.25, 1.0);
 
-            // 1. Crisp Full Moon Disk + Lunar Maria micro-contrast + Soft Atmospheric Corona
-            mediump float moonDisk = smoothstep(0.023, 0.017, angDist);
-            mediump float maria = 0.86 + 0.14 * sin(dir.x * 95.0 + dir.z * 60.0) * cos(dir.y * 115.0);
-            mediump float haloTight = exp(-angDist * 22.0) * 0.52;
-            mediump float haloWide = exp(-angDist * 5.0) * 0.16;
-            mediump vec3 moonCol = vec3(1.0, 0.98, 0.94) * (moonDisk * 1.20 * maria)
-              + vec3(0.56, 0.72, 0.95) * haloTight
-              + vec3(0.24, 0.40, 0.68) * haloWide;
+            // 1. Deep Nocturnal Sky Gradient (#040814 zenith -> #0b1934 mid -> coastal horizon fog)
+            mediump vec3 zenithCol = vec3(0.005, 0.011, 0.032);
+            mediump vec3 midSkyCol = vec3(0.014, 0.032, 0.072);
+            mediump vec3 horizCol = uHeightFogColor * 1.15;
+            mediump vec3 skyCol = mix(horizCol, midSkyCol, smoothstep(-0.02, 0.28, h));
+            skyCol = mix(skyCol, zenithCol, smoothstep(0.22, 0.80, h));
+            // Subtle warm coastal city dome bounce on landward horizon & cool lunar glow seaward
+            mediump float horizonBand = pow(1.0 - clamp(abs(h - 0.03) * 3.6, 0.0, 1.0), 2.2);
+            mediump float landSide = smoothstep(-0.15, 0.65, -dir.z);
+            skyCol += mix(vec3(0.035, 0.068, 0.135), vec3(0.095, 0.062, 0.032), landSide) * (horizonBand * 0.42);
 
-            // 2. 3-Octave FBM Coastal Clouds clearly visible across the whole dome (including ahead of driver) + Lunar Silver-Lining
-            mediump float hElev = max(dir.y, 0.04);
-            mediump vec2 cUv = dir.xz / (hElev + 0.16) + vec2(float(uTime) * 0.0022, float(uTime) * 0.0007);
-            mediump float fbmVal = skyFbm3(cUv * 1.38);
-            mediump float cloudMask = smoothstep(0.41, 0.72, fbmVal) * smoothstep(0.01, 0.15, dir.y) * smoothstep(0.97, 0.50, dir.y);
-            mediump float silverLining = pow(max(mDot, 0.0), 5.0) * (1.15 - cloudMask * 0.50);
-            mediump vec3 cloudCol = mix(vec3(0.105, 0.158, 0.265), vec3(0.56, 0.70, 0.92), clamp(0.16 + silverLining * 0.82, 0.0, 1.0));
-            mediump float moonOcc = 1.0 - cloudMask * 0.56;
+            // 2. Fine Circular Pinpoint Stars (radial sub-cell falloff -> ZERO square pixels)
+            if (h > 0.08) {
+              mediump vec2 starCoord = vec2(atan(dir.x, -dir.z) * 72.0, asin(clamp(dir.y, -1.0, 1.0)) * 72.0);
+              mediump vec2 starGrid = floor(starCoord);
+              mediump vec2 starLocal = fract(starCoord) - 0.5;
+              mediump float starHash = skyHash(starGrid);
+              mediump float starDot = 1.0 - smoothstep(0.04, 0.13, length(starLocal));
+              mediump float starVis = smoothstep(0.986, 0.998, starHash) * starDot * smoothstep(0.08, 0.30, h);
+              skyCol += vec3(0.72, 0.82, 0.98) * (starVis * (0.45 + 0.55 * fract(starHash * 53.7)));
+            }
 
-            // 3. Subtle Crisp Night Stars between cloud breaks
-            mediump vec2 starCell = floor((dir.xz / (hElev + 0.32)) * 135.0);
-            mediump float starRnd = skyHash(starCell);
-            mediump float starMask = step(0.9968, starRnd) * smoothstep(0.04, 0.24, dir.y) * (1.0 - cloudMask * 0.92);
-            mediump vec3 starCol = vec3(0.75, 0.84, 0.98) * (starMask * (0.45 + 0.55 * fract(starRnd * 71.3)));
+            // 3. Clean Full Circular Moon Disk (#f0f5ff) + Bounded Maria + Atmospheric Corona (ZERO black smudge!)
+            mediump float moonDisk = smoothstep(0.99908, 0.99944, float(sunCos));
+            mediump float mariaRaw = sin(dir.x * 110.0 + dir.z * 70.0) * cos(dir.y * 125.0 - dir.x * 50.0);
+            mediump float maria = clamp(0.90 + 0.10 * mariaRaw, 0.84, 1.0);
+            mediump float haloTight = pow(max(float(sunCos), 0.0), 42.0) * 0.28;
+            mediump float haloWide = pow(max(float(sunCos), 0.0), 6.0) * 0.08;
+            mediump vec3 moonGlow =
+              vec3(0.42, 0.58, 0.85) * haloTight +
+              vec3(0.18, 0.32, 0.58) * haloWide;
+            skyCol += moonGlow;
+            skyCol = mix(skyCol, vec3(0.94, 0.96, 1.0) * (1.28 * maria), moonDisk);
 
-            // 4. Horizon Marine Sea-Mist blending smoothly into scene Fog
-            mediump float mist = exp(-pow(max(dir.y + 0.015, 0.0) * 10.5, 2.0)) * 0.38;
-            mediump vec3 mistCol = uHeightFogColor * 1.12;
+            // 4. Readable 3-Octave FBM Coastal Night Clouds (#061020 -> #203b60 linear) + #8ab4df Lunar Silver-Lining
+            if (h > -0.02) {
+              mediump float hElev = max(dir.y, 0.05);
+              mediump vec2 cUv = dir.xz / (hElev + 0.18) + vec2(float(uTime) * 0.0020, float(uTime) * 0.0006);
+              mediump float fbmVal = skyFbm3(cUv * 1.32);
+              mediump float cloudDensity = smoothstep(0.38, 0.72, fbmVal)
+                * smoothstep(0.00, 0.14, dir.y)
+                * smoothstep(0.98, 0.52, dir.y);
+              mediump float silverEdge = pow(max(float(sunCos), 0.0), 7.0) * (1.0 - cloudDensity * 0.45);
+              mediump vec3 cloudDark = vec3(0.015, 0.036, 0.078);
+              mediump vec3 cloudMid = vec3(0.058, 0.118, 0.225);
+              mediump vec3 cloudRim = vec3(0.30, 0.48, 0.76);
+              mediump vec3 cloudCol = mix(cloudDark, cloudMid, clamp(fbmVal * 1.15, 0.0, 1.0));
+              cloudCol = mix(cloudCol, cloudRim, clamp(silverEdge * 0.85, 0.0, 1.0));
+              // Blend clouds smoothly without extinguishing Moon disk (zero black occlusion blotch)
+              mediump float cloudBlend = cloudDensity * (0.68 - 0.36 * moonDisk);
+              skyCol = mix(skyCol, cloudCol, cloudBlend);
+            }
 
-            mediump vec3 finalCol = moonCol * moonOcc + cloudCol * (cloudMask * 0.62) + starCol + mistCol * mist;
-            mediump float finalAlpha = clamp(moonDisk * moonOcc + haloTight * 0.68 + haloWide * 0.38 + cloudMask * 0.58 + starMask * 0.75 + mist, 0.0, 1.0);
-            if (finalAlpha < 0.003) discard;
-            gl_FragColor = vec4(finalCol, finalAlpha);
+            // 5. Lower hemisphere & horizon marine sea-mist seamlessly locked to scene Fog
+            mediump float mist = exp(-pow(max(dir.y + 0.01, 0.0) * 11.0, 2.0)) * 0.32;
+            skyCol = mix(skyCol, uHeightFogColor, clamp(mist + smoothstep(0.01, -0.08, h), 0.0, 1.0));
+
+            gl_FragColor = vec4(skyCol, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
+            // Screen-space 8-bit dither (±1.5/255) kills dark-navy banding
+            mediump float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            gl_FragColor.rgb = clamp(gl_FragColor.rgb + vec3((dither - 0.5) * (3.0 / 255.0)), 0.0, 1.0);
           }
         `,
       })
     );
-    (this.skyCloudMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_sky_night_studio_v3';
-    const cloudDomeGeom = this.trackGeo(
-      new THREE.SphereGeometry(3750, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.54)
-    );
+    (this.skyCloudMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_sky_night_studio_v4_a13a';
+    // Radius 3200 m (< camera.far * 0.80 = 3520 m), full sphere -> ZERO far-plane slice or cap edge!
+    const cloudDomeGeom = this.trackGeo(new THREE.SphereGeometry(3200, 32, 20));
     this.skyCloudDome = new THREE.Mesh(cloudDomeGeom, this.skyCloudMat);
     this.skyCloudDome.name = 'rioSkyCloudDome';
-    this.skyCloudDome.position.set(frames[0].posX, -140, frames[0].posZ);
-    this.skyCloudDome.renderOrder = -5;
+    this.skyCloudDome.position.set(frames[0].posX, frames[0].posY, frames[0].posZ);
+    this.skyCloudDome.renderOrder = -8;
     this.skyCloudDome.frustumCulled = false;
     this.group.add(this.skyCloudDome);
 
@@ -6614,6 +6645,7 @@ export class RioWorld3D {
       penTrunkInst.frustumCulled = true;
       penLeafInst.frustumCulled = true;
       this.group.add(penTrunkInst, penLeafInst);
+      this.miranteNiemeyerNearObjects.push(penTrunkInst, penLeafInst);
     }
 
     // ------------------------------------------------------------------------
@@ -7957,48 +7989,48 @@ export class RioWorld3D {
     const orlaKioskStationsS: readonly number[] = [150, 380, 610, 840, 1180, 1410, 1640, 1870];
     {
       const kioskParts: THREE.BufferGeometry[] = [];
-      // Foundation timber skirt buried into sloped beach sand (y = -0.34 .. 0.0) + wooden deck (y = 0.0 .. 0.18)
+      // Foundation timber skirt buried into sloped beach sand (y = -0.34 .. 0.0) + nocturnal timber deck (y = 0.0 .. 0.18)
       const deckSkirt = new THREE.BoxGeometry(4.36, 0.34, 13.86);
       deckSkirt.translate(0, -0.17, 0);
-      kioskParts.push(paintGeomSolidColor(deckSkirt, 0x5c422c));
+      kioskParts.push(paintGeomSolidColor(deckSkirt, 0x3a2a1c));
 
       const deck = new THREE.BoxGeometry(4.5, 0.18, 14.0);
       deck.translate(0, 0.09, 0);
-      kioskParts.push(paintGeomSolidColor(deck, 0x826044));
+      kioskParts.push(paintGeomSolidColor(deck, 0x523c2a));
 
-      // Low modern kiosk service counter & slim flat roof canopy (height = 2.60 m -> open sea horizon!)
+      // Low modern kiosk service counter & slim flat roof canopy (nocturnal concrete/wood #5a5854 -> ZERO #FFFFFF blowout!)
       const counter = new THREE.BoxGeometry(2.3, 1.15, 5.8);
       counter.translate(0.15, 0.75, 0);
-      kioskParts.push(paintGeomSolidColor(counter, 0xd8d2c7));
+      kioskParts.push(paintGeomSolidColor(counter, 0x5c5852));
 
       const backCore = new THREE.BoxGeometry(1.4, 2.35, 3.8);
       backCore.translate(0.45, 1.35, 0);
-      kioskParts.push(paintGeomSolidColor(backCore, 0xc9c3b8));
+      kioskParts.push(paintGeomSolidColor(backCore, 0x524e48));
 
       const roof = new THREE.BoxGeometry(3.2, 0.16, 6.8);
       roof.translate(0.0, 2.52, 0);
-      kioskParts.push(paintGeomSolidColor(roof, 0x625d56));
+      kioskParts.push(paintGeomSolidColor(roof, 0x423e3a));
 
       // 4 slim support posts under roof
       for (const px of [-1.25, 1.25]) {
         for (const pz of [-2.9, 2.9]) {
           const post = new THREE.BoxGeometry(0.11, 2.35, 0.11);
           post.translate(px, 1.35, pz);
-          kioskParts.push(paintGeomSolidColor(post, 0x52565e));
+          kioskParts.push(paintGeomSolidColor(post, 0x3b3f47));
         }
       }
 
-      // 4 beach umbrellas (#e6e2d8 off-white & #2a4d69 coastal navy) + 4 low round bistro tables on deck wings
+      // 4 beach umbrellas (nocturnal muted sand-linen #68655e & coastal navy #223b52) + 4 low round bistro tables
       const umbOffsets: readonly [number, number, number][] = [
-        [-0.45, -4.45, 0xe6e2d8],
-        [0.55, -5.85, 0x2a4d69],
-        [-0.45, 4.45, 0x2a4d69],
-        [0.55, 5.85, 0xe6e2d8],
+        [-0.45, -4.45, 0x68655e],
+        [0.55, -5.85, 0x223b52],
+        [-0.45, 4.45, 0x223b52],
+        [0.55, 5.85, 0x68655e],
       ];
       for (const [ux, uz, canopyHex] of umbOffsets) {
         const pole = new THREE.CylinderGeometry(0.035, 0.04, 2.35, 6);
         pole.translate(ux, 1.32, uz);
-        kioskParts.push(paintGeomSolidColor(pole, 0xcac6be));
+        kioskParts.push(paintGeomSolidColor(pole, 0x585550));
 
         const canopy = new THREE.ConeGeometry(1.28, 0.42, 8);
         canopy.translate(ux, 2.48, uz);
@@ -8006,7 +8038,7 @@ export class RioWorld3D {
 
         const tableTop = new THREE.CylinderGeometry(0.55, 0.55, 0.07, 8);
         tableTop.translate(ux, 0.88, uz);
-        kioskParts.push(paintGeomSolidColor(tableTop, 0xd4cfc5));
+        kioskParts.push(paintGeomSolidColor(tableTop, 0x5a5650));
       }
 
       const kioskGeom = this.trackGeo(mergeSimpleGeometriesUint16(kioskParts));
@@ -8015,16 +8047,16 @@ export class RioWorld3D {
           new THREE.MeshLambertMaterial({
             color: 0xffffff,
             vertexColors: true,
-            emissive: 0x22201d,
-            emissiveIntensity: 0.20,
+            emissive: 0x141210,
+            emissiveIntensity: 0.08,
             side: THREE.FrontSide,
           }),
           'orla_kiosks',
-          { lightGain: 1.0 }
+          { lightGain: 0.355, reinhardK: 0.65 }
         )
       );
 
-      // Consolidate kiosk glow directly into orlaWarmGlowParts (0 extra draw calls)
+      // Consolidate warm vitrine/bar glow directly into orlaWarmGlowParts (0 extra draw calls)
       const kioskInst = new THREE.InstancedMesh(kioskGeom, kioskMat, orlaKioskStationsS.length);
       kioskInst.name = 'rioOrlaKiosks';
 
@@ -8039,14 +8071,14 @@ export class RioWorld3D {
         this.dummy.updateMatrix();
         kioskInst.setMatrixAt(i, this.dummy.matrix);
         pushContactShadow(wx, fB.posY - 0.32, wz, yaw, 5.20, 14.80);
-        registerWorldLight(wx, wz, 26.0, 0.74, 2);
+        registerWorldLight(wx, wz, 22.0, 0.46, 2);
 
-        const fascia = paintGeomSolidColor(new THREE.BoxGeometry(1.06, 0.12, 4.72), RIO_SCENE_CONFIG.lighting.lampBulbHex);
+        const fascia = paintGeomSolidColor(new THREE.BoxGeometry(1.06, 0.12, 4.72), 0xd4a45c);
         fascia.translate(0.10, 2.36, 0);
         fascia.applyMatrix4(this.dummy.matrix);
         orlaWarmGlowParts.push(fascia);
 
-        const barGlow = paintGeomSolidColor(new THREE.BoxGeometry(1.02, 0.18, 4.55), RIO_SCENE_CONFIG.lighting.kioskBarGlowHex);
+        const barGlow = paintGeomSolidColor(new THREE.BoxGeometry(1.02, 0.18, 4.55), 0xe6b872);
         barGlow.translate(0.14, 1.24, 0);
         barGlow.applyMatrix4(this.dummy.matrix);
         orlaWarmGlowParts.push(barGlow);
@@ -8179,12 +8211,12 @@ export class RioWorld3D {
           new THREE.MeshLambertMaterial({
             color: 0xffffff,
             vertexColors: true,
-            emissive: 0x1a1612,
-            emissiveIntensity: 0.16,
+            emissive: 0x16120e,
+            emissiveIntensity: 0.09,
             side: THREE.FrontSide,
           }),
           'orla_am_trunks',
-          { lightGain: 0.90 }
+          { lightGain: 0.78, heightFade: true, reinhardK: 0.50 }
         )
       );
       const orlaAmendoeiraLeafMat = this.trackMat(
@@ -8495,25 +8527,28 @@ export class RioWorld3D {
         const parkedCarGeom = this.trackGeo(createParkedCarSilhouetteGeomUint16());
         const parkedCarMat = this.trackMat(
           applyGlobalSurfaceLightShader(
-            new THREE.MeshLambertMaterial({
+            new THREE.MeshStandardMaterial({
               color: 0xffffff,
               vertexColors: true,
-              emissive: 0x161a22,
-              emissiveIntensity: 0.18,
+              roughness: 0.56,
+              metalness: 0.16,
+              envMapIntensity: 0.34,
+              emissive: 0x131e2e,
+              emissiveIntensity: 0.22,
               side: THREE.FrontSide,
             }),
             'orla_parked_cars',
-            { lightGain: 1.05, carUniforms: rioLiveShaderUniforms }
+            { lightGain: 0.29, carUniforms: rioLiveShaderUniforms, reinhardK: 0.72 }
           )
         );
 
         const carPaintHex: readonly number[] = [
-          0x9da5ae, // prata
-          0x5a6069, // grafite
-          0x3c5470, // azul-marinho
-          0x783438, // vinho
-          0xa39b8c, // bege-champanhe
-          0xbcc2c8, // branco-suave
+          0x828b94, // prata noturno
+          0x4e555e, // grafite
+          0x344a64, // azul-marinho
+          0x6b2f34, // vinho
+          0x877f72, // bege-champanhe
+          0x9aa2aa, // branco-suave noturno
         ];
 
         const carMats: THREE.Matrix4[] = [];
@@ -8949,7 +8984,7 @@ export class RioWorld3D {
             paintGeomSolidColor(floodLensR, RIO_LIGHT_CONFIG.floodlightColorHex),
           ]);
 
-          for (let sFlood = -190.0; sFlood <= 1930.0; sFlood += 112.0) {
+          for (let sFlood = -190.0; sFlood <= 1930.0; sFlood += 58.0) {
             if (Math.abs(sFlood - sCanal) < 34.0) continue;
             sampleOrlaExtendedFrameInto(fB, sFlood);
             const wx = fB.posX + fB.rightX * -25.4;
@@ -8972,10 +9007,10 @@ export class RioWorld3D {
             haloPosTmp.set(-0.52, 11.40, 0.52).applyMatrix4(this.dummy.matrix);
             orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 1 });
 
-            // Register floodlight ground illumination pool 14 m seaward onto beach sand (channel 1, radius 38 m)
+            // Continuous overlapping warm-white beach floodlight pool (~58 m spacing, radius 46 m, intensity 0.26 -> ZERO zebra!)
             const poolX = fB.posX + fB.rightX * -39.4;
             const poolZ = fB.posZ + fB.rightZ * -39.4;
-            registerWorldLight(poolX, poolZ, 38.0, 0.78, 1);
+            registerWorldLight(poolX, poolZ, 46.0, 0.26, 1);
           }
 
           floodMastProto.dispose();
@@ -9081,11 +9116,11 @@ export class RioWorld3D {
         for (let i = 0; i < orlaBulbHalos.length; i++) {
           const kind = orlaBulbHalos[i].kind;
           if (kind === 1) {
-            // Beach floodlight #fff0d4
-            haloTintData[i * 3] = 1.0;
-            haloTintData[i * 3 + 1] = 0.89;
-            haloTintData[i * 3 + 2] = 0.72;
-            haloScaleData[i] = 1.45;
+            // Soft warm-white beach floodlight (#ffe8c8) — zero harsh blue/white glare
+            haloTintData[i * 3] = 0.98;
+            haloTintData[i * 3 + 1] = 0.84;
+            haloTintData[i * 3 + 2] = 0.62;
+            haloScaleData[i] = 1.15;
           } else if (kind === 2) {
             // Secret street entrance warm portal glow
             haloTintData[i * 3] = 1.0;
@@ -9624,12 +9659,12 @@ export class RioWorld3D {
         new THREE.MeshLambertMaterial({
           color: 0xffffff,
           vertexColors: true,
-          emissive: 0x1e1b17,
-          emissiveIntensity: 0.16,
+          emissive: 0x161310,
+          emissiveIntensity: 0.09,
           side: THREE.FrontSide,
         }),
         'orla_palm_trunks',
-        { lightGain: 0.90 }
+        { lightGain: 0.78, heightFade: true, reinhardK: 0.50 }
       )
     );
     const palmFrondMat = this.trackMat(
@@ -9851,7 +9886,8 @@ export class RioWorld3D {
   private applySectorCulling(distanceMeters: number, force: boolean): void {
     // Macro-sector distance culling (ZERO allocations, pure .visible toggle):
     // - Orla fine props visible for s < 2850 m (entire 2.16 km Orla + Mirante + early Niemeyer)
-    // - São Conrado / Joá / Barra close props visible for s > 3400 m (> 1 km ahead of São Conrado, 100% culled across Orla!)
+    // - Mirante/Niemeyer mid-distance props visible for 1250 m < s < 5600 m (> 850 m lead time before Mirante, culled across Ipanema/Leblon)
+    // - São Conrado / Joá / Barra close props & tunnel portals visible for s > 2400 m (100% culled across Orla)
     const showOrlaNear = distanceMeters < 2850;
     if (force || showOrlaNear !== this.lastOrlaNearVisible) {
       this.lastOrlaNearVisible = showOrlaNear;
@@ -9859,7 +9895,14 @@ export class RioWorld3D {
         this.orlaNearObjects[i].visible = showOrlaNear;
       }
     }
-    const showScJoaNear = distanceMeters > 3400;
+    const showMiranteNiemeyer = distanceMeters > 1250 && distanceMeters < 5600;
+    if (force || showMiranteNiemeyer !== this.lastMiranteNiemeyerVisible) {
+      this.lastMiranteNiemeyerVisible = showMiranteNiemeyer;
+      for (let i = 0; i < this.miranteNiemeyerNearObjects.length; i++) {
+        this.miranteNiemeyerNearObjects[i].visible = showMiranteNiemeyer;
+      }
+    }
+    const showScJoaNear = distanceMeters > 2400;
     if (force || showScJoaNear !== this.lastScJoaNearVisible) {
       this.lastScJoaNearVisible = showScJoaNear;
       for (let i = 0; i < this.scJoaBarraNearObjects.length; i++) {
@@ -9887,6 +9930,11 @@ export class RioWorld3D {
     this.group.visible = visible;
   }
 
+  public syncSkyToCamera(camPos: THREE.Vector3): void {
+    // Strictly center sky dome on active camera position (0 allocations -> ZERO far-plane Moon slicing in chase or free-cam!)
+    this.skyCloudDome.position.copy(camPos);
+  }
+
   public update(
     elapsedSec: number,
     distanceMeters: number,
@@ -9897,9 +9945,13 @@ export class RioWorld3D {
     // 0. Macro-sector distance culling (ZERO allocations — pure boolean .visible toggle!)
     this.applySectorCulling(distanceMeters, false);
 
-    // 1. Track camera/player XZ on skyCloudDome (ZERO allocations)
+    // 1. Fallback spline tracking for skyCloudDome (overridden by exact syncSkyToCamera(camera.position) every render frame)
     sampleRioSplineInto(this.updateFrameScratch, clampRioSprintS(distanceMeters));
-    this.skyCloudDome.position.set(this.updateFrameScratch.posX, -140, this.updateFrameScratch.posZ);
+    this.skyCloudDome.position.set(
+      this.updateFrameScratch.posX,
+      this.updateFrameScratch.posY,
+      this.updateFrameScratch.posZ
+    );
 
     // 2. Subtle animated nocturnal ocean & global shader clock (ZERO allocations)
     rioGlobalLightUniforms.uTime.value = elapsedSec;
