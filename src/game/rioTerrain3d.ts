@@ -2611,7 +2611,7 @@ function buildOrlaIpanemaLeblonCrossSection(
     side: THREE.FrontSide,
     fog: true,
   });
-  sandMat.customProgramCacheKey = () => 'rio_beach_sand_v2_a13a';
+  sandMat.customProgramCacheKey = () => 'rio_beach_sand_v2_a13b';
   sandMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
     shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
@@ -2657,28 +2657,34 @@ function buildOrlaIpanemaLeblonCrossSection(
           highp vec2 wpM = mod(wp, 628.3185307);
           highp float rawDist = profU * 44.0;
           highp float shoreDist = 30.0 - rawDist;
-          // Curved organic coastline warp + diagonal rolling surf swash
-          highp float shoreWarp =
-            sin(wpM.x * 0.045 + wpM.y * 0.032) * 1.15 +
-            cos(wpM.x * 0.105 - wpM.y * 0.068) * 0.42;
-          highp float wavePhase = timeS * 0.82 + wpM.x * 0.024 + sin(wpM.x * 0.017) * 1.65;
-          mediump float swashWave = pow(0.5 + 0.5 * sin(float(wavePhase)), 1.45);
-          highp float swashReach = 2.8 + 2.5 * float(swashWave) + shoreWarp;
-          highp float swashEdge = shoreDist - swashReach;
 
-          // Wet sand zone dries slowly behind the receding swash edge
-          mediump float wetSpan = 5.4 + 1.5 * swashWave;
-          outWetMask = 1.0 - smoothstep(-0.4, wetSpan, float(shoreDist - shoreWarp));
-          outSubmerged = smoothstep(0.6, -2.2, float(shoreDist - shoreWarp));
+          // S2-A.13b Organic non-linear coastline warp + propagating wave tongues (kills straight ruler waterline!)
+          highp float sCoast = wpM.x * 0.015 + wpM.y * 0.007;
+          highp float coastWarp =
+            sin(sCoast * 0.9) * 2.2 +
+            sin(sCoast * 2.3 + 1.4) * 1.1 +
+            sin(sCoast * 5.1) * 0.45;
+          highp float waveOsc = sin(sCoast * 1.1 - timeS * 0.95);
+          highp float waveOsc2 = sin(sCoast * 2.4 + timeS * 0.62 + 1.9);
+          highp float washFront = 2.6 + coastWarp + waveOsc * 1.65 + waveOsc2 * 0.45;
+          highp float swashEdge = shoreDist - washFront;
+          mediump float swashWave = clamp(0.5 + 0.5 * float(waveOsc), 0.0, 1.0);
 
-          // Organic lacy foam crest + soft trailing backwash filament
-          mediump float foamNoise =
-            0.55 + 0.45 * sin(float(wpM.x) * 0.52 + float(wpM.y) * 0.39 + float(timeS) * 0.55)
-                        * cos(float(wpM.x) * 1.18 - float(wpM.y) * 0.87);
-          mediump float crest = exp(-pow(float(swashEdge) / 0.58, 2.0));
-          mediump float trail = exp(-pow((float(swashEdge) + 1.25) / 0.90, 2.0)) * 0.32;
-          mediump float foamMask = smoothstep(-2.8, 0.15, float(shoreDist - shoreWarp));
-          outSwashFoam = clamp((crest + trail) * foamMask * clamp(foamNoise + 0.25, 0.0, 1.0) * (0.42 + 0.58 * swashWave), 0.0, 0.92);
+          // Wet sand zone dries slowly behind max swash reach
+          highp float wetReach = 5.4 + coastWarp + 1.35 * float(swashWave);
+          outWetMask = 1.0 - smoothstep(-0.6, max(2.2, float(wetReach)), float(shoreDist));
+          outSubmerged = smoothstep(0.8, -2.4, float(shoreDist - coastWarp * 0.65));
+
+          // Organic lacy foam tongues along advancing & receding wash front (no straight white bar)
+          mediump float foamBreak =
+            0.52 + 0.48 * sin(float(wpM.x) * 0.42 + float(wpM.y) * 0.34 + float(timeS) * 0.55)
+                        * cos(float(wpM.x) * 0.96 - float(wpM.y) * 0.78 - float(timeS) * 0.32);
+          mediump float crestWidth = 0.52 + 0.28 * foamBreak;
+          mediump float crest = exp(-pow(float(swashEdge) / crestWidth, 2.0));
+          mediump float trail = exp(-pow((float(swashEdge) + 1.35) / 0.95, 2.0)) * 0.34 * foamBreak;
+          mediump float secondaryLace = exp(-pow((float(shoreDist - (coastWarp + 0.9 + waveOsc2 * 1.1))) / 0.65, 2.0)) * 0.30;
+          mediump float foamMask = smoothstep(-2.6, 0.2, float(shoreDist - coastWarp * 0.55));
+          outSwashFoam = clamp((crest + trail + secondaryLace) * foamMask * clamp(foamBreak + 0.22, 0.0, 1.0) * (0.45 + 0.55 * swashWave), 0.0, 0.92);
 
           // 2-scale continuous procedural ALU sand ripples + micro-grain (±8%, zero extra texture taps)
           mediump float ripple = sin(float(wpM.x) * 2.6 + float(wpM.y) * 1.3 + sin(float(wpM.y) * 0.55) * 1.4);
@@ -3196,10 +3202,13 @@ function buildOrlaIpanemaLeblonCrossSection(
       return false;
     };
 
-    const isInsideCrosswalkOrBoxZone = (s: number): boolean => {
+    const segmentOverlapsCrosswalkOrBox = (s0: number, s1: number): boolean => {
+      const lo = Math.min(s0, s1);
+      const hi = Math.max(s0, s1);
       for (let i = 0; i < orlaGrid.crossStreets.length; i++) {
         const c = orlaGrid.crossStreets[i];
-        if (s >= c.sMin - 4.2 && s <= c.sMax + 4.2) return true;
+        // Strictly excludes Faixa 1 [c.sMin - 3.7, c.sMin - 0.7], yellow box, Faixa 2 [c.sMax + 0.7, c.sMax + 3.7] + ±0.55 m margin
+        if (hi > c.sMin - 4.25 && lo < c.sMax + 4.25) return true;
       }
       return false;
     };
@@ -3212,8 +3221,7 @@ function buildOrlaIpanemaLeblonCrossSection(
       const b1 = orlaBounds[i + 1];
       const sMid = 0.5 * (f0.s + f1.s);
       const inEdgeOpen = isInsideRightEdgeOpening(sMid);
-      const inCrossZone = isInsideCrosswalkOrBoxZone(sMid);
-      const inMedianOpenOrCanal = isInOrlaIntersectionOrCanal(sMid, 0.5);
+      const inCrossZone = segmentOverlapsCrosswalkOrBox(f0.s, f1.s);
 
       // Continuous outer right & left real curb edge lines ONLY (ZERO squeezed white stripe against central median!)
       if (!inEdgeOpen) {
@@ -3230,9 +3238,9 @@ function buildOrlaIpanemaLeblonCrossSection(
       }
 
       // Beach carriageway (pistaPraia d ∈ [-16.35, -8.05]): 1.90 m beach-curb parking lane [-16.35..-14.45] +
-      // 2 IDENTICAL 3.20 m travel lanes [-14.45..-11.25] & [-11.25..-8.05] (divider at d = -11.25, ZERO stripe squeezed at -8.21!)
+      // 2 IDENTICAL 3.20 m travel lanes [-14.45..-11.25] & [-11.25..-8.05] (clipped cleanly out of every crosswalk!)
       if (sMid < sEnd - 145) {
-        if (!inEdgeOpen) {
+        if (!inEdgeOpen && !inCrossZone) {
           pushWhiteStripe(f0, f1, -14.45, -14.45);
         }
         if (!inCrossZone && Math.floor((f0.s + 1000) / 8.0) % 2 === 0) {
@@ -3953,19 +3961,42 @@ function buildOrlaIpanemaLeblonCrossSection(
       );
     }
 
-    // - 2 Low stone/concrete jetties (molhes) flanking the beach Canal mouth (d ∈ [-76, -24 m], width 3.5 m, y = oceanY + 1.8 m)
-    const jettyBanks: readonly [number, number][] = [
-      [sWater0 - 3.5, sWater0],
-      [sWater1, sWater1 + 3.5],
+    // - S2-A.13b Sculpted Carioca stone/concrete Canal molhes (d ∈ [-64, -24 m]) — wet stone base (#1c2128) +
+    //   illuminated concrete pier walls (#464a52 / #626872) + light parapet guardrail (kills flat black block invading sea!)
+    const colJettyWet = new THREE.Color(0x1c2128);
+    const colJettyUpper = new THREE.Color(0x525760);
+    const colJettyCoping = new THREE.Color(0x747a84);
+    const jettyBanks: readonly { s0: number; s1: number; outerSign: number }[] = [
+      { s0: sWater0 - 3.2, s1: sWater0, outerSign: -1 },
+      { s0: sWater1, s1: sWater1 + 3.2, outerSign: 1 },
     ];
-    for (const [j0, j1] of jettyBanks) {
-      sampleOrlaExtendedFrameInto(fM0, j0);
-      sampleOrlaExtendedFrameInto(fM1, j1);
-      const yBotRel = oceanY - 1.8 - fM0.posY;
-      const yTopRel = oceanY + 1.80 - fM0.posY;
+    for (const jb of jettyBanks) {
+      // Lower wet coastal rock/concrete foundation near waterline (y = oceanY - 1.6 .. oceanY + 0.52 m)
+      sampleOrlaExtendedFrameInto(fM0, jb.s0 - 0.45);
+      sampleOrlaExtendedFrameInto(fM1, jb.s1 + 0.45);
+      const yWetBot = oceanY - 1.6 - fM0.posY;
+      const yWetTop = oceanY + 0.52 - fM0.posY;
       pushColorExtrudedBoxStrip(
-        acc, fM0, fM1, -76.0, -24.0, -76.0, -24.0, yBotRel, yTopRel, yBotRel, yTopRel,
-        colJetty.r, colJetty.g, colJetty.b, true, true
+        acc, fM0, fM1, -65.5, -24.0, -65.5, -24.0, yWetBot, yWetTop, yWetBot, yWetTop,
+        colJettyWet.r, colJettyWet.g, colJettyWet.b, true, true
+      );
+      // Upper Carioca concrete walkway/molhe deck (#525760, y = oceanY + 0.52 .. oceanY + 1.55 m)
+      sampleOrlaExtendedFrameInto(fM0, jb.s0);
+      sampleOrlaExtendedFrameInto(fM1, jb.s1);
+      const yDeckTop = oceanY + 1.55 - fM0.posY;
+      pushColorExtrudedBoxStrip(
+        acc, fM0, fM1, -64.0, -24.0, -64.0, -24.0, yWetTop, yDeckTop, yWetTop, yDeckTop,
+        colJettyUpper.r, colJettyUpper.g, colJettyUpper.b, true, true
+      );
+      // Light coastal coping & low guardrail wall along canal-side rim (y = oceanY + 1.55 .. oceanY + 2.25 m)
+      const railS0 = jb.outerSign < 0 ? jb.s1 - 0.34 : jb.s0;
+      const railS1 = jb.outerSign < 0 ? jb.s1 : jb.s0 + 0.34;
+      sampleOrlaExtendedFrameInto(fM0, railS0);
+      sampleOrlaExtendedFrameInto(fM1, railS1);
+      const yRailTop = oceanY + 2.25 - fM0.posY;
+      pushColorExtrudedBoxStrip(
+        acc, fM0, fM1, -63.5, -24.0, -63.5, -24.0, yDeckTop, yRailTop, yDeckTop, yRailTop,
+        colJettyCoping.r, colJettyCoping.g, colJettyCoping.b, true, true
       );
     }
 

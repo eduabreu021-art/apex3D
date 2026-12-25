@@ -3360,7 +3360,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       }
 
       this.rioWorld.setVisible(true);
-      this.rioWorld.update(state.animTime, effectiveS, this.rioAtmosScratch);
+      const liveShaderTimeSec = (performance.now() * 0.001) % 3600.0;
+      this.rioWorld.update(liveShaderTimeSec, effectiveS, this.rioAtmosScratch);
       return;
     }
 
@@ -4933,8 +4934,9 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       (state.player.nosActive || (this.inspectModeActive && this.inspectNitroActive));
     {
       const dtClamped = Math.max(0.001, Math.min(0.05, state.dt));
-      rioLiveShaderUniforms.uTime.value = state.animTime;
-      rioGlobalLightUniforms.uTime.value = state.animTime;
+      const liveShaderTimeSec = (performance.now() * 0.001) % 3600.0;
+      rioLiveShaderUniforms.uTime.value = liveShaderTimeSec;
+      rioGlobalLightUniforms.uTime.value = liveShaderTimeSec;
       rioLiveShaderUniforms.uCarPos.value.copy(this.playerWorldPos);
       SCRATCH_V3_A.set(0, 0, -1).applyQuaternion(this.playerRoot.quaternion).normalize();
       rioLiveShaderUniforms.uCarFwd.value.copy(SCRATCH_V3_A);

@@ -17,10 +17,10 @@ export const RIO_LIGHT_CONFIG = {
   heightFogDensity: 0.00175,
   heightFogFalloff: 0.024,
   oceanY: -1.35,
-  // Circuit spline extrema [-5315, +4635] x [-1121, +1850] with generous margin (no clipping on Orla/Av.2/Lagoon)
+  // Circuit spline extrema [-5315, +4635] x [-1121, +1850] + full Lagoa Rodrigo de Freitas north shoreline (z ~ -2600)
   worldBoundsMinX: -5440,
   worldBoundsMaxX: 4760,
-  worldBoundsMinZ: -1380,
+  worldBoundsMinZ: -2720,
   worldBoundsMaxZ: 1960,
 } as const;
 

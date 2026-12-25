@@ -6132,15 +6132,15 @@ export class RioWorld3D {
             mediump float landSide = smoothstep(-0.15, 0.65, -dir.z);
             skyCol += mix(vec3(0.035, 0.068, 0.135), vec3(0.095, 0.062, 0.032), landSide) * (horizonBand * 0.42);
 
-            // 2. Fine Circular Pinpoint Stars (radial sub-cell falloff -> ZERO square pixels)
-            if (h > 0.08) {
-              mediump vec2 starCoord = vec2(atan(dir.x, -dir.z) * 72.0, asin(clamp(dir.y, -1.0, 1.0)) * 72.0);
+            // 2. Fine Circular Pinpoint Stars (radial sub-cell falloff above dir.y > 0.16 -> ZERO square pixels)
+            if (h > 0.16) {
+              mediump vec2 starCoord = vec2(atan(dir.x, -dir.z) * 76.0, asin(clamp(dir.y, -1.0, 1.0)) * 76.0);
               mediump vec2 starGrid = floor(starCoord);
               mediump vec2 starLocal = fract(starCoord) - 0.5;
               mediump float starHash = skyHash(starGrid);
-              mediump float starDot = 1.0 - smoothstep(0.04, 0.13, length(starLocal));
-              mediump float starVis = smoothstep(0.986, 0.998, starHash) * starDot * smoothstep(0.08, 0.30, h);
-              skyCol += vec3(0.72, 0.82, 0.98) * (starVis * (0.45 + 0.55 * fract(starHash * 53.7)));
+              mediump float starDot = 1.0 - smoothstep(0.035, 0.12, length(starLocal));
+              mediump float starVis = smoothstep(0.985, 0.998, starHash) * starDot * smoothstep(0.16, 0.34, h);
+              skyCol += vec3(0.76, 0.86, 1.0) * (starVis * (0.48 + 0.52 * fract(starHash * 53.7)));
             }
 
             // 3. Clean Full Circular Moon Disk (#f0f5ff) + Bounded Maria + Atmospheric Corona (ZERO black smudge!)
@@ -6155,22 +6155,29 @@ export class RioWorld3D {
             skyCol += moonGlow;
             skyCol = mix(skyCol, vec3(0.94, 0.96, 1.0) * (1.28 * maria), moonDisk);
 
-            // 4. Readable 3-Octave FBM Coastal Night Clouds (#061020 -> #203b60 linear) + #8ab4df Lunar Silver-Lining
+            // 4. S2-A.13b Readable 3-Octave FBM Coastal Night Clouds (#081326 body -> #355680 moonlit edge -> #a8c8ea silver-lining)
             if (h > -0.02) {
-              mediump float hElev = max(dir.y, 0.05);
-              mediump vec2 cUv = dir.xz / (hElev + 0.18) + vec2(float(uTime) * 0.0020, float(uTime) * 0.0006);
-              mediump float fbmVal = skyFbm3(cUv * 1.32);
-              mediump float cloudDensity = smoothstep(0.38, 0.72, fbmVal)
-                * smoothstep(0.00, 0.14, dir.y)
-                * smoothstep(0.98, 0.52, dir.y);
-              mediump float silverEdge = pow(max(float(sunCos), 0.0), 7.0) * (1.0 - cloudDensity * 0.45);
-              mediump vec3 cloudDark = vec3(0.015, 0.036, 0.078);
-              mediump vec3 cloudMid = vec3(0.058, 0.118, 0.225);
-              mediump vec3 cloudRim = vec3(0.30, 0.48, 0.76);
-              mediump vec3 cloudCol = mix(cloudDark, cloudMid, clamp(fbmVal * 1.15, 0.0, 1.0));
-              cloudCol = mix(cloudCol, cloudRim, clamp(silverEdge * 0.85, 0.0, 1.0));
-              // Blend clouds smoothly without extinguishing Moon disk (zero black occlusion blotch)
-              mediump float cloudBlend = cloudDensity * (0.68 - 0.36 * moonDisk);
+              mediump float hElev = max(dir.y, 0.055);
+              mediump vec2 windDrift = vec2(float(uTime) * 0.0028, float(uTime) * 0.0009);
+              mediump vec2 cUv = dir.xz / (hElev + 0.19) + windDrift;
+              mediump float fbmBase = skyFbm3(cUv * 1.18);
+              mediump float fbmDetail = skyFbm3(cUv * 2.45 - windDrift * 1.4);
+              mediump float fbmVal = fbmBase * 0.72 + fbmDetail * 0.28;
+              mediump float cloudMask = smoothstep(0.36, 0.72, fbmVal)
+                * smoothstep(0.015, 0.16, dir.y)
+                * smoothstep(0.98, 0.46, dir.y);
+              mediump float cloudEdge = smoothstep(0.34, 0.56, fbmVal) * (1.0 - smoothstep(0.56, 0.78, fbmVal));
+              mediump float moonAlign = pow(max(float(sunCos), 0.0), 5.0);
+              mediump float silverEdge = pow(max(float(sunCos), 0.0), 10.0) * (0.45 + 0.55 * cloudEdge);
+              mediump vec3 cloudBody = vec3(0.008, 0.018, 0.044);   // #081326 linear
+              mediump vec3 cloudMid = vec3(0.036, 0.078, 0.155);    // volumetric mid-bank
+              mediump vec3 cloudLit = vec3(0.095, 0.185, 0.335);    // #355680 moonlit edge
+              mediump vec3 cloudSilver = vec3(0.45, 0.65, 0.90);    // #a8c8ea silver lining
+              mediump vec3 cloudCol = mix(cloudBody, cloudMid, smoothstep(0.36, 0.68, fbmVal));
+              cloudCol = mix(cloudCol, cloudLit, clamp(cloudEdge * 0.72 + moonAlign * 0.55, 0.0, 1.0));
+              cloudCol += cloudSilver * clamp(silverEdge * 0.75, 0.0, 0.85);
+              // Blend clouds legibly while keeping Moon disk & corona crisp (zero black occlusion blotch)
+              mediump float cloudBlend = cloudMask * (0.82 - 0.52 * moonDisk);
               skyCol = mix(skyCol, cloudCol, cloudBlend);
             }
 
@@ -6188,7 +6195,7 @@ export class RioWorld3D {
         `,
       })
     );
-    (this.skyCloudMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_sky_night_studio_v4_a13a';
+    (this.skyCloudMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_sky_night_studio_v4_a13b';
     // Radius 3200 m (< camera.far * 0.80 = 3520 m), full sphere -> ZERO far-plane slice or cap edge!
     const cloudDomeGeom = this.trackGeo(new THREE.SphereGeometry(3200, 32, 20));
     this.skyCloudDome = new THREE.Mesh(cloudDomeGeom, this.skyCloudMat);
@@ -7014,6 +7021,9 @@ export class RioWorld3D {
                 worldD = rearD - extD * 0.5;
               }
 
+              // S2-A.13b Reserve rear Leblon Block 11 (behind Ave 2, beside Av. Borges de Medeiros / Canal) for Shopping Leblon + Praça
+              if (!st.isFrontRow0 && blk.id === 11 && worldD >= 125.0) continue;
+
               const rotQuarter = st.rotDir;
               const scaleX = extD;
               const scaleZ = extS;
@@ -7658,6 +7668,113 @@ export class RioWorld3D {
           }
         }
         portariaGlowProto.dispose();
+
+        // S2-A.13b PARQUE JARDIM DE ALAH (pedestrian promenades + stone planters on BOTH banks) + PRAÇA & MARCO ARQUITETÔNICO DO SHOPPING LEBLON (+0 draw calls!)
+        {
+          // 1. Parque Jardim de Alah stone walkways & low curb planters flanking Av. Epitácio Pessoa (-s) & Av. Borges de Medeiros (+s)
+          for (const bankSign of [-1, 1] as const) {
+            sampleOrlaExtendedFrameInto(fB, sCanal + bankSign * 16.5);
+            const bankYaw = headingYawFromFrame(fB);
+            // Continuous stone pedestrian path along Canal bank (d ∈ [20, 232] -> center d = 126, length 212 m)
+            this.dummy.position.set(
+              fB.posX + fB.rightX * 126.0,
+              fB.posY + 0.16,
+              fB.posZ + fB.rightZ * 126.0
+            );
+            this.dummy.rotation.set(0, bankYaw, 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+            const walkG = paintGeomSolidColor(new THREE.BoxGeometry(212.0, 0.14, 3.6), 0x8e8a80);
+            walkG.applyMatrix4(this.dummy.matrix);
+            plinthAndPlanterParts.push(walkG);
+
+            // Low architectural stone benches/planters along park path
+            for (let dBench = 36.0; dBench <= 216.0; dBench += 36.0) {
+              this.dummy.position.set(
+                fB.posX + fB.rightX * dBench,
+                fB.posY + 0.44,
+                fB.posZ + fB.rightZ * dBench
+              );
+              this.dummy.updateMatrix();
+              const benchG = paintGeomSolidColor(new THREE.BoxGeometry(4.6, 0.52, 1.3), 0x6f7378);
+              benchG.applyMatrix4(this.dummy.matrix);
+              plinthAndPlanterParts.push(benchG);
+            }
+          }
+
+          // 2. Praça & Shopping Leblon architectural landmark on reserved Block 11 (s ∈ [1085..1183], d ∈ [129..219])
+          //    Local +X = +d (inland toward Lagoa), Local +Z = -s (east toward Plaza & Canal!)
+          const shopS = 1148.0;
+          const shopD = 174.0;
+          sampleOrlaExtendedFrameInto(fB, shopS);
+          const shopYaw = headingYawFromFrame(fB);
+          const shopBaseY = fB.posY + 0.12;
+          const shopOriginX = fB.posX + fB.rightX * shopD;
+          const shopOriginZ = fB.posZ + fB.rightZ * shopD;
+
+          const pushShopBox = (
+            target: THREE.BufferGeometry[],
+            cx: number, cy: number, cz: number,
+            sx: number, sy: number, sz: number,
+            hex: number
+          ) => {
+            const g = paintGeomSolidColor(new THREE.BoxGeometry(sx, sy, sz), hex);
+            g.translate(cx, cy, cz);
+            this.dummy.position.set(shopOriginX, shopBaseY, shopOriginZ);
+            this.dummy.rotation.set(0, shopYaw, 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+            g.applyMatrix4(this.dummy.matrix);
+            target.push(g);
+          };
+
+          // Stone entry plaza spanning east forecourt (cz ∈ [+35..+62]) & mall apron
+          pushShopBox(plinthAndPlanterParts, 0.0, 0.10, 12.5, 86.0, 0.20, 102.0, 0x9b958b);
+          // Landscaped granite planter islands in east Praça do Shopping Leblon
+          pushShopBox(plinthAndPlanterParts, -22.0, 0.48, 49.0, 16.0, 0.65, 14.0, 0x43573b);
+          pushShopBox(plinthAndPlanterParts, 22.0, 0.48, 49.0, 16.0, 0.65, 14.0, 0x43573b);
+          pushShopBox(plinthAndPlanterParts, 0.0, 0.36, 49.0, 12.0, 0.42, 10.0, 0x6b7f8c); // reflecting fountain basin
+
+          // Main 4-story wide commercial mass (76 m × 70 m × 20.5 m) in travertine stone & dark granite base
+          pushShopBox(plinthAndPlanterParts, 0.0, 2.6, 0.0, 76.0, 5.2, 70.0, 0x5c5b58);
+          pushShopBox(plinthAndPlanterParts, 0.0, 12.6, 0.0, 74.0, 15.2, 68.0, 0x948d81);
+          // Stepped roof cornice & parapet (y = 20.2..21.4 m)
+          pushShopBox(plinthAndPlanterParts, 0.0, 20.8, 0.0, 76.2, 1.2, 70.2, 0x625e57);
+          // Iconic central recessed glass skylight atrium pavilion rising to 24.4 m
+          pushShopBox(plinthAndPlanterParts, 0.0, 22.6, 0.0, 38.0, 3.6, 36.0, 0x3b4e63);
+          pushShopBox(plinthAndPlanterParts, 0.0, 24.5, 0.0, 39.2, 0.45, 37.2, 0x727880);
+          // Wide cantilevered porte-cochère entrance canopy facing East Praça (+Z) & Av. Ataulfo de Paiva (-X)
+          pushShopBox(plinthAndPlanterParts, 0.0, 6.2, 37.2, 34.0, 0.9, 6.2, 0x4a4f57);
+          pushShopBox(plinthAndPlanterParts, -40.2, 6.0, 0.0, 5.4, 0.85, 30.0, 0x4a4f57);
+          // Architectural vertical limestone fins framing main entrance
+          pushShopBox(plinthAndPlanterParts, -18.5, 10.4, 34.4, 2.2, 20.4, 1.8, 0xa8a196);
+          pushShopBox(plinthAndPlanterParts, 18.5, 10.4, 34.4, 2.2, 20.4, 1.8, 0xa8a196);
+
+          // Warm glazed curtain-wall ribbons & illuminated skylight glow (merged into orlaWarmGlowParts -> +0 draw calls!)
+          // East Plaza grand glass facade (+Z)
+          pushShopBox(orlaWarmGlowParts, 0.0, 3.0, 35.15, 30.0, 4.2, 0.25, 0xffd494);
+          pushShopBox(orlaWarmGlowParts, 0.0, 9.6, 34.15, 58.0, 2.6, 0.25, 0xffcf88);
+          pushShopBox(orlaWarmGlowParts, 0.0, 15.2, 34.15, 58.0, 2.6, 0.25, 0xffd89c);
+          // South Av. Ataulfo de Paiva storefront & gallery ribbons (-X)
+          pushShopBox(orlaWarmGlowParts, -38.15, 3.0, 0.0, 0.25, 4.0, 54.0, 0xffd28e);
+          pushShopBox(orlaWarmGlowParts, -37.15, 10.0, 0.0, 0.25, 2.5, 58.0, 0xffcb82);
+          pushShopBox(orlaWarmGlowParts, -37.15, 15.4, 0.0, 0.25, 2.5, 58.0, 0xffd698);
+          // North Lagoa-facing gallery band (+X) & skylight lantern glow
+          pushShopBox(orlaWarmGlowParts, 37.15, 12.4, 0.0, 0.25, 3.2, 54.0, 0xffcc84);
+          pushShopBox(orlaWarmGlowParts, 0.0, 22.8, 18.15, 34.0, 2.2, 0.25, 0xffe0ad);
+          pushShopBox(orlaWarmGlowParts, -19.15, 22.8, 0.0, 0.25, 2.2, 32.0, 0xffe0ad);
+
+          // Register warm plaza & storefront lights in global 2D lightmap (0 PointLight)
+          for (const lp of [
+            { s: 1098.0, d: 152.0 },
+            { s: 1098.0, d: 196.0 },
+            { s: 1148.0, d: 131.0 },
+            { s: 1148.0, d: 217.0 },
+          ]) {
+            sampleOrlaExtendedFrameInto(fB, lp.s);
+            registerWorldLight(fB.posX + fB.rightX * lp.d, fB.posZ + fB.rightZ * lp.d, 38.0, 0.72, 2);
+          }
+        }
 
         for (let pi = 0; pi < rooftopPoolMats.length; pi++) {
           const poolG = orlaRooftopPoolGeom.clone();
@@ -8439,6 +8556,24 @@ export class RioWorld3D {
           amMats.push(this.dummy.matrix.clone());
         }
       }
+      // S2-A.13b Lush amendoeiras framing Praça do Shopping Leblon (east forecourt s ∈ [1089..1106], d ∈ [138..210], +0 draw calls!)
+      for (const treePt of [
+        { s: 1090.0, d: 142.0 }, { s: 1090.0, d: 158.0 }, { s: 1090.0, d: 190.0 }, { s: 1090.0, d: 206.0 },
+        { s: 1104.0, d: 142.0 }, { s: 1104.0, d: 158.0 }, { s: 1104.0, d: 190.0 }, { s: 1104.0, d: 206.0 },
+        { s: 1097.0, d: 134.0 }, { s: 1097.0, d: 214.0 },
+      ]) {
+        sampleOrlaExtendedFrameInto(fB, treePt.s);
+        const sc = 1.05 + hash01(treePt.s * 0.73 + treePt.d * 1.19) * 0.26;
+        this.dummy.position.set(
+          fB.posX + fB.rightX * treePt.d,
+          fB.posY + 0.22,
+          fB.posZ + fB.rightZ * treePt.d
+        );
+        this.dummy.rotation.set(0, hash01(treePt.s + treePt.d) * Math.PI * 2, 0);
+        this.dummy.scale.set(sc, sc * 0.94, sc);
+        this.dummy.updateMatrix();
+        amMats.push(this.dummy.matrix.clone());
+      }
 
       // Wooded Cross-Street Outer Sidewalks STRICTLY at s = c.sMin - 1.6 m & s = c.sMax + 1.6 m (ZERO tree inside 16 m roadway!)
       for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
@@ -8656,7 +8791,8 @@ export class RioWorld3D {
       // 15f & 15g. CANTILEVER TRAFFIC LIGHTS ON BOTH CARRIAGEWAYS + GLOBAL LIGHTMAP EMITTERS (ORLA + AV.2 + CROSS-STREETS + SECRET STREETS + 18 BEACH FLOODLIGHT TOWERS -> +0 DRAW CALLS!)
       //            100% driven by Single Source of Truth getOrlaUrbanGrid()! ZERO rioOrlaLampPools / ZERO 1D lookup!
       const orlaStreetPoleParts: THREE.BufferGeometry[] = [];
-      const orlaBulbHalos: Array<{ pos: THREE.Vector3; kind: 0 | 1 | 2 }> = [];
+      // kind: 0 = street sodium amber, 1 = beach floodlight warm-white, 2 = secret street entrance pole, 3 = Lagoa opposite shoreline necklace
+      const orlaBulbHalos: Array<{ pos: THREE.Vector3; kind: 0 | 1 | 2 | 3 }> = [];
       const orlaLampConeMats: THREE.Matrix4[] = [];
       const haloPosTmp = new THREE.Vector3();
 
@@ -8829,16 +8965,14 @@ export class RioWorld3D {
         mbClone.applyMatrix4(this.dummy.matrix);
         orlaWarmGlowParts.push(mbClone);
 
-        // Vertical Fresnel light cones + warm luminaire halos + global 2D lightmap registration (dArm = -8.20 / -5.10 m)
+        // S2-A.13b 1:1 Luminaire-locked halos & Fresnel cones (exact matrix transform of medBulbProto center (±1.55, 7.505, 0) -> 0.000 m error!)
         for (const armDir of [-1, 1] as const) {
-          const dArm = MEDIAN_CENTER_D + armDir * RIO_SCENE_CONFIG.lighting.medianLampArmOffsetM;
-          const lumX = fB.posX + fB.rightX * dArm;
-          const lumZ = fB.posZ + fB.rightZ * dArm;
-          orlaBulbHalos.push({ pos: new THREE.Vector3(lumX, fB.posY + 7.52, lumZ), kind: 0 });
-          registerWorldLight(lumX, lumZ, 25.5, 0.72, 0);
+          haloPosTmp.set(armDir * RIO_SCENE_CONFIG.lighting.medianLampArmOffsetM, 7.505, 0).applyMatrix4(this.dummy.matrix);
+          orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 0 });
+          registerWorldLight(haloPosTmp.x, haloPosTmp.z, 25.5, 0.72, 0);
 
-          coneTopPos.set(lumX, fB.posY + 7.55, lumZ);
-          coneBotPos.set(lumX, fB.posY + 0.60, lumZ);
+          coneTopPos.copy(haloPosTmp);
+          coneBotPos.set(haloPosTmp.x, fB.posY + 0.60, haloPosTmp.z);
           coneAxisX.set(rx, 0, rz);
           coneAxisZ.set(tx, 0, tz);
           coneAxisY.subVectors(coneTopPos, coneBotPos).divideScalar(CONE_HEIGHT_M);
@@ -8854,7 +8988,7 @@ export class RioWorld3D {
       medPoleProto.dispose();
       medBulbProto.dispose();
 
-      // S2-A.12 Warm-lit single-arm lampposts on ALL cross-streets (every ~26 m across Orla -> Lagoa), secret streets & Ave 2
+      // S2-A.13b Warm-lit single-arm lampposts on ALL cross-streets (d = 16..232 m), Ave 2, 3rd Parallel / Lagoa marginal, Canal bridge/banks/molhes (+0 draw calls!)
       {
         const csShaft = new THREE.CylinderGeometry(0.055, 0.08, 7.2, 5, 1, true);
         csShaft.translate(0, 3.6, 0);
@@ -8866,53 +9000,69 @@ export class RioWorld3D {
         ]);
         const csBulbProto = makeLuminaireBoxNoTop(-0.11, 0.11, 7.01, 7.11, 1.16, 1.60, RIO_SCENE_CONFIG.lighting.lampBulbHex);
 
-        // Full cross-street lighting (~26 m spacing on both sides of Ave 2 up to Lagoa margin)
-        const crossStreetPoleD: readonly number[] = [24.0, 50.0, 76.0, 100.0, 134.0, 160.0, 186.0, 212.0];
+        const emitSingleArmPole = (
+          wx: number, wy: number, wz: number, yaw: number,
+          haloKind: 0 | 2, lightRadius: number, lightIntensity: number, lightType: 0 | 2
+        ) => {
+          this.dummy.position.set(wx, wy, wz);
+          this.dummy.rotation.set(0, yaw, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+
+          const pClone = csPoleProto.clone();
+          pClone.applyMatrix4(this.dummy.matrix);
+          orlaStreetPoleParts.push(pClone);
+
+          const bClone = csBulbProto.clone();
+          bClone.applyMatrix4(this.dummy.matrix);
+          orlaWarmGlowParts.push(bClone);
+
+          haloPosTmp.set(0, 7.06, 1.38).applyMatrix4(this.dummy.matrix);
+          orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: haloKind });
+          registerWorldLight(haloPosTmp.x, haloPosTmp.z, lightRadius, lightIntensity, lightType);
+        };
+
+        // 1. Full cross-street lighting strictly on sidewalks (d = 16..232 m up to Lagoa marginal)
+        const crossStreetPoleD: readonly number[] = [16.0, 42.0, 68.0, 94.0, 134.0, 160.0, 186.0, 212.0, 232.0];
         for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
           const c = orlaGrid.crossStreets[ci];
-          const csYawBase = (() => {
-            sampleOrlaExtendedFrameInto(fB, c.sCenter);
-            return headingYawFromFrame(fB);
-          })();
+          sampleOrlaExtendedFrameInto(fB, c.sCenter);
+          const csYawBase = headingYawFromFrame(fB);
           for (let di = 0; di < crossStreetPoleD.length; di++) {
             const dP = crossStreetPoleD[di];
             const useLeftSide = (di + ci) % 2 === 0;
-            const sP = useLeftSide ? c.sMin - 1.5 : c.sMax + 1.5;
+            const sP = useLeftSide ? c.sMin - 1.55 : c.sMax + 1.55;
             const csYaw = csYawBase + (useLeftSide ? Math.PI : 0);
             sampleOrlaExtendedFrameInto(fB, sP);
-            this.dummy.position.set(
+            emitSingleArmPole(
               fB.posX + fB.rightX * dP,
               fB.posY + 0.15,
-              fB.posZ + fB.rightZ * dP
+              fB.posZ + fB.rightZ * dP,
+              csYaw,
+              0,
+              25.5,
+              0.70,
+              0
             );
-            this.dummy.rotation.set(0, csYaw, 0);
-            this.dummy.scale.set(1, 1, 1);
-            this.dummy.updateMatrix();
-
-            const pClone = csPoleProto.clone();
-            pClone.applyMatrix4(this.dummy.matrix);
-            orlaStreetPoleParts.push(pClone);
-
-            const bClone = csBulbProto.clone();
-            bClone.applyMatrix4(this.dummy.matrix);
-            orlaWarmGlowParts.push(bClone);
-
-            haloPosTmp.set(0, 7.06, 1.38).applyMatrix4(this.dummy.matrix);
-            orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 0 });
-            registerWorldLight(haloPosTmp.x, haloPosTmp.z, 25.0, 0.68, 0);
           }
 
-          // Hidden/secret Rush street warm entrance portal highlights (3 m inside barrier opening + opposite curb)
+          // Secret Rush street warm entrance lamppost strictly on sidewalk curb (replaces floating mid-air orb!)
           if (c.isSecretRushGap) {
-            sampleOrlaExtendedFrameInto(fB, c.sCenter - 1.45);
-            const entX = fB.posX + fB.rightX * 12.2;
-            const entZ = fB.posZ + fB.rightZ * 12.2;
-            registerWorldLight(entX, entZ, 26.0, 0.76, 2);
-            orlaBulbHalos.push({ pos: new THREE.Vector3(entX, fB.posY + 2.4, entZ), kind: 2 });
+            sampleOrlaExtendedFrameInto(fB, c.sMin - 1.55);
+            emitSingleArmPole(
+              fB.posX + fB.rightX * 12.2,
+              fB.posY + 0.15,
+              fB.posZ + fB.rightZ * 12.2,
+              csYawBase + Math.PI,
+              2,
+              26.0,
+              0.76,
+              2
+            );
           }
         }
 
-        // S2-A.11b Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva) alternating lampposts
+        // 2. Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva) alternating lampposts along 100% of blocks
         for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
           const blk = orlaGrid.blocks[bi];
           const p0 = blk.sStart + 10.0;
@@ -8927,26 +9077,78 @@ export class RioWorld3D {
             const av2Pole = (bi + pk) % 2 === 0
               ? { d: RIO_SCENE_CONFIG.orlaGrid.ave2PoleSouthD, yawOff: Math.PI * 0.5 }
               : { d: RIO_SCENE_CONFIG.orlaGrid.ave2PoleNorthD, yawOff: -Math.PI * 0.5 };
-            this.dummy.position.set(
+            emitSingleArmPole(
               fB.posX + fB.rightX * av2Pole.d,
               fB.posY + 0.14,
-              fB.posZ + fB.rightZ * av2Pole.d
+              fB.posZ + fB.rightZ * av2Pole.d,
+              baseYaw + av2Pole.yawOff,
+              0,
+              25.5,
+              0.72,
+              0
             );
-            this.dummy.rotation.set(0, baseYaw + av2Pole.yawOff, 0);
-            this.dummy.scale.set(1, 1, 1);
-            this.dummy.updateMatrix();
+          }
+        }
 
-            const pClone = csPoleProto.clone();
-            pClone.applyMatrix4(this.dummy.matrix);
-            orlaStreetPoleParts.push(pClone);
+        // 3. 3rd Parallel / Lagoa Marginal (Av. Epitácio Pessoa / Borges de Medeiros south margin d = 233.5 m)
+        for (let sLag = ORLA_ROAD_EAST_MIN_S + 22.0; sLag <= sOrlaEnd - ORLA_URBAN_MAX_S_OFFSET - 18.0; sLag += 44.0) {
+          if (Math.abs(sLag - sCanal) < 28.0) continue;
+          sampleOrlaExtendedFrameInto(fB, sLag);
+          emitSingleArmPole(
+            fB.posX + fB.rightX * 233.5,
+            fB.posY + 0.14,
+            fB.posZ + fB.rightZ * 233.5,
+            headingYawFromFrame(fB) - Math.PI * 0.5,
+            0,
+            28.0,
+            0.70,
+            0
+          );
+        }
 
-            const bClone = csBulbProto.clone();
-            bClone.applyMatrix4(this.dummy.matrix);
-            orlaWarmGlowParts.push(bClone);
-
-            haloPosTmp.set(0, 7.06, 1.38).applyMatrix4(this.dummy.matrix);
-            orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 0 });
-            registerWorldLight(haloPosTmp.x, haloPosTmp.z, 25.5, 0.72, 0);
+        // 4. Canal do Jardim de Alah Bridge + Both Park Banks (Av. Epitácio Pessoa & Av. Borges de Medeiros) + Both Beach Molhes
+        for (const bankSign of [-1, 1] as const) {
+          // Bridge parapets (d = -19.5 m seaward & d = +5.5 m landward)
+          for (const dBridge of [-19.5, 5.5] as const) {
+            sampleOrlaExtendedFrameInto(fB, sCanal + bankSign * 12.6);
+            emitSingleArmPole(
+              fB.posX + fB.rightX * dBridge,
+              fB.posY + 0.24,
+              fB.posZ + fB.rightZ * dBridge,
+              headingYawFromFrame(fB) + (bankSign < 0 ? Math.PI : 0),
+              0,
+              26.0,
+              0.74,
+              0
+            );
+          }
+          // Both Canal park banks from Orla inland to Lagoa mouth (d = 24..248 m)
+          for (let dBank = 24.0; dBank <= 248.0; dBank += 32.0) {
+            sampleOrlaExtendedFrameInto(fB, sCanal + bankSign * 19.2);
+            emitSingleArmPole(
+              fB.posX + fB.rightX * dBank,
+              fB.posY + 0.16,
+              fB.posZ + fB.rightZ * dBank,
+              headingYawFromFrame(fB) + (bankSign < 0 ? Math.PI : 0),
+              0,
+              27.5,
+              0.68,
+              0
+            );
+          }
+          // Sculpted stone/concrete beach molhes projecting seaward (d = -34 m & -52 m)
+          for (const dMolhe of [-34.0, -52.0] as const) {
+            sampleOrlaExtendedFrameInto(fB, sCanal + bankSign * (ORLA_CANAL_WATER_HALF_W + 1.8));
+            emitSingleArmPole(
+              fB.posX + fB.rightX * dMolhe,
+              OCEAN_Y + 2.32,
+              fB.posZ + fB.rightZ * dMolhe,
+              headingYawFromFrame(fB) + (bankSign < 0 ? Math.PI : 0),
+              0,
+              24.0,
+              0.64,
+              0
+            );
           }
         }
 
@@ -9108,7 +9310,194 @@ export class RioWorld3D {
         this.orlaNearObjects.push(wgMesh);
       }
 
-      // S2-A.12 Radial luminaire & beach floodlight halos (1 InstancedMesh billboard, pushed 0.18 m toward camera)
+      // S2-A.13b BARREIRA VISUAL DA MARGEM OPOSTA DA LAGOA RODRIGO DE FREITAS (1 único HLOD merged Uint16Array, +1 draw call!)
+      // - Envolve margens Norte (Lagoa / Jardim Botânico), Leste (Fonte da Saudade) e Oeste (Gávea / Jockey)
+      // - 100% aprumado verticalmente (0,1,0), saia/base estritamente enterrada em yBase = OCEAN_Y - 6.0 (-7.35 m <= yAgua - 5.0 m)
+      // - Colar de Luzes da Orla da Lagoa injetado em orlaBulbHalos (kind: 3, +0 draw calls!) + uWorldLightMap
+      {
+        const lagoaSMin = -210.0;
+        const lagoaSMax = sOrlaEnd - 60.0;
+        const lagoaSCenter = 0.5 * (lagoaSMin + lagoaSMax);
+        const fLagRef = createRioSplineFrame();
+        sampleOrlaExtendedFrameInto(fLagRef, lagoaSCenter);
+        const lagYaw = headingYawFromFrame(fLagRef);
+        const lTx = fLagRef.tangentX;
+        const lTz = fLagRef.tangentZ;
+        const lRx = fLagRef.rightX;
+        const lRz = fLagRef.rightZ;
+
+        const evalNorthShoreD = (u: number): number =>
+          1390.0
+          + Math.sin(u * Math.PI) * 110.0
+          + Math.sin(u * Math.PI * 3.0 + 0.5) * 45.0
+          - Math.pow(Math.max(0, (0.24 - u) / 0.24), 2) * 160.0
+          - Math.pow(Math.max(0, (u - 0.80) / 0.20), 2) * 140.0;
+
+        const hlodParts: THREE.BufferGeometry[] = [];
+        const yBaseBuried = OCEAN_Y - 6.0; // -7.35 m <= yAgua (-1.07 m) - 5.0 m (-6.07 m)!
+        const shorePalette = [0x6e6a64, 0x5c6470, 0x7a7369, 0x4f5a68, 0x847a6e, 0x58606a];
+
+        const pushSkylineBldg = (
+          wx: number, wz: number,
+          wS: number, wD: number, hTop: number,
+          yaw: number, colorHex: number
+        ) => {
+          const totalH = hTop - yBaseBuried;
+          const g = paintGeomSolidColor(new THREE.BoxGeometry(wD, totalH, wS), colorHex);
+          g.translate(0, yBaseBuried + totalH * 0.5, 0);
+          this.dummy.position.set(wx, 0, wz);
+          this.dummy.rotation.set(0, yaw, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          g.applyMatrix4(this.dummy.matrix);
+          hlodParts.push(g);
+        };
+
+        // 1. North Rim (Lagoa / Jardim Botânico / Humaitá — 64 waterfront + 36 rear stepped silhouettes)
+        const northCount = 64;
+        for (let i = 0; i < northCount; i++) {
+          const u = i / (northCount - 1);
+          const sLoc = (lagoaSMin + (lagoaSMax - lagoaSMin) * u) - lagoaSCenter;
+          const dShore = evalNorthShoreD(u);
+          const dBuild = dShore + 22.0 + (hash01(i * 3.17) - 0.5) * 12.0;
+          const wx = fLagRef.posX + lTx * sLoc + lRx * dBuild;
+          const wz = fLagRef.posZ + lTz * sLoc + lRz * dBuild;
+          const wS = 26.0 + hash01(i * 5.23) * 16.0;
+          const wD = 18.0 + hash01(i * 7.41) * 12.0;
+          const hTop = OCEAN_Y + 15.0 + hash01(i * 11.13) * 21.0; // 15..36 m varied Carioca skyline
+          pushSkylineBldg(wx, wz, wS, wD, hTop, lagYaw + (hash01(i * 2.9) - 0.5) * 0.14, shorePalette[i % shorePalette.length]);
+
+          // Second rear backdrop tier every 2nd slot for deep urban silhouette without horizon gaps
+          if (i % 2 === 0) {
+            const dRear = dShore + 56.0 + hash01(i * 4.71) * 18.0;
+            const rWx = fLagRef.posX + lTx * (sLoc + 8.0) + lRx * dRear;
+            const rWz = fLagRef.posZ + lTz * (sLoc + 8.0) + lRz * dRear;
+            pushSkylineBldg(
+              rWx, rWz,
+              32.0 + hash01(i * 8.1) * 18.0,
+              22.0 + hash01(i * 6.3) * 12.0,
+              OCEAN_Y + 24.0 + hash01(i * 9.7) * 22.0,
+              lagYaw,
+              shorePalette[(i + 2) % shorePalette.length]
+            );
+          }
+
+          // Colar de Luzes da Margem Oposta da Lagoa (warm golden sodium beads + global lightmap reflection!)
+          if (i % 2 === 0) {
+            const dLamp = dShore + 6.5;
+            const lx = fLagRef.posX + lTx * sLoc + lRx * dLamp;
+            const lz = fLagRef.posZ + lTz * sLoc + lRz * dLamp;
+            orlaBulbHalos.push({ pos: new THREE.Vector3(lx, OCEAN_Y + 7.4, lz), kind: 3 });
+            registerWorldLight(lx, lz, 58.0, 0.56, 0);
+          }
+        }
+
+        // 2. East Flank (Fonte da Saudade / Corte do Cantagalo) & West Flank (Gávea / Jardim Botânico)
+        for (const flank of [
+          { sEdge: lagoaSMin - 18.0, sDir: -1, uEdge: 0.0 },
+          { sEdge: lagoaSMax + 18.0, sDir: 1, uEdge: 1.0 },
+        ]) {
+          const dEnd = evalNorthShoreD(flank.uEdge) + 14.0;
+          const dStart = 320.0;
+          const flankCount = 24;
+          for (let j = 0; j < flankCount; j++) {
+            const t = j / (flankCount - 1);
+            const dPos = dStart + (dEnd - dStart) * t;
+            const sLoc = (flank.sEdge + flank.sDir * (12.0 + hash01(j * 6.7 + flank.uEdge * 13.0) * 16.0)) - lagoaSCenter;
+            const wx = fLagRef.posX + lTx * sLoc + lRx * dPos;
+            const wz = fLagRef.posZ + lTz * sLoc + lRz * dPos;
+            pushSkylineBldg(
+              wx, wz,
+              24.0 + hash01(j * 4.3) * 14.0,
+              32.0 + hash01(j * 8.9) * 16.0,
+              OCEAN_Y + 14.0 + hash01(j * 10.1 + flank.uEdge * 5.0) * 20.0,
+              lagYaw,
+              shorePalette[(j + 1) % shorePalette.length]
+            );
+            if (j % 2 === 0) {
+              const sLamp = (flank.sEdge - flank.sDir * 6.0) - lagoaSCenter;
+              const lx = fLagRef.posX + lTx * sLamp + lRx * dPos;
+              const lz = fLagRef.posZ + lTz * sLamp + lRz * dPos;
+              orlaBulbHalos.push({ pos: new THREE.Vector3(lx, OCEAN_Y + 7.2, lz), kind: 3 });
+              registerWorldLight(lx, lz, 54.0, 0.50, 0);
+            }
+          }
+        }
+
+        const lagoaShoreGeom = this.trackGeo(mergeSimpleGeometriesUint16(hlodParts));
+        const lagoaShoreMat = this.trackMat(
+          new THREE.ShaderMaterial({
+            side: THREE.FrontSide,
+            uniforms: {
+              uHeightFogColor: rioGlobalLightUniforms.uHeightFogColor,
+              uHeightFogDensity: rioGlobalLightUniforms.uHeightFogDensity,
+              uHeightFogFalloff: rioGlobalLightUniforms.uHeightFogFalloff,
+              uOceanY: rioGlobalLightUniforms.uOceanY,
+              uMoonDir: rioGlobalLightUniforms.uMoonDir,
+            },
+            vertexShader: `
+              attribute vec3 color;
+              varying highp vec3 vWorldPos;
+              varying mediump vec3 vWorldNormal;
+              varying mediump vec3 vBaseCol;
+              void main() {
+                highp vec4 wp = modelMatrix * vec4(position, 1.0);
+                vWorldPos = wp.xyz;
+                vWorldNormal = normalize(mat3(modelMatrix) * normal);
+                vBaseCol = color;
+                gl_Position = projectionMatrix * viewMatrix * wp;
+              }
+            `,
+            fragmentShader: `
+              precision highp float;
+              uniform mediump vec3 uMoonDir;
+              varying highp vec3 vWorldPos;
+              varying mediump vec3 vWorldNormal;
+              varying mediump vec3 vBaseCol;
+              ${getHeightFogGLSL()}
+              mediump float winHash(vec2 p) {
+                return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+              }
+              void main() {
+                mediump vec3 N = normalize(vWorldNormal);
+                mediump float moonNdl = max(dot(N, normalize(uMoonDir)), 0.0);
+                // Base architectural concrete/glass mass under nocturnal moonlight (ZERO pure black)
+                mediump vec3 col = vBaseCol * (0.14 + 0.24 * moonNdl + 0.08 * max(N.y, 0.0));
+                // Procedural night-skyline apartment windows on vertical facades above waterfront quay
+                mediump float isFacade = 1.0 - smoothstep(0.45, 0.72, abs(N.y));
+                mediump float aboveQuay = smoothstep(0.8, 3.2, vWorldPos.y);
+                if (isFacade > 0.05 && aboveQuay > 0.05) {
+                  mediump float horizCoord = abs(N.x) > abs(N.z) ? vWorldPos.z : vWorldPos.x;
+                  mediump vec2 winGrid = vec2(horizCoord * 0.28, vWorldPos.y * 0.34);
+                  mediump vec2 cellId = floor(winGrid);
+                  mediump vec2 cellUv = fract(winGrid);
+                  mediump float pane = step(0.18, cellUv.x) * step(cellUv.x, 0.82) * step(0.24, cellUv.y) * step(cellUv.y, 0.76);
+                  mediump float litRand = winHash(cellId);
+                  mediump float litOn = smoothstep(0.64, 0.72, litRand);
+                  mediump vec3 warmWin = mix(vec3(1.0, 0.68, 0.30), vec3(0.76, 0.88, 1.0), step(0.92, litRand));
+                  col += warmWin * (pane * litOn * isFacade * aboveQuay * 0.72);
+                }
+                // Warm waterfront quay bounce near Lagoa shoreline
+                mediump float quayBounce = exp(-max(vWorldPos.y + 1.2, 0.0) * 0.28) * 0.22;
+                col += vec3(0.95, 0.56, 0.20) * quayBounce * isFacade;
+                // Seamless atmospheric marine height-fog integration
+                mediump float fogF = rioEvalHeightFogFactor(vWorldPos);
+                col = mix(col, uHeightFogColor, fogF * 0.86);
+                gl_FragColor = vec4(col, 1.0);
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
+              }
+            `,
+          })
+        );
+        (lagoaShoreMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_lagoa_opposite_shoreline_hlod_v1';
+        const lagoaShoreMesh = new THREE.Mesh(lagoaShoreGeom, lagoaShoreMat);
+        lagoaShoreMesh.name = 'rioLagoaOppositeShorelineHLOD';
+        lagoaShoreMesh.frustumCulled = true;
+        this.group.add(lagoaShoreMesh);
+      }
+
+      // S2-A.13b Radial luminaire, beach floodlight & Lagoa shoreline necklace halos (1 InstancedMesh billboard, 0.06 m camera push -> <= 0.05 m alignment!)
       if (orlaBulbHalos.length > 0) {
         const haloGeom = this.trackGeo(new THREE.PlaneGeometry(2.2, 2.2));
         const haloTintData = new Float32Array(orlaBulbHalos.length * 3);
@@ -9122,11 +9511,17 @@ export class RioWorld3D {
             haloTintData[i * 3 + 2] = 0.62;
             haloScaleData[i] = 1.15;
           } else if (kind === 2) {
-            // Secret street entrance warm portal glow
+            // Secret street entrance lamppost warm amber glow
             haloTintData[i * 3] = 1.0;
             haloTintData[i * 3 + 1] = 0.68;
             haloTintData[i * 3 + 2] = 0.24;
-            haloScaleData[i] = 1.35;
+            haloScaleData[i] = 1.18;
+          } else if (kind === 3) {
+            // Distant Lagoa opposite shoreline necklace bead (aHaloScale > 2.0 enables far visibility out to 3200 m!)
+            haloTintData[i * 3] = 1.0;
+            haloTintData[i * 3 + 1] = 0.62;
+            haloTintData[i * 3 + 2] = 0.22;
+            haloScaleData[i] = 5.4;
           } else {
             // Street sodium amber
             haloTintData[i * 3] = RIO_SCENE_CONFIG.lighting.lampHaloOuterLinear[0];
@@ -9151,16 +9546,18 @@ export class RioWorld3D {
               varying vec2 vUv;
               varying highp float vCamDist;
               varying mediump vec3 vHaloTint;
+              varying mediump float vIsFarNecklace;
               void main() {
                 vUv = uv;
                 vHaloTint = aHaloTint;
+                vIsFarNecklace = step(2.5, aHaloScale);
                 highp vec4 localCenter = vec4(0.0, 0.0, 0.0, 1.0);
                 #ifdef USE_INSTANCING
                   localCenter = instanceMatrix * localCenter;
                 #endif
                 highp vec3 centerW = (modelMatrix * localCenter).xyz;
                 highp vec3 toCam = normalize(cameraPosition - centerW);
-                centerW += toCam * 0.18;
+                centerW += toCam * 0.06;
                 mediump vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
                 mediump vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
                 highp vec3 worldPos = centerW + (camRight * position.x + camUp * position.y) * aHaloScale;
@@ -9172,13 +9569,16 @@ export class RioWorld3D {
               varying vec2 vUv;
               varying highp float vCamDist;
               varying mediump vec3 vHaloTint;
+              varying mediump float vIsFarNecklace;
               void main() {
                 mediump vec2 uvc = (vUv - 0.5) * 2.0;
                 mediump float r = length(uvc);
                 mediump float r2 = dot(uvc, uvc);
                 mediump float edgeMask = smoothstep(1.0, 0.55, r);
                 mediump vec3 col = ${formatGlslVec3(RIO_SCENE_CONFIG.lighting.lampHaloCoreLinear, 2)} * exp(-r2 * 18.0) + vHaloTint * exp(-r2 * 4.2) * 0.58;
-                mediump float distFade = smoothstep(2.0, 8.0, float(vCamDist)) * smoothstep(280.0, 160.0, float(vCamDist));
+                mediump float nearFade = smoothstep(2.0, 8.0, float(vCamDist)) * smoothstep(280.0, 160.0, float(vCamDist));
+                mediump float farFade = smoothstep(60.0, 180.0, float(vCamDist)) * smoothstep(3200.0, 2100.0, float(vCamDist)) * 0.88;
+                mediump float distFade = mix(nearFade, farFade, vIsFarNecklace);
                 gl_FragColor = vec4(col * edgeMask * distFade * 0.85, 1.0);
               }
             `,
