@@ -344,31 +344,56 @@ transformed += normalize(objectNormal) * (${offset.toFixed(4)} / outlineModelSca
 }
 
 function createDarkShowroomPMREM(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
-  // Dark nocturnal automotive studio IBL baked ONCE offline via PMREMGenerator (zero per-frame cost):
-  // Near-black #060911 enclosure with ONLY 2 narrow soft overhead ceiling strips (#9bb8d8).
+  // Nocturnal automotive studio + coastal horizon IBL baked ONCE offline via PMREMGenerator (zero per-frame cost).
+  // Applied EXCLUSIVELY to car materials (scene.environment stays null so garage walls/floor keep high-contrast dark mood).
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x060911);
+  envScene.background = new THREE.Color(0x0b1220);
 
   const boxGeo = new THREE.BoxGeometry(24, 14, 24);
-  const boxMat = new THREE.MeshBasicMaterial({ color: 0x060911, side: THREE.BackSide });
+  const boxMat = new THREE.MeshBasicMaterial({ color: 0x0b1220, side: THREE.BackSide });
   envScene.add(new THREE.Mesh(boxGeo, boxMat));
 
-  const stripGeo = new THREE.PlaneGeometry(1.1, 10.5);
+  // Subtle nocturnal marine horizon ring (eliminates pure #000000 side reflections when facing the dark ocean)
+  const horizGeo = new THREE.CylinderGeometry(11.4, 11.4, 3.6, 24, 1, true);
+  const horizMat = new THREE.MeshBasicMaterial({ color: 0x1c2e4a, side: THREE.BackSide });
+  const horizRing = new THREE.Mesh(horizGeo, horizMat);
+  horizRing.position.set(0, 0.9, 0);
+  envScene.add(horizRing);
+
+  // Soft overhead automotive softbox strips (clean liquid reflections along hood, shoulder chamfers & roof)
+  const stripGeo = new THREE.PlaneGeometry(1.35, 11.2);
   stripGeo.rotateX(Math.PI * 0.5);
-  // Overhead ceiling light strips dimmed by 40% (0x9bb8d8 -> 0x5d6e82) to prevent white glare burning vulcan's blue hood
-  const stripMat = new THREE.MeshBasicMaterial({ color: 0x5d6e82 });
-  for (const sx of [-2.4, 2.4]) {
+  const stripMat = new THREE.MeshBasicMaterial({ color: 0x7b95b5 });
+  for (const sx of [-2.5, 2.5]) {
     const strip = new THREE.Mesh(stripGeo, stripMat);
-    strip.position.set(sx, 6.2, 0);
+    strip.position.set(sx, 6.1, 0);
     envScene.add(strip);
   }
+
+  // Lateral soft bounce cards (cool moonlit ocean on -X, subtle warm sodium city glow on +X)
+  const sideCardGeo = new THREE.PlaneGeometry(12.0, 2.2);
+  const coolCardMat = new THREE.MeshBasicMaterial({ color: 0x355078, side: THREE.DoubleSide });
+  const warmCardMat = new THREE.MeshBasicMaterial({ color: 0x6b4f34, side: THREE.DoubleSide });
+  const leftCard = new THREE.Mesh(sideCardGeo, coolCardMat);
+  leftCard.position.set(-10.5, 2.2, 0);
+  leftCard.rotation.y = Math.PI * 0.5;
+  envScene.add(leftCard);
+  const rightCard = new THREE.Mesh(sideCardGeo, warmCardMat);
+  rightCard.position.set(10.5, 2.2, 0);
+  rightCard.rotation.y = -Math.PI * 0.5;
+  envScene.add(rightCard);
 
   const envTarget = pmremGenerator.fromScene(envScene, 0.04);
   boxGeo.dispose();
   boxMat.dispose();
+  horizGeo.dispose();
+  horizMat.dispose();
   stripGeo.dispose();
   stripMat.dispose();
+  sideCardGeo.dispose();
+  coolCardMat.dispose();
+  warmCardMat.dispose();
   pmremGenerator.dispose();
   return envTarget;
 }
