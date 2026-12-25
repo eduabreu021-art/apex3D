@@ -2039,17 +2039,10 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     if (this.disposed) return false;
 
     const prevBuilt = this.activeBuiltCar;
-    // Map showroom selection slots to the 3 official catalog colors of #1 VW Gol GTI 1993
-    // Default ('torino') = 0 (Amarelo Sunny #E5C100), alternating Vermelho Colorado (#B21E24) & Cinza Spectrus (#5F666D)
-    const colorIndexMap: Record<PlayableVehicleId, number> = {
-      torino: 0,
-      vulcan: 1,
-      blackbird: 2,
-      champs: 0,
-      chrono: 1,
-      shadow: 2,
-    };
-    const colorIndex = colorIndexMap[vehicleId] ?? 0;
+    // Lock #1 VW Gol GTI 1993 to official Vermelho Colorado (#B21E24) "Saia e Blusa" across ALL showroom slots
+    // (including LEMANS 64 / blackbird / shadow) and on Track — zero Cinza Spectrus override.
+    void vehicleId;
+    const colorIndex = 0;
     const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
 
     let built: CadCarRig3D | null = null;
