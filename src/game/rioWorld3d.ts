@@ -263,8 +263,162 @@ function applyOrlaWindFoliageShader(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
         {
-          mediump vec3 wSpill = rioSampleWorldLightColor(vRioWorldPos.xz) * diffuseColor.rgb * 1.45;
-          reflectedLight.directDiffuse += wSpill / (1.0 + wSpill * 0.35);
+          mediump vec3 wSpill = rioSampleWorldLightColor(vRioWorldPos.xz) * diffuseColor.rgb * ${mode === 'amendoeira' ? '0.78' : '1.15'};
+          reflectedLight.directDiffuse += wSpill / (1.0 + wSpill * 0.48);
+        }`
+      )
+      .replace(
+        '#include <fog_fragment>',
+        `#include <fog_fragment>
+        {
+          mediump float hFog = rioEvalHeightFogFactor(vRioWorldPos);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, hFog);
+        }`
+      );
+  };
+  return mat;
+}
+
+// S2-A.13d Shared Horizon-Matched Height Fog shader (exact HORIZON_NIGHT_COLOR #122642 for Cagarras & Cristo)
+function applyRioHorizonFogShader<T extends THREE.MeshStandardMaterial>(
+  mat: T,
+  cacheTag: string,
+  farFuseStart = 2200.0,
+  farFuseEnd = 4600.0
+): T {
+  mat.fog = true;
+  mat.customProgramCacheKey = () => `rio_horizon_fog_v1_${cacheTag}`;
+  const f0 = farFuseStart.toFixed(1);
+  const f1 = farFuseEnd.toFixed(1);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uHeightFogColor = rioLiveShaderUniforms.uHorizonNightColor;
+    shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
+    shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
+    shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying highp vec3 vRioWorldPos;`
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        {
+          highp vec4 rioWPos = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            rioWPos = instanceMatrix * rioWPos;
+          #endif
+          rioWPos = modelMatrix * rioWPos;
+          vRioWorldPos = rioWPos.xyz;
+        }`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying highp vec3 vRioWorldPos;
+        ${getHeightFogGLSL()}`
+      )
+      .replace(
+        '#include <fog_fragment>',
+        `#include <fog_fragment>
+        {
+          mediump float hFog = rioEvalHeightFogFactor(vRioWorldPos);
+          mediump float distF = smoothstep(${f0}, ${f1}, float(length(cameraPosition - vRioWorldPos)));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, clamp(max(hFog, distF * 0.85), 0.0, 0.92));
+        }`
+      );
+  };
+  return mat;
+}
+
+// S2-A.13d Procedural Nocturnal Atlantic Forest (#0e1b18) + Granite Outcrop (#1e242c where normal.y < 0.72) hillside shader (+0 draw calls!)
+function applyRioNightHillShader<T extends THREE.MeshStandardMaterial>(
+  mat: T,
+  cacheTag: string
+): T {
+  mat.fog = true;
+  mat.customProgramCacheKey = () => `rio_night_hill_v1_a13d_${cacheTag}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uHeightFogColor = rioLiveShaderUniforms.uHorizonNightColor;
+    shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
+    shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
+    shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
+    shader.uniforms.uMoonDir = rioGlobalLightUniforms.uMoonDir;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying highp vec3 vRioWorldPos;
+        varying mediump vec3 vRioWorldNormal;`
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        {
+          highp vec4 rioWPos = vec4(transformed, 1.0);
+          vec3 rioWNorm = objectNormal;
+          #ifdef USE_INSTANCING
+            rioWPos = instanceMatrix * rioWPos;
+            rioWNorm = mat3(instanceMatrix) * rioWNorm;
+          #endif
+          rioWPos = modelMatrix * rioWPos;
+          vRioWorldPos = rioWPos.xyz;
+          vRioWorldNormal = normalize(mat3(modelMatrix) * rioWNorm);
+        }`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform mediump vec3 uMoonDir;
+        varying highp vec3 vRioWorldPos;
+        varying mediump vec3 vRioWorldNormal;
+        ${getHeightFogGLSL()}
+        mediump float hillHash(mediump vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        mediump float hillNoise(mediump vec2 p) {
+          mediump vec2 i = floor(p);
+          mediump vec2 f = fract(p);
+          mediump vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hillHash(i), hillHash(i + vec2(1.0, 0.0)), u.x),
+            mix(hillHash(i + vec2(0.0, 1.0)), hillHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          mediump vec3 wN = normalize(vRioWorldNormal);
+          mediump vec2 pMacro = vec2(vRioWorldPos.xz) * 0.014;
+          mediump vec2 pMicro = vec2(vRioWorldPos.xz) * 0.052 + vec2(vRioWorldPos.y * 0.025, 0.0);
+          mediump float canopyVar = hillNoise(pMacro) * 0.62 + hillNoise(pMicro) * 0.38;
+          // Deep Atlantic Forest (#0e1b18 linear ~ 0.0046, 0.0116, 0.0096) & Carioca Granite (#1e242c linear ~ 0.013, 0.018, 0.026)
+          mediump vec3 colForest = vec3(0.036, 0.072, 0.056) * (0.76 + 0.44 * canopyVar);
+          mediump vec3 colGranite = vec3(0.095, 0.112, 0.138) * (0.78 + 0.40 * hillNoise(pMicro * 1.4));
+          mediump float rockMask = smoothstep(0.75, 0.56, wN.y);
+          mediump float ridgeRock = smoothstep(290.0, 490.0, float(vRioWorldPos.y)) * 0.55;
+          mediump float rockBlend = clamp(max(rockMask, ridgeRock), 0.0, 1.0);
+          mediump vec3 hillNightAlbedo = mix(colForest, colGranite, rockBlend);
+          // Blend subtly with existing vertex/map tone so dark silhouettes gain authentic nocturnal relief
+          diffuseColor.rgb = mix(diffuseColor.rgb * 0.34, hillNightAlbedo, 0.72);
+        }`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        {
+          mediump vec3 wN = normalize(vRioWorldNormal);
+          mediump float moonRim = max(dot(wN, normalize(uMoonDir)), 0.0);
+          mediump float elevMask = smoothstep(30.0, 260.0, float(vRioWorldPos.y));
+          reflectedLight.indirectDiffuse += vec3(0.022, 0.044, 0.076) * moonRim * (0.35 + 0.65 * elevMask);
         }`
       )
       .replace(
@@ -5686,11 +5840,11 @@ export class RioWorld3D {
         fog: true,
       })
     );
-    this.oceanMat.customProgramCacheKey = () => 'rio_ocean_night_v7_a13a';
+    this.oceanMat.customProgramCacheKey = () => 'rio_ocean_night_v8_a13d';
     this.oceanMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = rioLiveShaderUniforms.uTime;
       shader.uniforms.uMoonDir = rioGlobalLightUniforms.uMoonDir;
-      shader.uniforms.uHeightFogColor = rioGlobalLightUniforms.uHeightFogColor;
+      shader.uniforms.uHeightFogColor = rioLiveShaderUniforms.uHorizonNightColor;
       shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
       shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
       shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
@@ -5784,7 +5938,9 @@ export class RioWorld3D {
           `#include <fog_fragment>
           {
             mediump float hFog = rioEvalHeightFogFactor(vRioWorldPos);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, hFog);
+            // Smoothly fuse far ocean into exact HORIZON_NIGHT_COLOR (#122642) matching skydome dir.y=0 -> ZERO razor horizon line!
+            mediump float farHorizonFuse = smoothstep(1350.0, 3800.0, float(length(cameraPosition - vRioWorldPos)));
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, clamp(max(hFog, farHorizonFuse), 0.0, 1.0));
           }`
         );
     };
@@ -5802,19 +5958,19 @@ export class RioWorld3D {
     //    - North Continental Mountain Ridge behind -Z (South +Z open Atlantic clean)
     // ------------------------------------------------------------------------
     const monolithMat = this.trackMat(
-      applyRioHeightFogShader(
+      applyRioNightHillShader(
         new THREE.MeshStandardMaterial({
           map: gnaisseDiffTex,
           bumpMap: gnaisseBumpTex,
-          bumpScale: 1.15,
+          bumpScale: 1.05,
           roughnessMap: gnaisseRoughTex,
           color: 0xffffff,
           vertexColors: true,
-          roughness: 0.88,
+          roughness: 0.90,
           metalness: 0.0,
-          envMapIntensity: 0.24,
-          emissive: 0x1a1f22,
-          emissiveIntensity: 0.26,
+          envMapIntensity: 0.18,
+          emissive: 0x0b1214,
+          emissiveIntensity: 0.14,
           flatShading: false,
           side: THREE.FrontSide,
           fog: true,
@@ -5990,16 +6146,17 @@ export class RioWorld3D {
     }
 
     // ------------------------------------------------------------------------
-    // 11. OPAQUE CAMERA-CENTERED STUDIO NIGHT SKY DOME: FULL CIRCULAR MOON + 3-OCTAVE FBM CLOUDS + PINPOINT STARS ('rio_sky_night_studio_v4')
-    //     - Radius 3200 m (< camera.far * 0.80 = 3520 m), full sphere, centered on camera.position every frame -> ZERO far-plane slice!
-    //     - Opaque single-pass (transparent: false, depthWrite: false, renderOrder: -8) -> ZERO alpha-premultiply black smudge below Moon!
+    // 11. S2-A.13d OPAQUE CAMERA-CENTERED STUDIO NIGHT SKY DOME ('rio_sky_night_studio_v6_a13d')
+    //     - Exact HORIZON_NIGHT_COLOR (#122642) at dir.y ≈ 0 matching ocean Height Fog 1:1 (ZERO razor line!)
+    //     - Clean circular Moon with -15% bounded halo + 3-octave FBM clouds with AgX contrast (#040914 core + #31527d/#84addb rims)
+    //     - Pinpoint stars strictly for dir.y > 0.16 masked cleanly by cloud cover
     // ------------------------------------------------------------------------
     this.skyCloudMat = this.trackMat(
       new THREE.ShaderMaterial({
         uniforms: {
           uMoonDir: rioGlobalLightUniforms.uMoonDir,
-          uTime: rioGlobalLightUniforms.uTime,
-          uHeightFogColor: rioGlobalLightUniforms.uHeightFogColor,
+          uTime: rioLiveShaderUniforms.uTime,
+          uHorizonColor: rioLiveShaderUniforms.uHorizonNightColor,
         },
         transparent: false,
         depthWrite: false,
@@ -6017,7 +6174,7 @@ export class RioWorld3D {
         fragmentShader: `
           uniform mediump vec3 uMoonDir;
           uniform highp float uTime;
-          uniform mediump vec3 uHeightFogColor;
+          uniform mediump vec3 uHorizonColor;
           varying highp vec3 vSkyDir;
 
           mediump float skyHash(mediump vec2 p) {
@@ -6048,82 +6205,81 @@ export class RioWorld3D {
             highp float sunCos = clamp(dot(dirH, moonW), -1.0, 1.0);
             mediump float h = clamp(dir.y, -0.25, 1.0);
 
-            // 1. Deep Nocturnal Sky Gradient (#030712 zenith -> #0a1730 mid -> coastal horizon fog)
-            mediump vec3 zenithCol = vec3(0.003, 0.008, 0.024);
-            mediump vec3 midSkyCol = vec3(0.011, 0.025, 0.058);
-            mediump vec3 horizCol = uHeightFogColor * 1.10;
-            mediump vec3 skyCol = mix(horizCol, midSkyCol, smoothstep(-0.02, 0.26, h));
-            skyCol = mix(skyCol, zenithCol, smoothstep(0.20, 0.78, h));
-            // Subtle warm coastal city dome bounce on landward horizon & cool lunar glow seaward
-            mediump float horizonBand = pow(1.0 - clamp(abs(h - 0.03) * 3.6, 0.0, 1.0), 2.2);
-            mediump float landSide = smoothstep(-0.15, 0.65, -dir.z);
-            skyCol += mix(vec3(0.032, 0.062, 0.125), vec3(0.095, 0.060, 0.030), landSide) * (horizonBand * 0.42);
+            // 1. Deep Nocturnal Sky Gradient (#061022 mid-zenith -> exact uHorizonColor #122642 at dir.y ≈ 0!)
+            mediump vec3 zenithCol = vec3(0.0024, 0.0062, 0.0175);
+            mediump vec3 midSkyCol = vec3(0.0055, 0.0135, 0.036);  // ~ #061022 linear
+            mediump vec3 horizCol = uHorizonColor;                // exact HORIZON_NIGHT_HEX #122642
+            mediump vec3 skyCol = mix(horizCol, midSkyCol, smoothstep(0.015, 0.28, h));
+            skyCol = mix(skyCol, zenithCol, smoothstep(0.24, 0.80, h));
 
-            // 2. Crisp Circular Pinpoint Stars (radial sub-cell falloff above dir.y > 0.12 -> ZERO square pixels)
-            mediump float starField = 0.0;
-            if (h > 0.12) {
-              mediump vec2 starCoord = vec2(atan(dir.x, -dir.z) * 82.0, asin(clamp(dir.y, -1.0, 1.0)) * 82.0);
+            // 2. S2-A.13d 3-Octave FBM Coastal Night Clouds with crisp AgX contrast (dark core #040914 + moonlit rims #31527d/#84addb)
+            mediump float cloudAlpha = 0.0;
+            mediump vec3 cloudFinalCol = vec3(0.0);
+            if (h > 0.01) {
+              mediump vec2 cloudUv = dir.xz / (max(dir.y, 0.02) + 0.28) * 1.15
+                + vec2(float(uTime) * 0.0025, -float(uTime) * 0.0012);
+              mediump vec2 warp = vec2(
+                skyFbm3(cloudUv * 0.62 + vec2(1.7, 9.2)),
+                skyFbm3(cloudUv * 0.62 + vec2(8.3, 2.8))
+              ) - 0.5;
+              mediump float fBase = skyFbm3(cloudUv * 1.05 + warp * 0.68);
+              mediump float fDetail = skyFbm3(cloudUv * 2.25 + warp * 0.32);
+              mediump float fVal = fBase * 0.72 + fDetail * 0.28;
+
+              // Clear openings between defined Atlantic cloud banks, melting softly into horizon mist
+              mediump float elevEnv = smoothstep(0.025, 0.15, dir.y) * smoothstep(0.98, 0.52, dir.y);
+              mediump float cCoverage = smoothstep(0.43, 0.68, fVal) * elevEnv;
+              mediump float cCore = smoothstep(0.50, 0.78, fVal);
+              mediump float cRim = smoothstep(0.41, 0.56, fVal) * (1.0 - smoothstep(0.56, 0.72, fVal));
+
+              mediump float moonNear = pow(max(float(sunCos), 0.0), 4.5);
+              mediump float moonRim = pow(max(float(sunCos), 0.0), 11.0) * (0.45 + 0.55 * cRim);
+
+              // Linear RGB calibrated for AgX readability:
+              // dark core #040914 (~0.002, 0.005, 0.013) cuts dark against mid/horizon sky!
+              mediump vec3 colDarkCore = vec3(0.0020, 0.0048, 0.0125);
+              // illuminated mid-rim #31527d (~0.031, 0.084, 0.205)
+              mediump vec3 colRimMid = vec3(0.034, 0.088, 0.215);
+              // bright moonlit edge #84addb (~0.23, 0.42, 0.72)
+              mediump vec3 colRimMoon = vec3(0.24, 0.44, 0.74);
+
+              cloudFinalCol = mix(colRimMid, colDarkCore, clamp(cCore * 0.88, 0.0, 1.0));
+              cloudFinalCol = mix(cloudFinalCol, colRimMid * 1.35, clamp(cRim * 0.72, 0.0, 1.0));
+              cloudFinalCol = mix(cloudFinalCol, colRimMoon, clamp(moonNear * 0.52 + moonRim * 0.85, 0.0, 1.0));
+
+              // Keep crisp circular Moon disk clear of opaque cloud core
+              mediump float moonClear = 1.0 - smoothstep(0.9968, 0.9991, float(sunCos)) * 0.86;
+              cloudAlpha = cCoverage * 0.90 * moonClear;
+            }
+
+            // 3. Crisp Pinpoint Stars strictly for dir.y > 0.16 where sky is free of clouds
+            if (h > 0.16) {
+              mediump vec2 starCoord = vec2(atan(dir.x, -dir.z) * 86.0, asin(clamp(dir.y, -1.0, 1.0)) * 86.0);
               mediump vec2 starGrid = floor(starCoord);
               mediump vec2 starLocal = fract(starCoord) - 0.5;
               mediump float starHash = skyHash(starGrid);
-              mediump float starDot = 1.0 - smoothstep(0.03, 0.13, length(starLocal));
-              mediump float starVis = smoothstep(0.980, 0.997, starHash) * starDot * smoothstep(0.12, 0.30, h);
-              starField = starVis * (0.55 + 0.45 * fract(starHash * 53.7));
-              skyCol += vec3(0.84, 0.92, 1.0) * (starField * 1.45);
+              mediump float starDot = 1.0 - smoothstep(0.025, 0.115, length(starLocal));
+              mediump float starVis = smoothstep(0.978, 0.996, starHash) * starDot * smoothstep(0.16, 0.34, h);
+              mediump float starMask = 1.0 - clamp(cloudAlpha * 0.92, 0.0, 1.0);
+              mediump float starBright = starVis * starMask * (0.55 + 0.45 * fract(starHash * 53.7));
+              skyCol += vec3(0.84, 0.92, 1.0) * (starBright * 1.35);
             }
 
-            // 3. Clean Full Circular Moon Disk (#f0f5ff) + Bounded Maria + Atmospheric Corona (ZERO black smudge!)
+            // 4. Clean Full Circular Moon Disk (#f0f5ff) + Bounded Corona (-15% tighter halo so sky stays deep!)
             mediump float moonDisk = smoothstep(0.99908, 0.99944, float(sunCos));
             mediump float mariaRaw = sin(dir.x * 110.0 + dir.z * 70.0) * cos(dir.y * 125.0 - dir.x * 50.0);
             mediump float maria = clamp(0.90 + 0.10 * mariaRaw, 0.84, 1.0);
-            mediump float haloTight = pow(max(float(sunCos), 0.0), 42.0) * 0.30;
-            mediump float haloWide = pow(max(float(sunCos), 0.0), 6.0) * 0.085;
-            mediump vec3 moonGlow =
-              vec3(0.45, 0.62, 0.88) * haloTight +
-              vec3(0.18, 0.32, 0.58) * haloWide;
-            skyCol += moonGlow;
+            mediump float haloTight = pow(max(float(sunCos), 0.0), 56.0) * 0.26;
+            mediump float haloWide = pow(max(float(sunCos), 0.0), 9.5) * 0.052;
+            skyCol += vec3(0.45, 0.62, 0.88) * haloTight + vec3(0.18, 0.32, 0.58) * haloWide;
             skyCol = mix(skyCol, vec3(0.94, 0.96, 1.0) * (1.28 * maria), moonDisk);
 
-            // 4. S2-A.13c High-Contrast Domain-Warped 3-Octave FBM Coastal Night Clouds (readable under AgX!)
-            if (h > -0.02) {
-              mediump float hElev = max(dir.y, 0.055);
-              mediump vec2 windDrift = vec2(float(uTime) * 0.0026, float(uTime) * 0.0008);
-              mediump vec2 cUv = dir.xz / (hElev + 0.21) + windDrift;
-              // Gentle domain warp breaks up grid-like uniformity into billowing Atlantic cloud banks
-              mediump vec2 warp = vec2(
-                skyFbm3(cUv * 0.65 + vec2(1.7, 9.2)),
-                skyFbm3(cUv * 0.65 + vec2(8.3, 2.8))
-              ) - 0.5;
-              mediump float fbmBase = skyFbm3(cUv * 1.08 + warp * 0.72);
-              mediump float fbmDetail = skyFbm3(cUv * 2.35 + warp * 0.35 - windDrift * 1.4);
-              mediump float fbmVal = fbmBase * 0.70 + fbmDetail * 0.30;
-              // Crisp clear-sky openings between defined cloud banks (high dynamic contrast under AgX!)
-              mediump float cloudMask = smoothstep(0.42, 0.70, fbmVal)
-                * smoothstep(0.015, 0.14, dir.y)
-                * smoothstep(0.98, 0.48, dir.y);
-              mediump float cloudDensity = smoothstep(0.44, 0.78, fbmVal);
-              mediump float cloudRim = smoothstep(0.40, 0.56, fbmVal) * (1.0 - smoothstep(0.56, 0.74, fbmVal));
-              mediump float moonAlign = pow(max(float(sunCos), 0.0), 3.6);
-              mediump float silverEdge = pow(max(float(sunCos), 0.0), 9.0) * (0.45 + 0.55 * cloudRim);
+            // Composite FBM clouds over sky & stars
+            skyCol = mix(skyCol, cloudFinalCol, cloudAlpha);
 
-              mediump vec3 cloudShadow = vec3(0.006, 0.013, 0.032);  // deep indigo underside
-              mediump vec3 cloudMid = vec3(0.072, 0.132, 0.245);     // clearly legible nocturnal slate-blue bank
-              mediump vec3 cloudLit = vec3(0.24, 0.39, 0.62);        // bright moonlit top/edge
-              mediump vec3 cloudSilver = vec3(0.75, 0.88, 1.0);      // crisp lunar silver lining
-
-              mediump vec3 cloudCol = mix(cloudShadow, cloudMid, clamp(cloudDensity * 0.85 + 0.20, 0.0, 1.0));
-              cloudCol = mix(cloudCol, cloudLit, clamp(cloudRim * 0.78 + moonAlign * 0.68, 0.0, 1.0));
-              cloudCol += cloudSilver * clamp(silverEdge * 0.92, 0.0, 1.0);
-
-              // Preserve crisp circular Moon disk & corona with ZERO dark blotch over the Moon
-              mediump float moonClear = 1.0 - smoothstep(0.9965, 0.9991, float(sunCos)) * 0.82;
-              mediump float cloudBlend = cloudMask * 0.88 * moonClear;
-              skyCol = mix(skyCol, cloudCol, cloudBlend);
-            }
-
-            // 5. Lower hemisphere & horizon marine sea-mist seamlessly locked to scene Fog
-            mediump float mist = exp(-pow(max(dir.y + 0.01, 0.0) * 11.0, 2.0)) * 0.30;
-            skyCol = mix(skyCol, uHeightFogColor, clamp(mist + smoothstep(0.01, -0.08, h), 0.0, 1.0));
+            // 5. Exact seamless lock at horizon & below horizon (dir.y <= 0.015) to HORIZON_NIGHT_COLOR (#122642)
+            mediump float horizLock = smoothstep(0.045, -0.005, h);
+            skyCol = mix(skyCol, uHorizonColor, horizLock);
 
             gl_FragColor = vec4(skyCol, 1.0);
             #include <tonemapping_fragment>
@@ -6135,7 +6291,7 @@ export class RioWorld3D {
         `,
       })
     );
-    (this.skyCloudMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_sky_night_studio_v5_a13c';
+    (this.skyCloudMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_sky_night_studio_v6_a13d';
     // Radius 3200 m (< camera.far * 0.80 = 3520 m), full sphere -> ZERO far-plane slice or cap edge!
     const cloudDomeGeom = this.trackGeo(new THREE.SphereGeometry(3200, 32, 20));
     this.skyCloudDome = new THREE.Mesh(cloudDomeGeom, this.skyCloudMat);
@@ -6146,10 +6302,10 @@ export class RioWorld3D {
     this.group.add(this.skyCloudDome);
 
     // ------------------------------------------------------------------------
-    // 12. OFFSHORE COASTAL ISLANDS (ILHAS CAGARRAS & TIJUCAS — VARIED GRANITE SILHOUETTES + HEIGHT FOG)
+    // 12. OFFSHORE COASTAL ISLANDS (ILHAS CAGARRAS & TIJUCAS — VARIED GRANITE SILHOUETTES + HORIZON HEIGHT FOG)
     // ------------------------------------------------------------------------
     const islandMat = this.trackMat(
-      applyRioHeightFogShader(
+      applyRioHorizonFogShader(
         new THREE.MeshStandardMaterial({
           map: gnaisseDiffTex,
           bumpMap: gnaisseBumpTex,
@@ -6157,16 +6313,18 @@ export class RioWorld3D {
           roughnessMap: gnaisseRoughTex,
           color: 0xffffff,
           vertexColors: true,
-          roughness: 0.88,
+          roughness: 0.90,
           metalness: 0.0,
-          envMapIntensity: 0.24,
-          emissive: 0x161c22,
-          emissiveIntensity: 0.30,
+          envMapIntensity: 0.18,
+          emissive: 0x0c141c,
+          emissiveIntensity: 0.18,
           flatShading: false,
           side: THREE.FrontSide,
           fog: true,
         }),
-        'offshore_islands'
+        'offshore_islands',
+        2100.0,
+        4500.0
       )
     );
     const islandRockParts: THREE.BufferGeometry[] = [];
@@ -8030,48 +8188,48 @@ export class RioWorld3D {
     const orlaKioskStationsS: readonly number[] = [150, 380, 610, 840, 1180, 1410, 1640, 1870];
     {
       const kioskParts: THREE.BufferGeometry[] = [];
-      // Foundation timber skirt buried into sloped beach sand (y = -0.34 .. 0.0) + nocturnal timber deck (y = 0.0 .. 0.18)
-      const deckSkirt = new THREE.BoxGeometry(4.36, 0.34, 13.86);
-      deckSkirt.translate(0, -0.17, 0);
-      kioskParts.push(paintGeomSolidColor(deckSkirt, 0x453324));
+      // Deep nocturnal foundation skirt buried cleanly into sloped beach sand (y = -0.82 .. 0.0 -> ZERO floating!) + nocturnal wood/concrete deck
+      const deckSkirt = new THREE.BoxGeometry(4.42, 0.82, 13.92);
+      deckSkirt.translate(0, -0.41, 0);
+      kioskParts.push(paintGeomSolidColor(deckSkirt, 0x26221e));
 
       const deck = new THREE.BoxGeometry(4.5, 0.18, 14.0);
       deck.translate(0, 0.09, 0);
-      kioskParts.push(paintGeomSolidColor(deck, 0x624934));
+      kioskParts.push(paintGeomSolidColor(deck, 0x3b3530));
 
-      // Low modern kiosk service counter & slim flat roof canopy (balanced nocturnal readability on shaded face, ZERO blowout!)
+      // Carioca nocturnal wood/architectural concrete service counter & slim flat roof canopy
       const counter = new THREE.BoxGeometry(2.3, 1.15, 5.8);
       counter.translate(0.15, 0.75, 0);
-      kioskParts.push(paintGeomSolidColor(counter, 0x6d6860));
+      kioskParts.push(paintGeomSolidColor(counter, 0x423d37));
 
       const backCore = new THREE.BoxGeometry(1.4, 2.35, 3.8);
       backCore.translate(0.45, 1.35, 0);
-      kioskParts.push(paintGeomSolidColor(backCore, 0x615c54));
+      kioskParts.push(paintGeomSolidColor(backCore, 0x36322d));
 
       const roof = new THREE.BoxGeometry(3.2, 0.16, 6.8);
       roof.translate(0.0, 2.52, 0);
-      kioskParts.push(paintGeomSolidColor(roof, 0x4e4a45));
+      kioskParts.push(paintGeomSolidColor(roof, 0x2c2926));
 
       // 4 slim support posts under roof
       for (const px of [-1.25, 1.25]) {
         for (const pz of [-2.9, 2.9]) {
           const post = new THREE.BoxGeometry(0.11, 2.35, 0.11);
           post.translate(px, 1.35, pz);
-          kioskParts.push(paintGeomSolidColor(post, 0x454b54));
+          kioskParts.push(paintGeomSolidColor(post, 0x323840));
         }
       }
 
-      // 4 beach umbrellas (nocturnal muted sand-linen #76726a & coastal navy #2a4761) + 4 low round bistro tables
+      // 4 beach umbrellas (deep nocturnal sand-linen #4d4942 & coastal navy #1f344a) + 4 low round bistro tables
       const umbOffsets: readonly [number, number, number][] = [
-        [-0.45, -4.45, 0x76726a],
-        [0.55, -5.85, 0x2a4761],
-        [-0.45, 4.45, 0x2a4761],
-        [0.55, 5.85, 0x76726a],
+        [-0.45, -4.45, 0x4d4942],
+        [0.55, -5.85, 0x1f344a],
+        [-0.45, 4.45, 0x1f344a],
+        [0.55, 5.85, 0x4d4942],
       ];
       for (const [ux, uz, canopyHex] of umbOffsets) {
         const pole = new THREE.CylinderGeometry(0.035, 0.04, 2.35, 6);
         pole.translate(ux, 1.32, uz);
-        kioskParts.push(paintGeomSolidColor(pole, 0x64615b));
+        kioskParts.push(paintGeomSolidColor(pole, 0x42403c));
 
         const canopy = new THREE.ConeGeometry(1.28, 0.42, 8);
         canopy.translate(ux, 2.48, uz);
@@ -8079,7 +8237,7 @@ export class RioWorld3D {
 
         const tableTop = new THREE.CylinderGeometry(0.55, 0.55, 0.07, 8);
         tableTop.translate(ux, 0.88, uz);
-        kioskParts.push(paintGeomSolidColor(tableTop, 0x68645d));
+        kioskParts.push(paintGeomSolidColor(tableTop, 0x47433e));
       }
 
       const kioskGeom = this.trackGeo(mergeSimpleGeometriesUint16(kioskParts));
@@ -8088,16 +8246,16 @@ export class RioWorld3D {
           new THREE.MeshLambertMaterial({
             color: 0xffffff,
             vertexColors: true,
-            emissive: 0x22262e,
-            emissiveIntensity: 0.16,
+            emissive: 0x16191f,
+            emissiveIntensity: 0.10,
             side: THREE.FrontSide,
           }),
           'orla_kiosks',
-          { lightGain: 0.44, reinhardK: 0.65 }
+          { lightGain: 0.34, reinhardK: 0.72 }
         )
       );
 
-      // Consolidate warm vitrine/bar glow directly into orlaWarmGlowParts (0 extra draw calls)
+      // Consolidate subtle warm counter glow (#e0b070 @ ~0.35 effective intensity) into orlaWarmGlowParts (0 extra draw calls)
       const kioskInst = new THREE.InstancedMesh(kioskGeom, kioskMat, orlaKioskStationsS.length);
       kioskInst.name = 'rioOrlaKiosks';
 
@@ -8112,14 +8270,14 @@ export class RioWorld3D {
         this.dummy.updateMatrix();
         kioskInst.setMatrixAt(i, this.dummy.matrix);
         pushContactShadow(wx, fB.posY - 0.32, wz, yaw, 5.20, 14.80);
-        registerWorldLight(wx, wz, 22.0, 0.46, 2);
+        registerWorldLight(wx, wz, 22.0, 0.36, 2);
 
-        const fascia = paintGeomSolidColor(new THREE.BoxGeometry(1.06, 0.12, 4.72), 0xd4a45c);
+        const fascia = paintGeomSolidColor(new THREE.BoxGeometry(1.04, 0.09, 4.60), 0x7a5e3a);
         fascia.translate(0.10, 2.36, 0);
         fascia.applyMatrix4(this.dummy.matrix);
         orlaWarmGlowParts.push(fascia);
 
-        const barGlow = paintGeomSolidColor(new THREE.BoxGeometry(1.02, 0.18, 4.55), 0xe6b872);
+        const barGlow = paintGeomSolidColor(new THREE.BoxGeometry(1.00, 0.14, 4.45), 0x8f6f46);
         barGlow.translate(0.14, 1.24, 0);
         barGlow.applyMatrix4(this.dummy.matrix);
         orlaWarmGlowParts.push(barGlow);
@@ -8194,10 +8352,10 @@ export class RioWorld3D {
         const r = Math.hypot(vx - copaCX, vz - copaCZ);
         if (r > maxCanR) maxCanR = r;
       }
-      const colCore = new THREE.Color(0x122417);
-      const colBounce = new THREE.Color(0x3e4c30);
-      const colMid = new THREE.Color(0x21442a);
-      const colMoon = new THREE.Color(0x2b4e3f);
+      const colCore = new THREE.Color(0x0b170e);
+      const colBounce = new THREE.Color(0x363420);
+      const colMid = new THREE.Color(0x1e3b24);
+      const colMoon = new THREE.Color(0x1d342b);
       const colTmp = new THREE.Color();
       const cColArr = new Float32Array(cPos.count * 3);
       for (let vi = 0; vi < cPos.count; vi++) {
@@ -8267,8 +8425,8 @@ export class RioWorld3D {
             vertexColors: true,
             alphaTest: 0,
             transparent: false,
-            emissive: 0x0b160d,
-            emissiveIntensity: 0.22,
+            emissive: 0x071109,
+            emissiveIntensity: 0.12,
             side: THREE.FrontSide,
           }),
           'amendoeira'
@@ -8431,24 +8589,34 @@ export class RioWorld3D {
         }
       }
 
-      // Lagoa Rodrigo de Freitas South & Curving West Margin Park trees (d ∈ [+246, shoreD - 6 m], skipping Canal!)
-      for (let sLag = ORLA_ROAD_EAST_MIN_S + 10.0; sLag <= sOrlaEnd - ORLA_URBAN_MAX_S_OFFSET - 10.0; sLag += 34.0) {
-        if (Math.abs(sLag - sCanal) < 24.0) continue;
+      // S2-A.13d Lagoa Rodrigo de Freitas South & Curving West Margin Park Tree Strip (16-24 m lush dark canopy behind Row 4 + marginal walkway lighting, +0 draw calls!)
+      for (let sLag = ORLA_ROAD_EAST_MIN_S + 8.0; sLag <= sOrlaEnd - ORLA_URBAN_MAX_S_OFFSET - 8.0; sLag += 18.0) {
+        if (Math.abs(sLag - sCanal) < 22.0) continue;
         sampleOrlaExtendedFrameInto(fB, sLag);
         const shoreD = getOrlaLagoaSouthShoreD(sLag);
-        const dBase = Math.max(247.0, shoreD - 32.0);
-        const dSpan = Math.max(8.0, Math.min(24.0, shoreD - dBase - 6.0));
-        const dTree = dBase + hash01(sLag * 0.83) * dSpan;
-        const sc = 1.12 + hash01(sLag * 1.91) * 0.34;
-        this.dummy.position.set(
-          fB.posX + fB.rightX * dTree,
-          fB.posY - 0.15,
-          fB.posZ + fB.rightZ * dTree
-        );
-        this.dummy.rotation.set(0, hash01(sLag * 4.37) * Math.PI * 2, 0);
-        this.dummy.scale.set(sc, sc * 0.95, sc);
-        this.dummy.updateMatrix();
-        amMats.push(this.dummy.matrix.clone());
+        // 2 staggered rows spanning the 16-24 m green strip along Av. Epitácio Pessoa / Borges de Medeiros
+        for (let rowIdx = 0; rowIdx < 2; rowIdx++) {
+          const dMin = rowIdx === 0 ? Math.max(237.0, shoreD - 28.0) : Math.max(248.0, shoreD - 16.0);
+          const dMax = rowIdx === 0 ? Math.max(dMin + 2.0, shoreD - 17.0) : Math.max(dMin + 2.0, shoreD - 6.5);
+          const dTree = dMin + hash01(sLag * 0.83 + rowIdx * 11.7) * (dMax - dMin);
+          const sJit = (hash01(sLag * 1.47 + rowIdx * 5.3) - 0.5) * 4.5;
+          const sc = (rowIdx === 0 ? 1.15 : 1.02) + hash01(sLag * 1.91 + rowIdx * 3.1) * 0.30;
+          this.dummy.position.set(
+            fB.posX + fB.rightX * dTree + fB.tangentX * sJit,
+            fB.posY - 0.15,
+            fB.posZ + fB.rightZ * dTree + fB.tangentZ * sJit
+          );
+          this.dummy.rotation.set(0, hash01(sLag * 4.37 + rowIdx * 9.1) * Math.PI * 2, 0);
+          this.dummy.scale.set(sc, sc * 0.94, sc);
+          this.dummy.updateMatrix();
+          amMats.push(this.dummy.matrix.clone());
+        }
+        // Subtle marginal promenade streetlamp spill along Lagoa south shore walkway
+        if (Math.floor((sLag - ORLA_ROAD_EAST_MIN_S) / 18.0) % 2 === 0) {
+          const pWx = fB.posX + fB.rightX * (shoreD - 2.5);
+          const pWz = fB.posZ + fB.rightZ * (shoreD - 2.5);
+          registerWorldLight(pWx, pWz, 22.0, 0.36, 0);
+        }
       }
 
       // S2-A.11 Lush Parque do Jardim de Alah palm avenues & mid-lawn trees (reusing medianPalmPositions + amMats -> 0 draw calls!)
@@ -9234,12 +9402,199 @@ export class RioWorld3D {
         this.orlaNearObjects.push(wgMesh);
       }
 
-      // S2-A.13c BARREIRA VISUAL DA MARGEM OPOSTA DA LAGOA RODRIGO DE FREITAS (1 único HLOD merged Uint16Array, +1 draw call!)
-      // - Reposicionada RIGOROSAMENTE à frente do sopé da montanha (dShore - 28 m .. dShore + 36 m) cobrindo 100% do arco
-      //   Norte (Lagoa / Jardim Botânico / Humaitá), Leste (Fonte da Saudade) e Oeste (Gávea / Jockey)
-      // - 100% aprumado verticalmente (0,1,0), base enterrada em yBase = OCEAN_Y - 6.0 (-7.35 m <= yAgua - 5.0 m)
-      // - Colar Contínuo de Luzes da Orla da Lagoa injetado em orlaBulbHalos (kind: 3, +0 draw calls!) na linha d'água visível!
+      // S2-A.13d HOISTED ZONA SUL MOUNTAIN RANGE HEIGHTFIELD (built BEFORE Lagoa opposite shore so EVERY building & halo queries REAL mountain height -> 0 collisions!)
+      const colsS = 72;
+      const rowsD = 28;
+      const vCount = colsS * rowsD; // 2,016 verts (< 65,535 -> Uint16Array!)
+      const mPos = new Float32Array(vCount * 3);
+      const mCol = new Float32Array(vCount * 3);
+      const mIdx = new Uint16Array((colsS - 1) * (rowsD - 1) * 6);
+
+      const sRangeMin = -650.0;
+      const sRangeMax = sOrlaEnd + 180.0; // ≈ 2344.7 m
+      const dRangeMin = 550.0;
+      const dRangeMax = 2450.0;
+      const sRef = 750.0;
+
+      const fRef = createRioSplineFrame();
+      sampleOrlaExtendedFrameInto(fRef, sRef);
+      const hR = Math.max(1e-9, Math.hypot(fRef.tangentX, fRef.tangentZ));
+      const txR = fRef.tangentX / hR;
+      const tzR = fRef.tangentZ / hR;
+      const rxR = -tzR;
+      const rzR = txR;
+
+      const rangeToWorldXZ = (sVal: number, dVal: number): [number, number] => {
+        const ds = sVal - sRef;
+        return [
+          fRef.posX + txR * ds + rxR * dVal,
+          fRef.posZ + tzR * ds + rzR * dVal,
+        ];
+      };
+
+      const evalRangeFbm3 = (wx: number, wz: number): number => {
+        const x1 = wx * 0.0022 + wz * 0.0011;
+        const z1 = -wx * 0.0011 + wz * 0.0022;
+        const o1 = Math.sin(x1 + 0.7) * Math.cos(z1 - 0.4);
+        const x2 = wx * 0.0049 - wz * 0.0031;
+        const z2 = wx * 0.0031 + wz * 0.0049;
+        const o2 = Math.sin(x2 - 1.3) * Math.cos(z2 + 0.9);
+        const x3 = wx * 0.0108 + wz * 0.0067;
+        const z3 = -wx * 0.0067 + wz * 0.0108;
+        const o3 = Math.sin(x3 + 2.1) * Math.cos(z3 - 1.7);
+        return o1 * 0.54 + o2 * 0.30 + o3 * 0.16;
+      };
+
+      const gRidge = (
+        sVal: number, dVal: number,
+        sc: number, dc: number,
+        sigS: number, sigD: number,
+        rotRad: number,
+        amp: number,
+        sharpness = 1.0
+      ): number => {
+        const cs = Math.cos(rotRad);
+        const sn = Math.sin(rotRad);
+        const ds = sVal - sc;
+        const dd = dVal - dc;
+        const uLoc = (ds * cs - dd * sn) / sigS;
+        const vLoc = (ds * sn + dd * cs) / sigD;
+        const r2 = uLoc * uLoc + vLoc * vLoc;
+        return amp * Math.exp(-0.5 * Math.pow(r2, sharpness));
+      };
+
+      const CORCOVADO_S = 820.0;
+      const CORCOVADO_D = 1720.0;
+
+      const evalZonaSulMountainY = (sVal: number, dVal: number, u: number, v: number): number => {
+        if (u <= 0.001 || u >= 0.999 || v <= 0.001 || v >= 0.999) {
+          return OCEAN_Y - 20.0;
+        }
+        const [wx, wz] = rangeToWorldXZ(sVal, dVal);
+        const fbm = evalRangeFbm3(wx, wz);
+
+        const hCantagaloMain = gRidge(sVal, dVal, -150, 880, 210, 175, 0.22, 198.0, 0.95);
+        const hCantagaloWest = gRidge(sVal, dVal, 115, 1020, 170, 160, -0.18, 178.0, 0.95);
+        const hCantagaloEast = gRidge(sVal, dVal, -390, 810, 190, 185, 0.12, 162.0, 0.92);
+        const hCantagaloChain = Math.max(hCantagaloMain, hCantagaloWest, hCantagaloEast)
+          + 0.16 * Math.min(hCantagaloMain, hCantagaloWest);
+
+        const hDonaMarta = gRidge(sVal, dVal, 290, 1710, 320, 250, 0.18, 315.0, 0.92);
+        const hTijucaCenter = gRidge(sVal, dVal, 840, 1880, 460, 285, -0.08, 355.0, 0.90);
+        const hSumare = gRidge(sVal, dVal, 1360, 1950, 390, 265, 0.15, 405.0, 0.92);
+        const hTijucaWest = gRidge(sVal, dVal, 1810, 1860, 340, 275, -0.22, 365.0, 0.92);
+        const hBackSpine = gRidge(sVal, dVal, 960, 2210, 880, 240, 0.04, 340.0, 0.95);
+        const hEastFlank = gRidge(sVal, dVal, -240, 1660, 360, 280, -0.14, 285.0, 0.95);
+        const hGaveaFoothills = gRidge(sVal, dVal, 2110, 1180, 240, 420, -0.24, 218.0, 0.92);
+
+        const hTijucaChain = Math.max(
+          hDonaMarta,
+          hTijucaCenter,
+          hSumare,
+          hTijucaWest,
+          hBackSpine,
+          hEastFlank,
+          hGaveaFoothills
+        ) + 0.12 * Math.min(hTijucaCenter, hSumare);
+
+        const hCorcovadoPeak = gRidge(sVal, dVal, CORCOVADO_S, CORCOVADO_D, 155, 138, -0.10, 260.0, 1.05);
+
+        let rawH = Math.max(hCantagaloChain, hTijucaChain) + hCorcovadoPeak;
+        const distCorc = Math.hypot((sVal - CORCOVADO_S) / 140, (dVal - CORCOVADO_D) / 140);
+        const fbmScale = lerp(0.04, 0.18, smoothstep(0.0, 1.4, distCorc));
+        rawH *= 1.0 + fbm * fbmScale;
+
+        const lagoaMaskS = smoothstep(-280.0, -80.0, sVal) * (1.0 - smoothstep(1960.0, 2180.0, sVal));
+        const lagoaMaskD = 1.0 - smoothstep(1580.0, 1780.0, dVal);
+        const lagoaCut = lagoaMaskS * lagoaMaskD;
+
+        const envS = smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.92, 1.0, u));
+        const envD = smoothstep(0.0, 0.07, v) * (1.0 - smoothstep(0.90, 1.0, v));
+        const perimEnv = envS * envD * (1.0 - lagoaCut);
+
+        return lerp(OCEAN_Y - 20.0, OCEAN_Y + rawH, smoothstep(0.0, 0.22, perimEnv))
+          + rawH * (perimEnv - smoothstep(0.0, 0.22, perimEnv)) * 0.45;
+      };
+
+      let corcovadoBestY = -Infinity;
+      let corcovadoWx = 0;
+      let corcovadoWz = 0;
+
+      for (let iv = 0; iv < rowsD; iv++) {
+        const v = iv / (rowsD - 1);
+        const dVal = dRangeMin + v * (dRangeMax - dRangeMin);
+        for (let iu = 0; iu < colsS; iu++) {
+          const u = iu / (colsS - 1);
+          const sVal = sRangeMin + u * (sRangeMax - sRangeMin);
+          const [wx, wz] = rangeToWorldXZ(sVal, dVal);
+          const wy = evalZonaSulMountainY(sVal, dVal, u, v);
+
+          const p3 = (iv * colsS + iu) * 3;
+          mPos[p3] = wx;
+          mPos[p3 + 1] = wy;
+          mPos[p3 + 2] = wz;
+
+          if (Math.abs(sVal - CORCOVADO_S) < 110 && Math.abs(dVal - CORCOVADO_D) < 110 && wy > corcovadoBestY) {
+            corcovadoBestY = wy;
+            corcovadoWx = wx;
+            corcovadoWz = wz;
+          }
+        }
+      }
+
+      // Exact conservative mountain elevation query at ANY world (wx, wz) against BOTH mPos triangle grid & coastal domes!
+      const sampleMountainElevationAtXZ = (wx: number, wz: number): number => {
+        let maxY = OCEAN_Y - 20.0;
+        const dx = wx - fRef.posX;
+        const dz = wz - fRef.posZ;
+        const sVal = sRef + dx * txR + dz * tzR;
+        const dVal = dx * rxR + dz * rzR;
+        const u = (sVal - sRangeMin) / (sRangeMax - sRangeMin);
+        const v = (dVal - dRangeMin) / (dRangeMax - dRangeMin);
+        if (u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) {
+          const contY = evalZonaSulMountainY(sVal, dVal, u, v);
+          if (contY > maxY) maxY = contY;
+          // Conservative max over the enclosing triangle cell vertices (guarantees 0 facet-piercing!)
+          const fu = u * (colsS - 1);
+          const fv = v * (rowsD - 1);
+          const iu0 = Math.max(0, Math.min(colsS - 2, Math.floor(fu)));
+          const iv0 = Math.max(0, Math.min(rowsD - 2, Math.floor(fv)));
+          for (let dv = 0; dv <= 1; dv++) {
+            for (let du = 0; du <= 1; du++) {
+              const vy = mPos[((iv0 + dv) * colsS + (iu0 + du)) * 3 + 1];
+              if (vy > maxY) maxY = vy;
+            }
+          }
+        }
+        // Also guard against Dois Irmãos / Penhasco / North Ridge footprints in rioCoastMountainsAndGavea
+        const coastDomes: readonly [number, number, number, number, number][] = [
+          [1160, -885, 360, 305, 445],
+          [1430, -935, 280, 240, 365],
+          [1690, -1045, 235, 205, 178],
+        ];
+        for (let di = 0; di < coastDomes.length; di++) {
+          const [cx, cz, rx, rz, topY] = coastDomes[di];
+          const nx = (wx - cx) / rx;
+          const nz = (wz - cz) / rz;
+          const r2 = nx * nx + nz * nz;
+          if (r2 < 1.0) {
+            const domeY = (OCEAN_Y - 20.0) + (topY - (OCEAN_Y - 20.0)) * Math.sqrt(1.0 - r2);
+            if (domeY > maxY) maxY = domeY;
+          }
+        }
+        if (wz < -2560.0) {
+          maxY = Math.max(maxY, 120.0);
+        }
+        return maxY;
+      };
+
+      // S2-A.13d CONTINENTAL LAGOA OPPOSITE SHORE + STEPPED URBAN ROWS (0 HILL COLLISIONS, 1 unified HLOD mesh!)
+      // - Fuses continuous dark continental shore apron (#10171f, width 46-68 m, yAgua-3.5 -> yAgua+2.5 m) underneath buildings
+      // - STRICT anti-piercing rule: EVERY building footprint (center + 4 corners) & EVERY halo MUST satisfy mountainY <= yAgua + 5.0 m!
+      // - 2-3 stepped rows with gaps (9-24 m tall), dark facades #101722, 18-24% windows at <= 0.30 emissive, Height Fog up to 0.70!
       {
+        const yAgua = OCEAN_Y + 0.28; // -1.07 m (exact rioLagoaECanalWater height)
+        const MAX_ALLOWED_HILL_Y = yAgua + 5.0; // +3.93 m STRICT ceiling
         const lagoaSMin = -210.0;
         const lagoaSMax = sOrlaEnd - 60.0;
         const lagoaSCenter = 0.5 * (lagoaSMin + lagoaSMax);
@@ -9260,14 +9615,36 @@ export class RioWorld3D {
           - Math.pow(Math.max(0, (u - 0.80) / 0.20), 2) * 140.0;
 
         const hlodParts: THREE.BufferGeometry[] = [];
-        const yBaseBuried = OCEAN_Y - 6.0; // -7.35 m <= yAgua (-1.07 m) - 5.0 m (-6.07 m)!
-        const shorePalette = [0x827c74, 0x6c7584, 0x8d8579, 0x5d6a7b, 0x92877a, 0x6a727e];
+        const yBaseBuried = yAgua - 3.6;
+        // Dark nocturnal urban facades (#101722 family)
+        const shorePalette = [0x101722, 0x131b26, 0x0e151f, 0x151e2a, 0x111924, 0x141b25];
 
-        const pushSkylineBldg = (
+        const isFootprintClearOfMountains = (
+          wx: number, wz: number, wS: number, wD: number, yaw: number
+        ): boolean => {
+          if (sampleMountainElevationAtXZ(wx, wz) > MAX_ALLOWED_HILL_Y) return false;
+          const cs = Math.cos(yaw);
+          const sn = Math.sin(yaw);
+          const hx = wD * 0.56;
+          const hz = wS * 0.56;
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const cx = wx + (sx * hx * cs + sz * hz * sn);
+              const cz = wz + (-sx * hx * sn + sz * hz * cs);
+              if (sampleMountainElevationAtXZ(cx, cz) > MAX_ALLOWED_HILL_Y) return false;
+            }
+          }
+          return true;
+        };
+
+        const pushSkylineBldgIfClear = (
           wx: number, wz: number,
-          wS: number, wD: number, hTop: number,
+          wS: number, wD: number, hAboveGround: number,
           yaw: number, colorHex: number
-        ) => {
+        ): boolean => {
+          if (!isFootprintClearOfMountains(wx, wz, wS, wD, yaw)) return false;
+          const yGround = yAgua + 2.2;
+          const hTop = yGround + hAboveGround;
           const totalH = hTop - yBaseBuried;
           const g = paintGeomSolidColor(new THREE.BoxGeometry(wD, totalH, wS), colorHex);
           g.translate(0, yBaseBuried + totalH * 0.5, 0);
@@ -9277,78 +9654,187 @@ export class RioWorld3D {
           this.dummy.updateMatrix();
           g.applyMatrix4(this.dummy.matrix);
           hlodParts.push(g);
+          return true;
         };
 
-        // 1. North Rim (Lagoa / Jardim Botânico / Humaitá — 68 waterfront + 34 rear stepped towers, 100% IN FRONT OF mountain foot!)
-        const northCount = 68;
+        // 0. Continuous Dark Continental Shoreline Apron (#10171f, width 46-68 m, yAgua-3.5 -> yAgua+2.5 m)
+        //    Slopes cleanly out of the Lagoa water, carries the urban rows, and tucks behind into the mountain foot!
+        const pushContinentalRibbon = (
+          pts: readonly { x: number; z: number; nx: number; nz: number; wFront: number; wBack: number }[]
+        ) => {
+          const nPts = pts.length;
+          if (nPts < 2) return;
+          const cols = 4; // 0: submerged bank (-3.5), 1: quay edge (+1.4), 2: mid apron (+2.3), 3: back edge (+2.5)
+          const rPos = new Float32Array(nPts * cols * 3);
+          const rCol = new Float32Array(nPts * cols * 3);
+          const rIdx = new Uint16Array((nPts - 1) * (cols - 1) * 6);
+          const cShore = new THREE.Color(0x10171f);
+          const cBank = new THREE.Color(0x0c1219);
+          for (let i = 0; i < nPts; i++) {
+            const p = pts[i];
+            const offs = [-p.wFront - 8.0, -p.wFront, p.wBack * 0.45, p.wBack];
+            const ys = [yAgua - 3.5, yAgua + 1.4, yAgua + 2.3, yAgua + 2.5];
+            for (let c = 0; c < cols; c++) {
+              const vi = i * cols + c;
+              const wx = p.x + p.nx * offs[c];
+              const wz = p.z + p.nz * offs[c];
+              rPos[vi * 3] = wx;
+              rPos[vi * 3 + 1] = ys[c];
+              rPos[vi * 3 + 2] = wz;
+              const cc = c === 0 ? cBank : cShore;
+              rCol[vi * 3] = cc.r;
+              rCol[vi * 3 + 1] = cc.g;
+              rCol[vi * 3 + 2] = cc.b;
+            }
+          }
+          // Check winding on first quad so normals point strictly +Y CCW
+          const ax = rPos[0], az = rPos[2];
+          const bx = rPos[3], bz = rPos[5];
+          const cx = rPos[cols * 3], cz = rPos[cols * 3 + 2];
+          const crossY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+          const flip = crossY < 0;
+          let ptrR = 0;
+          for (let i = 0; i < nPts - 1; i++) {
+            const r0 = i * cols;
+            const r1 = r0 + cols;
+            for (let c = 0; c < cols - 1; c++) {
+              const a = r0 + c;
+              const b = a + 1;
+              const cPt = r1 + c;
+              const dPt = cPt + 1;
+              if (!flip) {
+                rIdx[ptrR++] = a; rIdx[ptrR++] = b; rIdx[ptrR++] = cPt;
+                rIdx[ptrR++] = b; rIdx[ptrR++] = dPt; rIdx[ptrR++] = cPt;
+              } else {
+                rIdx[ptrR++] = a; rIdx[ptrR++] = cPt; rIdx[ptrR++] = b;
+                rIdx[ptrR++] = b; rIdx[ptrR++] = cPt; rIdx[ptrR++] = dPt;
+              }
+            }
+          }
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+          g.setAttribute('color', new THREE.BufferAttribute(rCol, 3));
+          g.setIndex(new THREE.BufferAttribute(rIdx, 1));
+          g.computeVertexNormals();
+          hlodParts.push(g);
+        };
+
+        // North Continental Shoreline Ribbon (Lagoa / Jardim Botânico / Humaitá)
+        const northRibbonPts: { x: number; z: number; nx: number; nz: number; wFront: number; wBack: number }[] = [];
+        const northRibbonSteps = 44;
+        for (let i = 0; i < northRibbonSteps; i++) {
+          const u = i / (northRibbonSteps - 1);
+          const sLoc = (lagoaSMin + (lagoaSMax - lagoaSMin) * u) - lagoaSCenter;
+          const dShore = evalNorthShoreD(u);
+          northRibbonPts.push({
+            x: fLagRef.posX + lTx * sLoc + lRx * dShore,
+            z: fLagRef.posZ + lTz * sLoc + lRz * dShore,
+            nx: lRx,
+            nz: lRz,
+            wFront: 26.0,
+            wBack: 44.0,
+          });
+        }
+        pushContinentalRibbon(northRibbonPts);
+
+        // 1. North Rim — 3 Stepped Urban Rows with Organic Gaps (9–24 m tall, STRICT 0 mountain collisions!)
+        const northCount = 74;
         for (let i = 0; i < northCount; i++) {
           const u = i / (northCount - 1);
           const sLoc = (lagoaSMin + (lagoaSMax - lagoaSMin) * u) - lagoaSCenter;
-          // Waterfront buildings sit cleanly along dShore - 20 m (in front of mountain cutout 1440..1660 m!)
           const dShore = evalNorthShoreD(u);
-          const dBuild = dShore - 18.0 + (hash01(i * 3.17) - 0.5) * 16.0;
-          const wx = fLagRef.posX + lTx * sLoc + lRx * dBuild;
-          const wz = fLagRef.posZ + lTz * sLoc + lRz * dBuild;
-          const wS = 28.0 + hash01(i * 5.23) * 18.0;
-          const wD = 20.0 + hash01(i * 7.41) * 12.0;
-          const hTop = OCEAN_Y + 26.0 + hash01(i * 11.13) * 32.0; // 26..58 m readable skyline above Ipanema rooftops!
-          pushSkylineBldg(wx, wz, wS, wD, hTop, lagYaw + (hash01(i * 2.9) - 0.5) * 0.14, shorePalette[i % shorePalette.length]);
 
-          // Second rear backdrop tier for deep layered Zona Sul silhouette against Tijuca foothills
-          if (i % 2 === 0) {
-            const dRear = dShore + 24.0 + hash01(i * 4.71) * 18.0;
-            const rWx = fLagRef.posX + lTx * (sLoc + 10.0) + lRx * dRear;
-            const rWz = fLagRef.posZ + lTz * (sLoc + 10.0) + lRz * dRear;
-            pushSkylineBldg(
-              rWx, rWz,
-              34.0 + hash01(i * 8.1) * 20.0,
-              24.0 + hash01(i * 6.3) * 14.0,
-              OCEAN_Y + 38.0 + hash01(i * 9.7) * 34.0,
-              lagYaw,
-              shorePalette[(i + 2) % shorePalette.length]
-            );
+          // Row 1 (front marginal blocks, 9–15 m, deliberate ~18% street gaps)
+          if (hash01(i * 17.3 + 0.4) > 0.18) {
+            const dRow1 = dShore - 12.0 + (hash01(i * 3.17) - 0.5) * 6.0;
+            const wx = fLagRef.posX + lTx * sLoc + lRx * dRow1;
+            const wz = fLagRef.posZ + lTz * sLoc + lRz * dRow1;
+            const wS = 16.0 + hash01(i * 5.23) * 11.0;
+            const wD = 12.0 + hash01(i * 7.41) * 6.0;
+            const h1 = 9.0 + hash01(i * 11.13) * 6.0; // 9–15 m
+            pushSkylineBldgIfClear(wx, wz, wS, wD, h1, lagYaw + (hash01(i * 2.9) - 0.5) * 0.10, shorePalette[i % shorePalette.length]);
           }
 
-          // Colar Contínuo de Luzes da Orla da Lagoa (strictly waterfront-side of skyline so NEVER occluded!)
-          const dLamp = dShore - 38.0;
-          const lx = fLagRef.posX + lTx * sLoc + lRx * dLamp;
-          const lz = fLagRef.posZ + lTz * sLoc + lRz * dLamp;
-          orlaBulbHalos.push({ pos: new THREE.Vector3(lx, OCEAN_Y + 9.2, lz), kind: 3 });
+          // Row 2 (mid neighborhood tier, 13–20 m, offset slightly with ~25% gaps)
+          if (hash01(i * 23.1 + 1.2) > 0.25) {
+            const dRow2 = dShore + 8.0 + (hash01(i * 4.71) - 0.5) * 7.0;
+            const r2x = fLagRef.posX + lTx * (sLoc + 8.0) + lRx * dRow2;
+            const r2z = fLagRef.posZ + lTz * (sLoc + 8.0) + lRz * dRow2;
+            const wS2 = 18.0 + hash01(i * 8.1) * 12.0;
+            const wD2 = 13.0 + hash01(i * 6.3) * 6.0;
+            const h2 = 13.0 + hash01(i * 9.7) * 7.0; // 13–20 m
+            pushSkylineBldgIfClear(r2x, r2z, wS2, wD2, h2, lagYaw, shorePalette[(i + 2) % shorePalette.length]);
+          }
+
+          // Row 3 (rear backdrop tier, 17–24 m, placed ONLY where mountain foot stays > yAgua + 5.0 m clear!)
+          if (i % 2 === 0 && hash01(i * 31.7 + 2.5) > 0.28) {
+            const dRow3 = dShore + 27.0 + (hash01(i * 6.13) - 0.5) * 6.0;
+            const r3x = fLagRef.posX + lTx * (sLoc - 6.0) + lRx * dRow3;
+            const r3z = fLagRef.posZ + lTz * (sLoc - 6.0) + lRz * dRow3;
+            const wS3 = 20.0 + hash01(i * 12.7) * 10.0;
+            const wD3 = 14.0 + hash01(i * 9.1) * 5.0;
+            const h3 = 17.0 + hash01(i * 13.3) * 7.0; // 17–24 m
+            pushSkylineBldgIfClear(r3x, r3z, wS3, wD3, h3, lagYaw, shorePalette[(i + 4) % shorePalette.length]);
+          }
+
+          // Lagoa opposite shoreline halo strictly on dry edge of continental strip (y = yAgua + 3.0 m, 0 over water, 0 in hills!)
           if (i % 2 === 0) {
-            registerWorldLight(lx, lz, 64.0, 0.62, 0);
+            const dLamp = dShore - 23.0;
+            const lx = fLagRef.posX + lTx * sLoc + lRx * dLamp;
+            const lz = fLagRef.posZ + lTz * sLoc + lRz * dLamp;
+            if (sampleMountainElevationAtXZ(lx, lz) <= MAX_ALLOWED_HILL_Y) {
+              orlaBulbHalos.push({ pos: new THREE.Vector3(lx, yAgua + 3.0, lz), kind: 3 });
+              registerWorldLight(lx, lz, 48.0, 0.34, 0);
+            }
           }
         }
 
-        // 2. East Flank (Fonte da Saudade / Corte do Cantagalo) & West Flank (Gávea / Jockey / Jardim Botânico)
+        // 2. East Flank (Fonte da Saudade / Cantagalo foot) & West Flank (Gávea / Jockey)
+        //    STRICTLY filtered by sampleMountainElevationAtXZ <= yAgua + 5.0 m -> ZERO hill piercing!
         for (const flank of [
           { sEdge: lagoaSMin + 12.0, sDir: -1, uEdge: 0.0 },
           { sEdge: lagoaSMax - 12.0, sDir: 1, uEdge: 1.0 },
         ]) {
-          const dEnd = evalNorthShoreD(flank.uEdge) - 24.0;
-          const dStart = 300.0;
+          const dEnd = evalNorthShoreD(flank.uEdge) - 20.0;
+          const dStart = 310.0;
+          const flankRibbonPts: { x: number; z: number; nx: number; nz: number; wFront: number; wBack: number }[] = [];
           const flankCount = 26;
           for (let j = 0; j < flankCount; j++) {
             const t = j / (flankCount - 1);
             const dPos = dStart + (dEnd - dStart) * t;
-            const sLoc = (flank.sEdge + flank.sDir * (14.0 + hash01(j * 6.7 + flank.uEdge * 13.0) * 16.0)) - lagoaSCenter;
-            const wx = fLagRef.posX + lTx * sLoc + lRx * dPos;
-            const wz = fLagRef.posZ + lTz * sLoc + lRz * dPos;
-            pushSkylineBldg(
-              wx, wz,
-              26.0 + hash01(j * 4.3) * 16.0,
-              34.0 + hash01(j * 8.9) * 18.0,
-              OCEAN_Y + 24.0 + hash01(j * 10.1 + flank.uEdge * 5.0) * 30.0,
-              lagYaw,
-              shorePalette[(j + 1) % shorePalette.length]
-            );
-            const sLamp = (flank.sEdge - flank.sDir * 14.0) - lagoaSCenter;
-            const lx = fLagRef.posX + lTx * sLamp + lRx * dPos;
-            const lz = fLagRef.posZ + lTz * sLamp + lRz * dPos;
-            orlaBulbHalos.push({ pos: new THREE.Vector3(lx, OCEAN_Y + 8.6, lz), kind: 3 });
+            const sBase = flank.sEdge - lagoaSCenter;
+            const bx = fLagRef.posX + lTx * sBase + lRx * dPos;
+            const bz = fLagRef.posZ + lTz * sBase + lRz * dPos;
+            flankRibbonPts.push({
+              x: bx,
+              z: bz,
+              nx: lTx * flank.sDir,
+              nz: lTz * flank.sDir,
+              wFront: 14.0,
+              wBack: 36.0,
+            });
+
+            if (hash01(j * 19.7 + flank.uEdge * 11.0) > 0.20) {
+              const sLoc = (flank.sEdge + flank.sDir * (10.0 + hash01(j * 6.7 + flank.uEdge * 13.0) * 10.0)) - lagoaSCenter;
+              const wx = fLagRef.posX + lTx * sLoc + lRx * dPos;
+              const wz = fLagRef.posZ + lTz * sLoc + lRz * dPos;
+              const wS = 16.0 + hash01(j * 4.3) * 10.0;
+              const wD = 14.0 + hash01(j * 8.9) * 8.0;
+              const hFlank = 10.0 + hash01(j * 10.1 + flank.uEdge * 5.0) * 12.0; // 10–22 m
+              pushSkylineBldgIfClear(wx, wz, wS, wD, hFlank, lagYaw, shorePalette[(j + 1) % shorePalette.length]);
+            }
+
             if (j % 2 === 0) {
-              registerWorldLight(lx, lz, 58.0, 0.56, 0);
+              const sLamp = (flank.sEdge - flank.sDir * 10.0) - lagoaSCenter;
+              const lx = fLagRef.posX + lTx * sLamp + lRx * dPos;
+              const lz = fLagRef.posZ + lTz * sLamp + lRz * dPos;
+              if (sampleMountainElevationAtXZ(lx, lz) <= MAX_ALLOWED_HILL_Y) {
+                orlaBulbHalos.push({ pos: new THREE.Vector3(lx, yAgua + 3.0, lz), kind: 3 });
+                registerWorldLight(lx, lz, 42.0, 0.30, 0);
+              }
             }
           }
+          pushContinentalRibbon(flankRibbonPts);
         }
 
         const lagoaShoreGeom = this.trackGeo(mergeSimpleGeometriesUint16(hlodParts));
@@ -9356,7 +9842,7 @@ export class RioWorld3D {
           new THREE.ShaderMaterial({
             side: THREE.FrontSide,
             uniforms: {
-              uHeightFogColor: rioGlobalLightUniforms.uHeightFogColor,
+              uHeightFogColor: rioLiveShaderUniforms.uHorizonNightColor,
               uHeightFogDensity: rioGlobalLightUniforms.uHeightFogDensity,
               uHeightFogFalloff: rioGlobalLightUniforms.uHeightFogFalloff,
               uOceanY: rioGlobalLightUniforms.uOceanY,
@@ -9388,29 +9874,31 @@ export class RioWorld3D {
               void main() {
                 mediump vec3 N = normalize(vWorldNormal);
                 mediump float moonNdl = max(dot(N, normalize(uMoonDir)), 0.0);
-                // Readable nocturnal Carioca skyline concrete/glass silhouette (deep night slate, never pure black)
-                mediump vec3 col = vBaseCol * (0.14 + 0.20 * moonNdl + 0.08 * max(N.y, 0.0));
-                // Classy nocturnal apartment window grid across opposite Lagoa towers (~26% warm amber occupancy)
-                mediump float isFacade = 1.0 - smoothstep(0.45, 0.72, abs(N.y));
-                mediump float aboveQuay = smoothstep(0.8, 3.2, vWorldPos.y);
+                // Dark nocturnal Carioca waterfront facade (#101722) & continental base (#10171f)
+                mediump vec3 col = vBaseCol * (0.48 + 0.34 * moonNdl + 0.14 * max(N.y, 0.0));
+                // Subtle nocturnal window grid strictly on vertical building walls ABOVE continental ground (+2.8 m)
+                // Only 18-24% (~21%) lit windows with emissiveIntensity <= 0.30!
+                mediump float isFacade = 1.0 - smoothstep(0.38, 0.65, abs(N.y));
+                mediump float aboveGround = smoothstep(2.6, 4.2, float(vWorldPos.y));
                 mediump vec3 winGlow = vec3(0.0);
-                if (isFacade > 0.05 && aboveQuay > 0.05) {
-                  mediump float horizCoord = abs(N.x) > abs(N.z) ? vWorldPos.z : vWorldPos.x;
-                  mediump vec2 winGrid = vec2(horizCoord * 0.20, vWorldPos.y * 0.28);
+                if (isFacade > 0.05 && aboveGround > 0.05) {
+                  mediump float horizCoord = abs(N.x) > abs(N.z) ? float(vWorldPos.z) : float(vWorldPos.x);
+                  mediump vec2 winGrid = vec2(horizCoord * 0.22, float(vWorldPos.y) * 0.30);
                   mediump vec2 cellId = floor(winGrid);
                   mediump vec2 cellUv = fract(winGrid);
-                  mediump float pane = step(0.24, cellUv.x) * step(cellUv.x, 0.76) * step(0.28, cellUv.y) * step(cellUv.y, 0.72);
+                  mediump float pane = step(0.26, cellUv.x) * step(cellUv.x, 0.74) * step(0.30, cellUv.y) * step(cellUv.y, 0.70);
                   mediump float litRand = winHash(cellId);
-                  mediump float litOn = smoothstep(0.70, 0.78, litRand);
-                  mediump vec3 warmWin = mix(vec3(1.0, 0.66, 0.26), vec3(0.96, 0.88, 0.72), step(0.92, litRand));
-                  winGlow = warmWin * (pane * litOn * isFacade * aboveQuay * 0.58);
+                  mediump float litOn = smoothstep(0.77, 0.81, litRand); // ~21% occupancy (within 18-24%!)
+                  mediump vec3 warmWin = mix(vec3(0.98, 0.66, 0.28), vec3(0.92, 0.84, 0.68), step(0.94, litRand));
+                  winGlow = warmWin * (pane * litOn * isFacade * aboveGround * 0.28);
                 }
-                // Warm sodium waterfront quay bounce rising gently along Lagoa opposite shoreline
-                mediump float quayBounce = exp(-max(vWorldPos.y + 1.2, 0.0) * 0.16) * 0.26;
-                col += vec3(1.0, 0.60, 0.22) * quayBounce * isFacade;
-                // Atmospheric marine height-fog preserving distant warm amber city sparkle without neon blowout
-                mediump float fogF = rioEvalHeightFogFactor(vWorldPos);
-                col = mix(col, uHeightFogColor * 1.08, fogF * 0.64) + winGlow * (1.0 - fogF * 0.52);
+                // Subtle warm streetlamp bounce near continental ground strip
+                mediump float quayBounce = exp(-max(float(vWorldPos.y) - 1.2, 0.0) * 0.22) * 0.075;
+                col += vec3(0.95, 0.60, 0.24) * quayBounce * isFacade;
+                // Atmospheric Height Fog attenuation up to 0.70 toward HORIZON_NIGHT_COLOR (#122642)
+                mediump float fogRaw = rioEvalHeightFogFactor(vWorldPos);
+                mediump float distFog = clamp(fogRaw * 1.25, 0.0, 0.70);
+                col = mix(col + winGlow, uHeightFogColor, distFog);
                 gl_FragColor = vec4(col, 1.0);
                 #include <tonemapping_fragment>
                 #include <colorspace_fragment>
@@ -9418,14 +9906,14 @@ export class RioWorld3D {
             `,
           })
         );
-        (lagoaShoreMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_lagoa_opposite_shoreline_hlod_v3';
+        (lagoaShoreMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_lagoa_opposite_shoreline_hlod_v4_a13d';
         const lagoaShoreMesh = new THREE.Mesh(lagoaShoreGeom, lagoaShoreMat);
         lagoaShoreMesh.name = 'rioLagoaOppositeShorelineHLOD';
         lagoaShoreMesh.frustumCulled = false;
         this.group.add(lagoaShoreMesh);
       }
 
-      // S2-A.13c Radial luminaire, beach floodlight & continuous Lagoa shoreline necklace halos (1 InstancedMesh billboard!)
+      // S2-A.13d Radial luminaire, beach floodlight & trimmed Lagoa shoreline necklace halos (1 InstancedMesh billboard!)
       if (orlaBulbHalos.length > 0) {
         const haloGeom = this.trackGeo(new THREE.PlaneGeometry(2.2, 2.2));
         const haloTintData = new Float32Array(orlaBulbHalos.length * 3);
@@ -9445,11 +9933,11 @@ export class RioWorld3D {
             haloTintData[i * 3 + 2] = 0.24;
             haloScaleData[i] = 1.18;
           } else if (kind === 3) {
-            // Distant Lagoa opposite shoreline golden necklace bead (aHaloScale > 2.5 enables far visibility out to 3800 m!)
-            haloTintData[i * 3] = 1.0;
-            haloTintData[i * 3 + 1] = 0.64;
-            haloTintData[i * 3 + 2] = 0.22;
-            haloScaleData[i] = 6.4;
+            // Distant Lagoa opposite shoreline necklace bead (-45% scale: 6.4 -> 3.5, strictly on dry shore edge!)
+            haloTintData[i * 3] = 0.95;
+            haloTintData[i * 3 + 1] = 0.62;
+            haloTintData[i * 3 + 2] = 0.24;
+            haloScaleData[i] = 3.5;
           } else {
             // Street sodium amber
             haloTintData[i * 3] = RIO_SCENE_CONFIG.lighting.lampHaloOuterLinear[0];
@@ -9505,7 +9993,8 @@ export class RioWorld3D {
                 mediump float edgeMask = smoothstep(1.0, 0.52, r);
                 mediump vec3 col = ${formatGlslVec3(RIO_SCENE_CONFIG.lighting.lampHaloCoreLinear, 2)} * exp(-r2 * 16.0) + vHaloTint * exp(-r2 * 3.8) * 0.66;
                 mediump float nearFade = smoothstep(2.0, 8.0, float(vCamDist)) * smoothstep(280.0, 160.0, float(vCamDist));
-                mediump float farFade = smoothstep(60.0, 180.0, float(vCamDist)) * smoothstep(3800.0, 2600.0, float(vCamDist)) * 1.05;
+                // S2-A.13d -45% brightness on distant Lagoa necklace halos (1.05 -> 0.58)
+                mediump float farFade = smoothstep(80.0, 220.0, float(vCamDist)) * smoothstep(3800.0, 2500.0, float(vCamDist)) * 0.58;
                 mediump float distFade = mix(nearFade, farFade, vIsFarNecklace);
                 gl_FragColor = vec4(col * edgeMask * distFade * 0.90, 1.0);
               }
@@ -9620,170 +10109,8 @@ export class RioWorld3D {
         this.group.add(radarInst);
         this.orlaNearObjects.push(radarInst);
       }
-    }
 
-    const lampPoleMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.42, metalness: 0.68 })
-    );
-
-    // 15h. CONTINUOUS ZONA SUL MOUNTAIN RANGE HEIGHTFIELD (rioZonaSulMountainRange, 72 x 28 = 2,016 verts!)
-    //      Replaces ALL old revolution domes with polar pinch ("bolhas com umbigo")!
-    //      Domain s ∈ [-650 m, sOrlaEnd + 180 m], d ∈ [+550 m, +2450 m], Uint16Array, FrontSide CCW, flatShading: false:
-    //        1. Morro do Cantagalo / Cabritos (s ≈ -320..+320, d ≈ +680..+1150, 175–220 m)
-    //        2. Maciço da Tijuca / Sumaré (s ≈ +450..+1850, d ≈ +1500..+2250, 280–460 m)
-    //        3. Pico do Corcovado (s ≈ +820, d ≈ +1720, y ≈ +580 m) + Illuminated Cristo Redentor!
-    {
-      const colsS = 72;
-      const rowsD = 28;
-      const vCount = colsS * rowsD; // 2,016 verts (< 65,535 -> Uint16Array!)
-      const mPos = new Float32Array(vCount * 3);
-      const mCol = new Float32Array(vCount * 3);
-      const mIdx = new Uint16Array((colsS - 1) * (rowsD - 1) * 6);
-
-      const sRangeMin = -650.0;
-      const sRangeMax = sOrlaEnd + 180.0; // ≈ 2344.7 m
-      const dRangeMin = 550.0;
-      const dRangeMax = 2450.0;
-      const sRef = 750.0;
-
-      const fRef = createRioSplineFrame();
-      sampleOrlaExtendedFrameInto(fRef, sRef);
-      const hR = Math.max(1e-9, Math.hypot(fRef.tangentX, fRef.tangentZ));
-      const txR = fRef.tangentX / hR;
-      const tzR = fRef.tangentZ / hR;
-      const rxR = -tzR;
-      const rzR = txR;
-
-      const rangeToWorldXZ = (sVal: number, dVal: number): [number, number] => {
-        const ds = sVal - sRef;
-        return [
-          fRef.posX + txR * ds + rxR * dVal,
-          fRef.posZ + tzR * ds + rzR * dVal,
-        ];
-      };
-
-      // 3-octave rotated sinusoidal fbm for natural Carioca granite ridges, saddles & spurs (ZERO poles!)
-      const evalRangeFbm3 = (wx: number, wz: number): number => {
-        const x1 = wx * 0.0022 + wz * 0.0011;
-        const z1 = -wx * 0.0011 + wz * 0.0022;
-        const o1 = Math.sin(x1 + 0.7) * Math.cos(z1 - 0.4);
-        const x2 = wx * 0.0049 - wz * 0.0031;
-        const z2 = wx * 0.0031 + wz * 0.0049;
-        const o2 = Math.sin(x2 - 1.3) * Math.cos(z2 + 0.9);
-        const x3 = wx * 0.0108 + wz * 0.0067;
-        const z3 = -wx * 0.0067 + wz * 0.0108;
-        const o3 = Math.sin(x3 + 2.1) * Math.cos(z3 - 1.7);
-        return o1 * 0.54 + o2 * 0.30 + o3 * 0.16;
-      };
-
-      const gRidge = (
-        sVal: number, dVal: number,
-        sc: number, dc: number,
-        sigS: number, sigD: number,
-        rotRad: number,
-        amp: number,
-        sharpness = 1.0
-      ): number => {
-        const cs = Math.cos(rotRad);
-        const sn = Math.sin(rotRad);
-        const ds = sVal - sc;
-        const dd = dVal - dc;
-        const uLoc = (ds * cs - dd * sn) / sigS;
-        const vLoc = (ds * sn + dd * cs) / sigD;
-        const r2 = uLoc * uLoc + vLoc * vLoc;
-        return amp * Math.exp(-0.5 * Math.pow(r2, sharpness));
-      };
-
-      const CORCOVADO_S = 820.0;
-      const CORCOVADO_D = 1720.0;
-
-      const evalZonaSulMountainY = (sVal: number, dVal: number, u: number, v: number): number => {
-        if (u <= 0.001 || u >= 0.999 || v <= 0.001 || v >= 0.999) {
-          return OCEAN_Y - 20.0;
-        }
-        const [wx, wz] = rangeToWorldXZ(sVal, dVal);
-        const fbm = evalRangeFbm3(wx, wz);
-
-        // 1. Morro do Cantagalo / Pavão-Pavãozinho / Cabritos (East/NE behind Ipanema & east shore of Lagoa, 175–220 m)
-        const hCantagaloMain = gRidge(sVal, dVal, -150, 880, 210, 175, 0.22, 198.0, 0.95);
-        const hCantagaloWest = gRidge(sVal, dVal, 115, 1020, 170, 160, -0.18, 178.0, 0.95);
-        const hCantagaloEast = gRidge(sVal, dVal, -390, 810, 190, 185, 0.12, 162.0, 0.92);
-        const hCantagaloChain = Math.max(hCantagaloMain, hCantagaloWest, hCantagaloEast)
-          + 0.16 * Math.min(hCantagaloMain, hCantagaloWest);
-
-        // 2. Maciço da Tijuca / Sumaré / Dona Marta continuous northern massif (d ∈ [+1500, +2250], 280–460 m)
-        const hDonaMarta = gRidge(sVal, dVal, 290, 1710, 320, 250, 0.18, 315.0, 0.92);
-        const hTijucaCenter = gRidge(sVal, dVal, 840, 1880, 460, 285, -0.08, 355.0, 0.90);
-        const hSumare = gRidge(sVal, dVal, 1360, 1950, 390, 265, 0.15, 405.0, 0.92);
-        const hTijucaWest = gRidge(sVal, dVal, 1810, 1860, 340, 275, -0.22, 365.0, 0.92);
-        const hBackSpine = gRidge(sVal, dVal, 960, 2210, 880, 240, 0.04, 340.0, 0.95);
-        const hEastFlank = gRidge(sVal, dVal, -240, 1660, 360, 280, -0.14, 285.0, 0.95);
-        // Wooded Gávea / Jardim Botânico west foothills closing the west margin of Lagoa organically
-        const hGaveaFoothills = gRidge(sVal, dVal, 2110, 1180, 240, 420, -0.24, 218.0, 0.92);
-
-        const hTijucaChain = Math.max(
-          hDonaMarta,
-          hTijucaCenter,
-          hSumare,
-          hTijucaWest,
-          hBackSpine,
-          hEastFlank,
-          hGaveaFoothills
-        ) + 0.12 * Math.min(hTijucaCenter, hSumare);
-
-        // 3. Pico do Corcovado iconic granite peak rising smoothly out of the Tijuca massif to y ≈ +580 m!
-        const hCorcovadoPeak = gRidge(sVal, dVal, CORCOVADO_S, CORCOVADO_D, 155, 138, -0.10, 260.0, 1.05);
-
-        let rawH = Math.max(hCantagaloChain, hTijucaChain) + hCorcovadoPeak;
-
-        // Modulate mountain ridges naturally with 3-octave fbm (damped slightly near exact Corcovado summit)
-        const distCorc = Math.hypot((sVal - CORCOVADO_S) / 140, (dVal - CORCOVADO_D) / 140);
-        const fbmScale = lerp(0.04, 0.18, smoothstep(0.0, 1.4, distCorc));
-        rawH *= 1.0 + fbm * fbmScale;
-
-        // Keep open Lagoa Rodrigo de Freitas basin & opposite shoreline skyline (s ∈ [-240, +2140], d ∈ [+550, +1580])
-        // cleanly clear so rioLagoaOppositeShorelineHLOD & Colar de Luzes sit 100% IN FRONT OF the mountain foot!
-        const lagoaMaskS = smoothstep(-280.0, -80.0, sVal) * (1.0 - smoothstep(1960.0, 2180.0, sVal));
-        const lagoaMaskD = 1.0 - smoothstep(1580.0, 1780.0, dVal);
-        const lagoaCut = lagoaMaskS * lagoaMaskD;
-
-        // Smooth perimeter skirt fading cleanly to OCEAN_Y - 20 m on all 4 edges
-        const envS = smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.92, 1.0, u));
-        const envD = smoothstep(0.0, 0.07, v) * (1.0 - smoothstep(0.90, 1.0, v));
-        const perimEnv = envS * envD * (1.0 - lagoaCut);
-
-        const yMountain = lerp(OCEAN_Y - 20.0, OCEAN_Y + rawH, smoothstep(0.0, 0.22, perimEnv))
-          + rawH * (perimEnv - smoothstep(0.0, 0.22, perimEnv)) * 0.45;
-        return yMountain;
-      };
-
-      let corcovadoBestY = -Infinity;
-      let corcovadoWx = 0;
-      let corcovadoWz = 0;
-
-      for (let iv = 0; iv < rowsD; iv++) {
-        const v = iv / (rowsD - 1);
-        const dVal = dRangeMin + v * (dRangeMax - dRangeMin);
-        for (let iu = 0; iu < colsS; iu++) {
-          const u = iu / (colsS - 1);
-          const sVal = sRangeMin + u * (sRangeMax - sRangeMin);
-          const [wx, wz] = rangeToWorldXZ(sVal, dVal);
-          const wy = evalZonaSulMountainY(sVal, dVal, u, v);
-
-          const p3 = (iv * colsS + iu) * 3;
-          mPos[p3] = wx;
-          mPos[p3 + 1] = wy;
-          mPos[p3 + 2] = wz;
-
-          if (Math.abs(sVal - CORCOVADO_S) < 110 && Math.abs(dVal - CORCOVADO_D) < 110 && wy > corcovadoBestY) {
-            corcovadoBestY = wy;
-            corcovadoWx = wx;
-            corcovadoWz = wz;
-          }
-        }
-      }
-
-      // Check triangle winding so ALL faces are strictly FrontSide CCW upward/southward (+Y)
+      // Finalize Zona Sul Mountain Range mesh (already computed above for exact Lagoa collision checks!)
       const p0x = mPos[0], p0z = mPos[2];
       const p1x = mPos[3], p1z = mPos[5];
       const p2x = mPos[colsS * 3], p2z = mPos[colsS * 3 + 2];
@@ -9814,11 +10141,10 @@ export class RioWorld3D {
       rangeGeom.setIndex(new THREE.BufferAttribute(mIdx, 1));
       rangeGeom.computeVertexNormals();
 
-      // Slope-blended vertex colors using REAL computed vertex normals:
-      // Atlantic Forest (#2c3d33) + Carioca Granite (#5b5852) wherever normal.y < 0.72!
-      const cForest = new THREE.Color(0x2c3d33);
-      const cForestLight = new THREE.Color(0x364a3e);
-      const cGranite = new THREE.Color(0x5b5852);
+      // Nocturnal Atlantic Forest (#0e1b18) + Carioca Granite (#1e242c where normal.y < 0.72)
+      const cForest = new THREE.Color(0x162922);
+      const cForestLight = new THREE.Color(0x1f352c);
+      const cGranite = new THREE.Color(0x2d3540);
       const normAttr = rangeGeom.getAttribute('normal');
       for (let i = 0; i < vCount; i++) {
         const p3 = i * 3;
@@ -9831,8 +10157,7 @@ export class RioWorld3D {
         const fG = cForest.g + (cForestLight.g - cForest.g) * fVar * 0.55;
         const fB = cForest.b + (cForestLight.b - cForest.b) * fVar * 0.55;
 
-        // Steep rocky cliffs (normal.y < 0.72) + upper Corcovado granite monolith crown
-        const slopeRock = smoothstep(0.76, 0.50, ny);
+        const slopeRock = smoothstep(0.75, 0.52, ny);
         const highRock = smoothstep(370.0, 540.0, wy) * 0.65;
         const rockMix = Math.min(1.0, Math.max(slopeRock, highRock));
         mCol[p3] = fR + (cGranite.r - fR) * rockMix;
@@ -9843,15 +10168,15 @@ export class RioWorld3D {
       rangeGeom.computeBoundingSphere();
 
       const rangeMat = this.trackMat(
-        applyRioHeightFogShader(
+        applyRioNightHillShader(
           new THREE.MeshStandardMaterial({
             color: 0xffffff,
             vertexColors: true,
             roughness: 0.92,
             metalness: 0.0,
-            envMapIntensity: 0.22,
-            emissive: 0x141a1d,
-            emissiveIntensity: 0.30,
+            envMapIntensity: 0.16,
+            emissive: 0x0a1214,
+            emissiveIntensity: 0.14,
             flatShading: false,
             side: THREE.FrontSide,
             fog: true,
@@ -9865,7 +10190,7 @@ export class RioWorld3D {
       rangeMesh.frustumCulled = true;
       this.group.add(rangeMesh);
 
-      // Illuminated minimalist Cristo Redentor atop Pico do Corcovado (h = 32 m, arms span = 24 m)
+      // Illuminated minimalist Cristo Redentor atop Pico do Corcovado (warm monumental glow #f0ddb8, emissiveIntensity: 0.75!)
       const cristoParts: THREE.BufferGeometry[] = [];
       const pedestal = new THREE.BoxGeometry(6.2, 6.0, 6.2);
       pedestal.translate(0, 3.0, 0);
@@ -9878,29 +10203,33 @@ export class RioWorld3D {
       cristoParts.push(pedestal, robe, arms, head);
 
       const cristoGeom = this.trackGeo(mergeSimpleGeometriesUint16(cristoParts));
-      // Warm monument uplight on Cristo Redentor atop Pico do Corcovado (clearly legible golden silhouette from Orla & Lagoa!)
       const cristoMat = this.trackMat(
-        applyRioHeightFogShader(
+        applyRioHorizonFogShader(
           new THREE.MeshStandardMaterial({
-            color: 0xeae4d8,
-            emissive: 0xffe4b2,
-            emissiveIntensity: 1.42,
+            color: 0xe6decb,
+            emissive: 0xf0ddb8,
+            emissiveIntensity: 0.75,
             roughness: 0.68,
             metalness: 0.0,
             side: THREE.FrontSide,
             fog: true,
           }),
-          'cristo_redentor_uplight'
+          'cristo_redentor_uplight',
+          2800.0,
+          5600.0
         )
       );
       const cristoMesh = new THREE.Mesh(cristoGeom, cristoMat);
       cristoMesh.name = 'rioCorcovadoCristoRedentor';
       cristoMesh.position.set(corcovadoWx, corcovadoBestY - 2.0, corcovadoWz);
-      // Orient outstretched arms parallel to Ipanema/Leblon coastline so silhouette reads clearly from Orla & Lagoa!
       cristoMesh.rotation.y = headingYawFromFrame(fRef) - Math.PI * 0.5;
       cristoMesh.frustumCulled = true;
       this.group.add(cristoMesh);
     }
+
+    const lampPoleMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.42, metalness: 0.68 })
+    );
 
     // Street lamps outside Orla (partitioned into 3 corridor bands -> ZERO inside tunnels!)
     const poleParts: THREE.BufferGeometry[] = [];
