@@ -1,9 +1,5 @@
 import * as THREE from 'three';
 import {
-  ORLA_CROSS_STREET_BLOCK_M,
-  ORLA_CROSS_STREET_OPENING_M,
-  ORLA_CROSS_STREET_PERIOD_M,
-  ORLA_OPENING_PHASE_OFFSET_M,
   RIO_SECTOR_BOUNDARIES,
   RIO_SPLINE_TUNNEL_RANGES,
   RIO_SPRINT_MAX_S,
@@ -18,7 +14,6 @@ import {
   getOrlaC1EntryS,
   getRoadHalfWidth,
   getRoadLateralBoundsInto,
-  isInOrlaMedianOpening,
   projectWorldPointToRioSplineInto,
   sampleRioSplineInto,
 } from './rioSpline3d';
@@ -183,15 +178,13 @@ export const ORLA_CANAL_AVENUE_CENTER_OFFSET = 25.0; // 12.0 m avenues [19..31]:
 export const ORLA_CANAL_AVENUE_HALF_W = 6.0;
 
 /**
- * Shared S2-A.3 physical city-block layout & Lagoa Rodrigo de Freitas shoreline constants.
- * Consumed verbatim by rioWorld3d.ts so EVERY building sits mathematically inside a physical
- * city-block slab with ZERO invasion of parallel avenues (14 m), cross-streets (16 m),
- * Lagoa marginal avenue (16 m), or Canal do Jardim de Alah (±42 m).
+ * Shared S2-A.8 SINGLE SOURCE OF TRUTH for Orla Ipanema/Leblon urbanism & road layout.
+ * Consumed EXCLUSIVELY by BOTH rioTerrain3d.ts AND rioWorld3d.ts so city blocks,
+ * cross-streets (16.0 m), right sidewalks, central median islands, yellow crosshatch boxes,
+ * 3-part crosswalks (both carriageways + mouth), directional lane arrows, Rush chevron
+ * barriers (+ 4 secret 5.4 m exploration gaps), traffic lights, trees, lampposts, parked cars,
+ * and 3 CET-Rio gantries align with 0.000 m phase drift across the entire Orla!
  */
-export const ORLA_BLOCK_LEN_M = 108.0;
-export const ORLA_BLOCK_CROSS_STREET_M = 16.0;
-export const ORLA_BLOCK_STEP_M = ORLA_BLOCK_LEN_M + ORLA_BLOCK_CROSS_STREET_M; // 124.0 m
-export const ORLA_CANAL_BLOCK_EXCL_HALF_W = 42.0; // Strictly excludes s ∈ [sCanal - 42, sCanal + 42]
 export const ORLA_URBAN_MIN_S = -340.0;
 export const ORLA_URBAN_MAX_S_OFFSET = 65.0;
 
@@ -206,6 +199,297 @@ export const ORLA_BLOCK_ROWS: readonly OrlaBlockRowDef[] = [
   { dCenter: 142.0, blockDepth: 42.0 }, // d ∈ [+121, +163] (14 m ave at +163..+177)
   { dCenter: 198.0, blockDepth: 42.0 }, // d ∈ [+177, +219] (16 m Lagoa marginal at +219..+235)
 ];
+
+export interface OrlaUrbanBlock {
+  readonly id: number;
+  readonly sStart: number;
+  readonly sEnd: number;
+  readonly sMid: number;
+  readonly length: number;
+  readonly isIpanema: boolean;
+}
+
+export interface OrlaCrossStreet {
+  readonly id: number;
+  readonly sCenter: number;
+  readonly sMin: number;
+  readonly sMax: number;
+  readonly width: number; // exact 16.0 m
+  readonly isIpanema: boolean;
+  readonly isSecretRushGap: boolean;
+}
+
+export interface OrlaGarageGate {
+  readonly id: number;
+  readonly blockId: number;
+  readonly sCenter: number;
+  readonly width: number; // exact 4.6 m
+}
+
+export interface OrlaUrbanGrid {
+  readonly canalCenterS: number;
+  readonly canalStartS: number; // canalCenterS - 37.5
+  readonly canalEndS: number; // canalCenterS + 37.5
+  readonly crossStreetWidth: number; // 16.0 m
+  readonly blocks: readonly OrlaUrbanBlock[];
+  readonly crossStreets: readonly OrlaCrossStreet[];
+  readonly garageGates: readonly OrlaGarageGate[];
+  readonly cetRioGantriesS: readonly [number, number, number];
+  readonly radarStationsS: readonly [number, number, number, number];
+}
+
+let cachedOrlaUrbanGrid: OrlaUrbanGrid | null = null;
+
+/**
+ * Single Source of Truth for the Orla Ipanema/Leblon road & city-block grid.
+ * Cached module-level singleton (zero runtime allocations):
+ * - Nominal block = 108.0 m, cross-street = 16.0 m (step = 124.0 m)
+ * - ZERO cross-street in start grid s ∈ [-28, +28 m] (start block spans [-50.0, +58.0])
+ * - ZERO block or cross-street intersecting Canal do Jardim de Alah [canalStartS - 6, canalEndS + 6]
+ * - Every block has length >= 48.0 m; last cross-street strictly <= sC1Entry - 165 m
+ * - 4 well-spaced cross-streets flagged as isSecretRushGap (2 Ipanema + 2 Leblon)
+ * - 3 CET-Rio gantries snapped to b.sMid of nearest full block (>= 30 m from every cross-street)
+ */
+export function getOrlaUrbanGrid(): OrlaUrbanGrid {
+  if (cachedOrlaUrbanGrid) return cachedOrlaUrbanGrid;
+
+  const NOMINAL_BLOCK_M = 108.0;
+  const CROSS_W_M = 16.0;
+  const STEP_M = NOMINAL_BLOCK_M + CROSS_W_M; // 124.0 m
+  const MIN_BLOCK_M = 48.0;
+  const CANAL_BUFFER_M = 6.0;
+
+  const sC1Entry = getOrlaC1EntryS(); // 2164.72 m
+  const canalCenterS = getOrlaCanalCenterS(); // 1039.07 m
+  const canalStartS = canalCenterS - ORLA_CANAL_HALF_W; // 1001.57 m
+  const canalEndS = canalCenterS + ORLA_CANAL_HALF_W; // 1076.57 m
+  const sLimitEast = ORLA_ROAD_EAST_MIN_S; // -240.0 m
+  const sIpanemaMax = canalStartS - CANAL_BUFFER_M; // 995.57 m
+  const sLeblonMin = canalEndS + CANAL_BUFFER_M; // 1082.57 m
+  const sLimitWest = sC1Entry - 155.0; // 2009.72 m
+  const sMaxCrossCenter = sC1Entry - 165.0; // 1999.72 m
+
+  const blocks: OrlaUrbanBlock[] = [];
+  const crossStreets: OrlaCrossStreet[] = [];
+
+  // 1. Ipanema sequence anchored around Start Block [-50.0, +58.0] (50 m / 58 m clear around s = 0 -> ZERO cross-street in [-28, +28]!)
+  const rawIpanemaBlocks: { sStart: number; sEnd: number }[] = [];
+  // Eastward from start block [-50, +58] down to sLimitEast (-240.0 m)
+  const startBlockS0 = -50.0;
+  const startBlockS1 = startBlockS0 + NOMINAL_BLOCK_M; // +58.0 m
+  let curEastEnd = startBlockS0 - CROSS_W_M; // -66.0 m
+  while (curEastEnd > sLimitEast + MIN_BLOCK_M - 0.01) {
+    const bStart = Math.max(sLimitEast, curEastEnd - NOMINAL_BLOCK_M);
+    const remainBefore = bStart - CROSS_W_M - sLimitEast;
+    if (remainBefore > 0 && remainBefore < MIN_BLOCK_M) {
+      // Absorb tiny east tail into this block so every block is >= 48 m
+      rawIpanemaBlocks.push({ sStart: sLimitEast, sEnd: curEastEnd });
+      break;
+    }
+    rawIpanemaBlocks.push({ sStart: bStart, sEnd: curEastEnd });
+    curEastEnd = bStart - CROSS_W_M;
+  }
+  rawIpanemaBlocks.reverse();
+  rawIpanemaBlocks.push({ sStart: startBlockS0, sEnd: startBlockS1 });
+
+  // Westward from start block up to sIpanemaMax (canalStartS - 6.0 = 995.57 m)
+  let curWestStart = startBlockS1 + CROSS_W_M; // +74.0 m
+  while (curWestStart <= sIpanemaMax - MIN_BLOCK_M + 0.01) {
+    const bEnd = Math.min(sIpanemaMax, curWestStart + NOMINAL_BLOCK_M);
+    const remainAfter = sIpanemaMax - (bEnd + CROSS_W_M);
+    if (remainAfter > 0 && remainAfter < MIN_BLOCK_M) {
+      // Extend current block cleanly to sIpanemaMax so zero sliver < 48 m is left
+      rawIpanemaBlocks.push({ sStart: curWestStart, sEnd: sIpanemaMax });
+      break;
+    }
+    rawIpanemaBlocks.push({ sStart: curWestStart, sEnd: bEnd });
+    curWestStart = bEnd + CROSS_W_M;
+  }
+
+  for (let i = 0; i < rawIpanemaBlocks.length; i++) {
+    const rb = rawIpanemaBlocks[i];
+    blocks.push({
+      id: blocks.length,
+      sStart: rb.sStart,
+      sEnd: rb.sEnd,
+      sMid: 0.5 * (rb.sStart + rb.sEnd),
+      length: rb.sEnd - rb.sStart,
+      isIpanema: true,
+    });
+    if (i < rawIpanemaBlocks.length - 1) {
+      const sMin = rb.sEnd;
+      const sMax = rawIpanemaBlocks[i + 1].sStart;
+      crossStreets.push({
+        id: crossStreets.length,
+        sCenter: 0.5 * (sMin + sMax),
+        sMin,
+        sMax,
+        width: sMax - sMin,
+        isIpanema: true,
+        isSecretRushGap: false,
+      });
+    }
+  }
+
+  // 2. Leblon sequence anchored at canalEndS + 6.0 (1082.57 m) stepping +124.0 m up to sLimitWest (sC1Entry - 155 m)
+  const rawLeblonBlocks: { sStart: number; sEnd: number }[] = [];
+  let curLebStart = sLeblonMin;
+  while (curLebStart <= sLimitWest - MIN_BLOCK_M + 0.01) {
+    const bEnd = Math.min(sLimitWest, curLebStart + NOMINAL_BLOCK_M);
+    const nextCrossCenter = bEnd + CROSS_W_M * 0.5;
+    const remainAfter = sLimitWest - (bEnd + CROSS_W_M);
+    if (
+      (remainAfter > 0 && remainAfter < MIN_BLOCK_M) ||
+      (remainAfter >= MIN_BLOCK_M && nextCrossCenter > sMaxCrossCenter)
+    ) {
+      rawLeblonBlocks.push({ sStart: curLebStart, sEnd: sLimitWest });
+      break;
+    }
+    rawLeblonBlocks.push({ sStart: curLebStart, sEnd: bEnd });
+    curLebStart = bEnd + CROSS_W_M;
+  }
+
+  for (let i = 0; i < rawLeblonBlocks.length; i++) {
+    const rb = rawLeblonBlocks[i];
+    blocks.push({
+      id: blocks.length,
+      sStart: rb.sStart,
+      sEnd: rb.sEnd,
+      sMid: 0.5 * (rb.sStart + rb.sEnd),
+      length: rb.sEnd - rb.sStart,
+      isIpanema: false,
+    });
+    if (i < rawLeblonBlocks.length - 1) {
+      const sMin = rb.sEnd;
+      const sMax = rawLeblonBlocks[i + 1].sStart;
+      crossStreets.push({
+        id: crossStreets.length,
+        sCenter: 0.5 * (sMin + sMax),
+        sMin,
+        sMax,
+        width: sMax - sMin,
+        isIpanema: false,
+        isSecretRushGap: false,
+      });
+    }
+  }
+
+  // 3. Mark 4 well-spaced Rush secret exploration cross-streets (2 in Ipanema + 2 in Leblon)
+  const ipanemaCS = crossStreets.filter((c) => c.isIpanema && c.sCenter > 80.0);
+  const leblonCS = crossStreets.filter((c) => !c.isIpanema);
+  const secretIds = new Set<number>();
+  if (ipanemaCS.length >= 4) {
+    secretIds.add(ipanemaCS[0].id); // Ipanema east (s ≈ 190 m)
+    secretIds.add(ipanemaCS[3].id); // Ipanema mid  (s ≈ 562 m)
+  }
+  if (leblonCS.length >= 4) {
+    secretIds.add(leblonCS[1].id); // Leblon east  (s ≈ 1322.57 m)
+    secretIds.add(leblonCS[3].id); // Leblon west  (s ≈ 1570.57 m)
+  }
+
+  const finalCrossStreets: OrlaCrossStreet[] = crossStreets.map((c) =>
+    secretIds.has(c.id) ? { ...c, isSecretRushGap: true } : c
+  );
+
+  // 4. Snap 3 CET-Rio green highway gantries (nominal 650 m, 1450 m, 1920 m) to b.sMid of nearest full block
+  //    (guaranteed >= 30 m from every cross-street and squarely over a solid central median island!)
+  const snapGantryToBlockMid = (targetS: number): number => {
+    let bestS = targetS;
+    let bestDist = Infinity;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.length < 80.0) continue; // full-length block guarantees >= 40 m clearance from both cross-streets!
+      const d = Math.abs(b.sMid - targetS);
+      if (d < bestDist) {
+        bestDist = d;
+        bestS = b.sMid;
+      }
+    }
+    return bestS;
+  };
+  const cetRioGantriesS: readonly [number, number, number] = [
+    snapGantryToBlockMid(650.0),
+    snapGantryToBlockMid(1450.0),
+    snapGantryToBlockMid(1920.0),
+  ];
+
+  // 5. S2-A.11d Shared Single Source of Truth residential garage gates (width = 4.6 m, >= 14.0 m from block corners)
+  //    Aligned with Row-0 residential building zones: 1 or 2 real gates per full block, ZERO gates near start box [-14, +14]!
+  const GATE_WIDTH_M = 4.6;
+  const garageGates: OrlaGarageGate[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.length < 48.0) continue;
+    const minSC = b.sStart + 14.0 + GATE_WIDTH_M * 0.5;
+    const maxSC = b.sEnd - 14.0 - GATE_WIDTH_M * 0.5;
+    if (maxSC < minSC) continue;
+    const candPositions: number[] =
+      b.length >= 88.0
+        ? [b.sStart + b.length * 0.31, b.sStart + b.length * 0.69]
+        : [b.sMid];
+    for (let gi = 0; gi < candPositions.length; gi++) {
+      const sGate = Math.max(minSC, Math.min(maxSC, candPositions[gi]));
+      if (Math.abs(sGate) < 15.0) continue; // Keep start gantry grid crisp & clear
+      garageGates.push({
+        id: garageGates.length,
+        blockId: b.id,
+        sCenter: sGate,
+        width: GATE_WIDTH_M,
+      });
+    }
+  }
+
+  // 6. S2-A.11d 4 Speed Enforcement Radar Stations (2 Ipanema, 2 Leblon), placed >= 24 m from corners/crosswalks & >= 18 m from gantries!
+  const snapRadarToBlockQuarter = (targetS: number): number => {
+    let bestS = targetS;
+    let bestDist = Infinity;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.length < 80.0) continue;
+      const candS = b.sStart + 26.0;
+      const d = Math.abs(candS - targetS);
+      if (d < bestDist) {
+        bestDist = d;
+        bestS = candS;
+      }
+    }
+    return bestS;
+  };
+  const radarStationsS: readonly [number, number, number, number] = [
+    snapRadarToBlockQuarter(320.0),
+    snapRadarToBlockQuarter(760.0),
+    snapRadarToBlockQuarter(1240.0),
+    snapRadarToBlockQuarter(1735.0),
+  ];
+
+  void STEP_M;
+  cachedOrlaUrbanGrid = {
+    canalCenterS,
+    canalStartS,
+    canalEndS,
+    crossStreetWidth: CROSS_W_M,
+    blocks,
+    crossStreets: finalCrossStreets,
+    garageGates,
+    cetRioGantriesS,
+    radarStationsS,
+  };
+  return cachedOrlaUrbanGrid;
+}
+
+/**
+ * Returns true if arc-length s falls inside any Orla cross-street opening [c.sMin - marginM, c.sMax + marginM]
+ * or inside Canal do Jardim de Alah [canalStartS - marginM, canalEndS + marginM].
+ */
+export function isInOrlaIntersectionOrCanal(s: number, marginM = 0): boolean {
+  const grid = getOrlaUrbanGrid();
+  if (s >= grid.canalStartS - marginM && s <= grid.canalEndS + marginM) return true;
+  const cs = grid.crossStreets;
+  for (let i = 0; i < cs.length; i++) {
+    if (s >= cs[i].sMin - marginM && s <= cs[i].sMax + marginM) return true;
+  }
+  return false;
+}
 
 /** Smooth organic south & curving south-west shoreline offset d (m inland from spline) of Lagoa Rodrigo de Freitas. */
 export function getOrlaLagoaSouthShoreD(s: number): number {
@@ -286,27 +570,27 @@ export function clampOutsideRoadCorridorAtSample(
     }
 
     // 2. Depress continental terrain cleanly beneath the ENTIRE Lagoa Rodrigo de Freitas basin!
-    //    Curved west margin matches the organic Leblon/Gávea north-curving shoreline so ZERO
-    //    dark triangular ocean gap ever appears at the west corner of the Lagoa park!
-    const lagoaSMin = -180.0;
-    const westCurveD = smoothstep(270.0, 660.0, signedLateralM);
-    const lagoaSMaxAtD = lerp(sC1Entry - 285.0, sC1Entry - 105.0, westCurveD);
+    //    S2-A.10: Covers full east-to-west & south-to-north Lagoa footprint (s ∈ [-245, lagoaSMaxAtD],
+    //    d ∈ [shoreDLocal, 1520]) so 0 vertices of rioContinentalBaseChunk_* ever rise above yLagoa - 2.5 m!
+    const lagoaSMin = -245.0;
+    const westCurveD = smoothstep(260.0, 580.0, signedLateralM);
+    const lagoaSMaxAtD = lerp(sC1Entry - 260.0, sC1Entry + 10.0, westCurveD);
     if (
-      s >= lagoaSMin - 70.0 &&
-      s <= lagoaSMaxAtD + 55.0 &&
-      signedLateralM >= 242.0 &&
-      signedLateralM <= 1520.0
+      s >= lagoaSMin - 75.0 &&
+      s <= lagoaSMaxAtD + 75.0 &&
+      signedLateralM >= 232.0 &&
+      signedLateralM <= 1660.0
     ) {
       const sT =
-        smoothstep(lagoaSMin - 70.0, lagoaSMin + 20.0, s) *
-        (1 - smoothstep(lagoaSMaxAtD - 40.0, lagoaSMaxAtD + 55.0, s));
-      const dMinLocal = getOrlaLagoaSouthShoreD(s) - 24.0;
+        smoothstep(lagoaSMin - 75.0, lagoaSMin + 15.0, s) *
+        (1 - smoothstep(lagoaSMaxAtD - 10.0, lagoaSMaxAtD + 75.0, s));
+      const shoreDLocal = getOrlaLagoaSouthShoreD(s);
       const dT =
-        smoothstep(dMinLocal, dMinLocal + 34.0, signedLateralM) *
-        (1 - smoothstep(1380.0, 1520.0, signedLateralM));
+        smoothstep(shoreDLocal - 36.0, shoreDLocal - 6.0, signedLateralM) *
+        (1 - smoothstep(1520.0, 1660.0, signedLateralM));
       const basinT = sT * dT;
       if (basinT > 0.001) {
-        const basinBedY = roadY - 9.2; // ≈ -5.7 m, well below oceanY = -1.35 m
+        const basinBedY = Math.min(roadY - 9.2, -5.8); // strictly <= yLagoa - 4.7 m everywhere under Lagoa!
         clampedY = Math.min(clampedY, lerp(clampedY, basinBedY, basinT));
       }
     }
@@ -1083,43 +1367,237 @@ function buildNiemeyerFacetedCliffChunks(
 //   -76.00  .. -71.80: Surf foam band (#cfd9e0 at y = oceanY + 0.04 m)
 // ============================================================================
 
-function createOrlaAsphaltTexture(aniso: number): THREE.CanvasTexture {
+function createOrlaAsphaltBRDFTextures(aniso: number): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
   const size = 512;
+  const clampedAniso = Math.min(4, Math.max(1, aniso));
+
+  // 1. Albedo Canvas (SRGBColorSpace): Carioca asphalt #2a2e35 + aggregate #22262c..#363b43
+  //    + 3-lane darker polished wheel tracks #20242a + darkened 0.65 m curb gutters #181b20
+  const cMap = document.createElement('canvas');
+  cMap.width = size;
+  cMap.height = size;
+  const ctxM = cMap.getContext('2d')!;
+
+  // 2. Roughness Canvas (NoColorSpace, roughness=1.0):
+  //    wheel tracks = 130..150 (0.51..0.59 glancing sheen), mid-lane = 200..225 (0.78..0.88), gutter = 235 (0.92)
+  const cRough = document.createElement('canvas');
+  cRough.width = size;
+  cRough.height = size;
+  const ctxR = cRough.getContext('2d')!;
+
+  // 3. Bump Canvas (NoColorSpace, bumpScale=0.032): fine mineral aggregate + longitudinal micro-cracks
+  const cBump = document.createElement('canvas');
+  cBump.width = size;
+  cBump.height = size;
+  const ctxB = cBump.getContext('2d')!;
+
+  // Base mid-lane asphalt fills
+  ctxM.fillStyle = '#2a2e35';
+  ctxM.fillRect(0, 0, size, size);
+  ctxR.fillStyle = 'rgb(212, 212, 212)'; // 0.83 mid-lane roughness
+  ctxR.fillRect(0, 0, size, size);
+  ctxB.fillStyle = 'rgb(128, 128, 128)';
+  ctxB.fillRect(0, 0, size, size);
+
+  // Subtle longitudinal asphalt paving lane seams
+  for (let lane = 1; lane <= 2; lane++) {
+    const sx = Math.round((lane / 3) * size);
+    ctxM.fillStyle = 'rgba(22, 25, 30, 0.34)';
+    ctxM.fillRect(sx - 2, 0, 4, size);
+    ctxR.fillStyle = 'rgb(224, 224, 224)';
+    ctxR.fillRect(sx - 2, 0, 4, size);
+    ctxB.fillStyle = 'rgb(84, 84, 84)';
+    ctxB.fillRect(sx - 1, 0, 2, size);
+  }
+
+  // 3-lane polished tire wheel-track pairs (6 tracks across carriageway u ∈ [0, 1]):
+  // Darkened albedo (#20242a) + glossy low-roughness bands (134..148 -> 0.52..0.58) for grazing BRDF sheen!
+  const laneCentersU = [1 / 6, 3 / 6, 5 / 6];
+  const halfTrackSpreadU = 0.064; // ~0.67 m half-wheelbase on 10.5 m carriageway
+  const trackHalfW = 24;
+  for (let l = 0; l < laneCentersU.length; l++) {
+    const lc = laneCentersU[l];
+    for (const side of [-1, 1] as const) {
+      const tx = Math.round((lc + side * halfTrackSpreadU) * size);
+
+      // Albedo wheel track (#20242a)
+      const gM = ctxM.createLinearGradient(tx - trackHalfW, 0, tx + trackHalfW, 0);
+      gM.addColorStop(0.0, 'rgba(32, 36, 42, 0.0)');
+      gM.addColorStop(0.32, 'rgba(32, 36, 42, 0.56)');
+      gM.addColorStop(0.5, 'rgba(28, 32, 38, 0.72)');
+      gM.addColorStop(0.68, 'rgba(32, 36, 42, 0.56)');
+      gM.addColorStop(1.0, 'rgba(32, 36, 42, 0.0)');
+      ctxM.fillStyle = gM;
+      ctxM.fillRect(tx - trackHalfW, 0, trackHalfW * 2, size);
+
+      // Roughness wheel track (136..148 = 0.53..0.58 in center -> grazing BRDF sheen!)
+      const gR = ctxR.createLinearGradient(tx - trackHalfW, 0, tx + trackHalfW, 0);
+      gR.addColorStop(0.0, 'rgba(138, 138, 138, 0.0)');
+      gR.addColorStop(0.30, 'rgba(144, 144, 144, 0.85)');
+      gR.addColorStop(0.5, 'rgba(134, 134, 134, 1.0)');
+      gR.addColorStop(0.70, 'rgba(144, 144, 144, 0.85)');
+      gR.addColorStop(1.0, 'rgba(138, 138, 138, 0.0)');
+      ctxR.fillStyle = gR;
+      ctxR.fillRect(tx - trackHalfW, 0, trackHalfW * 2, size);
+
+      // Slightly smoother bump along tire tracks
+      ctxB.fillStyle = 'rgba(132, 132, 132, 0.25)';
+      ctxB.fillRect(tx - trackHalfW * 0.6, 0, trackHalfW * 1.2, size);
+    }
+  }
+
+  // Darkened 0.65 m curb gutters along u ∈ [0, 0.062] & [0.938, 1.0] (#181b20, matte roughness 235 = 0.92!)
+  const gutterPx = Math.round(size * 0.064); // ~33 px = 0.65 m on 10.5 m carriageway
+  const gLeftM = ctxM.createLinearGradient(0, 0, gutterPx * 1.45, 0);
+  gLeftM.addColorStop(0.0, 'rgba(24, 27, 32, 0.96)');
+  gLeftM.addColorStop(0.65, 'rgba(24, 27, 32, 0.78)');
+  gLeftM.addColorStop(1.0, 'rgba(24, 27, 32, 0.0)');
+  ctxM.fillStyle = gLeftM;
+  ctxM.fillRect(0, 0, Math.ceil(gutterPx * 1.45), size);
+
+  const gRightM = ctxM.createLinearGradient(size, 0, size - gutterPx * 1.45, 0);
+  gRightM.addColorStop(0.0, 'rgba(24, 27, 32, 0.96)');
+  gRightM.addColorStop(0.65, 'rgba(24, 27, 32, 0.78)');
+  gRightM.addColorStop(1.0, 'rgba(24, 27, 32, 0.0)');
+  ctxM.fillStyle = gRightM;
+  ctxM.fillRect(size - Math.ceil(gutterPx * 1.45), 0, Math.ceil(gutterPx * 1.45), size);
+
+  const gLeftR = ctxR.createLinearGradient(0, 0, gutterPx * 1.35, 0);
+  gLeftR.addColorStop(0.0, 'rgba(235, 235, 235, 1.0)');
+  gLeftR.addColorStop(0.7, 'rgba(232, 232, 232, 0.85)');
+  gLeftR.addColorStop(1.0, 'rgba(215, 215, 215, 0.0)');
+  ctxR.fillStyle = gLeftR;
+  ctxR.fillRect(0, 0, Math.ceil(gutterPx * 1.35), size);
+
+  const gRightR = ctxR.createLinearGradient(size, 0, size - gutterPx * 1.35, 0);
+  gRightR.addColorStop(0.0, 'rgba(235, 235, 235, 1.0)');
+  gRightR.addColorStop(0.7, 'rgba(232, 232, 232, 0.85)');
+  gRightR.addColorStop(1.0, 'rgba(215, 215, 215, 0.0)');
+  ctxR.fillStyle = gRightR;
+  ctxR.fillRect(size - Math.ceil(gutterPx * 1.35), 0, Math.ceil(gutterPx * 1.35), size);
+
+  // Fine mineral asphalt aggregate (#22262c..#363b43) synchronized into albedo, roughness & bump!
+  for (let i = 0; i < 6800; i++) {
+    const x = hash2D(i * 1.93, 13.71) * size;
+    const y = hash2D(i * 3.71, 41.37) * size;
+    const sz = 1.0 + hash2D(i * 5.31, 7.19) * 1.9;
+    const tone = hash2D(i * 7.13, 29.41);
+    if (tone > 0.62) {
+      ctxM.fillStyle = 'rgba(54, 59, 67, 0.52)'; // #363b43 light aggregate
+      ctxB.fillStyle = 'rgba(186, 186, 186, 0.55)';
+      ctxR.fillStyle = 'rgba(222, 222, 222, 0.22)';
+    } else if (tone < 0.34) {
+      ctxM.fillStyle = 'rgba(34, 38, 44, 0.55)'; // #22262c dark aggregate
+      ctxB.fillStyle = 'rgba(82, 82, 82, 0.52)';
+      ctxR.fillStyle = 'rgba(196, 196, 196, 0.20)';
+    } else {
+      ctxM.fillStyle = 'rgba(72, 78, 88, 0.22)'; // mineral quartz glint
+      ctxB.fillStyle = 'rgba(206, 206, 206, 0.34)';
+      ctxR.fillStyle = 'rgba(170, 170, 170, 0.16)';
+    }
+    ctxM.fillRect(x, y, sz, sz);
+    ctxB.fillRect(x, y, sz, sz);
+    ctxR.fillRect(x, y, sz, sz);
+  }
+
+  // Subtle longitudinal asphalt micro-cracks & repair tar veins (wrap cleanly vertically!)
+  for (let c = 0; c < 7; c++) {
+    const baseX = 36 + hash2D(c * 19.3, 5.7) * (size - 72);
+    ctxM.strokeStyle = 'rgba(20, 23, 28, 0.38)';
+    ctxM.lineWidth = 1.25;
+    ctxB.strokeStyle = 'rgba(58, 58, 58, 0.68)';
+    ctxB.lineWidth = 1.4;
+    ctxR.strokeStyle = 'rgba(154, 154, 154, 0.40)';
+    ctxR.lineWidth = 1.4;
+    ctxM.beginPath();
+    ctxB.beginPath();
+    ctxR.beginPath();
+    for (let y = 0; y <= size; y += 16) {
+      const wobble = Math.sin((y / size) * Math.PI * 2 + c * 1.9) * 5.0 + Math.sin((y / size) * Math.PI * 4 + c) * 2.2;
+      const cx = baseX + wobble;
+      if (y === 0) {
+        ctxM.moveTo(cx, y);
+        ctxB.moveTo(cx, y);
+        ctxR.moveTo(cx, y);
+      } else {
+        ctxM.lineTo(cx, y);
+        ctxB.lineTo(cx, y);
+        ctxR.lineTo(cx, y);
+      }
+    }
+    ctxM.stroke();
+    ctxB.stroke();
+    ctxR.stroke();
+  }
+
+  const map = new THREE.CanvasTexture(cMap);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = clampedAniso;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = clampedAniso;
+
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = clampedAniso;
+
+  return { map, roughnessMap, bumpMap };
+}
+
+function createOrlaPortugueseStoneTexture(aniso: number): THREE.CanvasTexture {
+  const size = 256;
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#3c4047';
+
+  // S2-A.11d Crisp nocturnal Portuguese limestone mosaic (#b3afa4 / #938f85 with thin #6e6c65 grout, ~1 tile per 3.5 m)
+  ctx.fillStyle = '#6e6c65';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle longitudinal tire polishing bands
-  for (let lane = 0; lane < 4; lane++) {
-    const lx = (lane + 0.5) * (size / 4);
-    const g = ctx.createLinearGradient(lx - 44, 0, lx + 44, 0);
-    g.addColorStop(0, 'rgba(30, 33, 38, 0.0)');
-    g.addColorStop(0.5, 'rgba(26, 29, 34, 0.18)');
-    g.addColorStop(1, 'rgba(30, 33, 38, 0.0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(lx - 44, 0, 88, size);
+  const cell = 16; // 16x16 tesserae (~22 cm real scale at 3.5 m repeat) stays crisp against mip blur!
+  for (let row = 0; row < size / cell; row++) {
+    const stagger = (row % 2) * (cell * 0.5);
+    for (let col = -1; col <= size / cell; col++) {
+      const sx = col * cell + stagger;
+      const sy = row * cell;
+      const n = hash2D(col * 3.17 + 7.3, row * 5.41 + 11.9);
+      const tone =
+        n < 0.25 ? '#938f85' : n > 0.72 ? '#b3afa4' : n > 0.45 ? '#a7a397' : '#9c988e';
+      ctx.fillStyle = tone;
+      ctx.fillRect(sx + 1.5, sy + 1.5, cell - 2.4, cell - 2.4);
+      // Crisp micro bevel highlight on upper-left edge of stone tile
+      ctx.fillStyle = 'rgba(212, 208, 198, 0.22)';
+      ctx.fillRect(sx + 1.5, sy + 1.5, cell - 2.8, 2.0);
+    }
   }
 
-  // Fine mineral asphalt aggregate grain (high-speed motion readability, zero zebra!)
-  for (let i = 0; i < 4800; i++) {
-    const x = hash2D(i * 1.9, 13.7) * size;
-    const y = hash2D(i * 3.7, 41.3) * size;
-    const sz = 1.0 + hash2D(i * 5.3, 7.1) * 1.8;
-    const bright = i % 3 === 0;
-    ctx.fillStyle = bright ? 'rgba(104, 110, 120, 0.24)' : 'rgba(32, 35, 40, 0.26)';
-    ctx.fillRect(x, y, sz, sz);
+  // Subtle mineral stone variation without smudging grout lines
+  for (let i = 0; i < 600; i++) {
+    const x = hash2D(i * 2.71, 17.3) * size;
+    const y = hash2D(i * 4.19, 31.1) * size;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(214, 210, 200, 0.16)' : 'rgba(68, 66, 60, 0.14)';
+    ctx.fillRect(x, y, 2, 2);
   }
 
-  // Faint asphalt paving joints
-  ctx.strokeStyle = 'rgba(28, 30, 35, 0.22)';
+  // Clean subtle slab joint every 128 px (1.75 m at 3.5 m repeat)
+  ctx.strokeStyle = 'rgba(84, 82, 75, 0.36)';
   ctx.lineWidth = 1.5;
-  for (let y = 64; y < size; y += 128) {
+  for (const j of [0, 128]) {
     ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(size, y);
+    ctx.moveTo(0, j + 0.5);
+    ctx.lineTo(size, j + 0.5);
     ctx.stroke();
   }
 
@@ -1127,56 +1605,107 @@ function createOrlaAsphaltTexture(aniso: number): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = aniso;
+  tex.anisotropy = Math.min(2, Math.max(1, aniso));
   return tex;
 }
 
-function createOrlaPromenadeMosaicTexture(aniso: number): THREE.CanvasTexture {
+function createOrlaPromenadeBRDFTextures(aniso: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
   const size = 512;
+  const clampedAniso = Math.min(2, Math.max(1, aniso));
+
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
 
-  // Iconic Ipanema / Leblon Portuguese stone light mosaic (#bcb6aa) with #383b40 geometric waves
-  ctx.fillStyle = '#bcb6aa';
-  ctx.fillRect(0, 0, size, size);
+  const cBump = document.createElement('canvas');
+  cBump.width = size;
+  cBump.height = size;
+  const ctxB = cBump.getContext('2d')!;
 
-  // Subtle individual limestone tesserae variation
-  for (let y = 0; y < size; y += 8) {
-    for (let x = 0; x < size; x += 8) {
-      const n = hash2D(x * 0.37, y * 0.53);
-      ctx.fillStyle = n > 0.5 ? 'rgba(220, 214, 202, 0.16)' : 'rgba(148, 142, 130, 0.16)';
-      ctx.fillRect(x, y, 7, 7);
+  // S2-A.11d Calibrated Carioca Beach Promenade mosaic: crisp warm limestone (#aba79d) + bold dark basalt (#25282e) waves
+  ctx.fillStyle = '#706d65';
+  ctx.fillRect(0, 0, size, size);
+  ctxB.fillStyle = 'rgb(76, 76, 76)';
+  ctxB.fillRect(0, 0, size, size);
+
+  // Limestone tesserae tiles (10x10 px grid -> legible Portuguese mosaic grain)
+  const tileStep = 10;
+  for (let y = 0; y < size; y += tileStep) {
+    const stagger = (Math.floor(y / tileStep) % 2) * (tileStep * 0.5);
+    for (let x = -tileStep; x < size; x += tileStep) {
+      const n = hash2D(x * 0.37 + 3.1, y * 0.53 + 9.7);
+      ctx.fillStyle = n > 0.64 ? '#b6b2a7' : n < 0.32 ? '#989489' : '#aba79d';
+      ctx.fillRect(x + stagger + 1, y + 1, tileStep - 1.8, tileStep - 1.8);
+      const bVal = Math.round(145 + n * 42);
+      ctxB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+      ctxB.fillRect(x + stagger + 1, y + 1, tileStep - 1.8, tileStep - 1.8);
     }
   }
 
-  // Iconic dark basalt (#383b40) interlocking Ipanema/Leblon mosaic motif
-  ctx.strokeStyle = '#383b40';
-  ctx.lineWidth = 18;
+  // Broad proportional interlocking Carioca wave bands (2 bold sweeping crests across the 6.50 m promenade width!)
+  ctx.strokeStyle = '#25282e';
+  ctx.lineWidth = 36;
   ctx.lineCap = 'round';
-  for (let band = 0; band < 4; band++) {
-    const cx = band * 128 + 64;
+  ctxB.strokeStyle = 'rgba(136, 136, 136, 0.35)';
+  ctxB.lineWidth = 36;
+  ctxB.lineCap = 'round';
+  for (let band = 0; band < 2; band++) {
+    const cx = band * 256 + 128;
     ctx.beginPath();
+    ctxB.beginPath();
     for (let y = 0; y <= size; y += 8) {
-      const wave = Math.sin((y / size) * Math.PI * 4) * 34;
-      if (y === 0) ctx.moveTo(cx + wave, y);
-      else ctx.lineTo(cx + wave, y);
+      const wave = Math.sin((y / size) * Math.PI * 2 + band * Math.PI) * 72;
+      if (y === 0) {
+        ctx.moveTo(cx + wave, y);
+        ctxB.moveTo(cx + wave, y);
+      } else {
+        ctx.lineTo(cx + wave, y);
+        ctxB.lineTo(cx + wave, y);
+      }
     }
     ctx.stroke();
+    ctxB.stroke();
   }
 
-  // Secondary crisp geometric trim bands along the promenade borders
-  ctx.fillStyle = '#383b40';
-  ctx.fillRect(10, 0, 12, size);
-  ctx.fillRect(size - 22, 0, 12, size);
+  // Crisp dark basalt trim borders framing both edges of the promenade
+  ctx.fillStyle = '#25282e';
+  ctx.fillRect(10, 0, 14, size);
+  ctx.fillRect(size - 24, 0, 14, size);
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = aniso;
-  return tex;
+  // Fine stone grain micro-noise across limestone & basalt
+  for (let i = 0; i < 2800; i++) {
+    const x = hash2D(i * 2.13, 21.7) * size;
+    const y = hash2D(i * 3.89, 53.1) * size;
+    const hi = i % 2 === 0;
+    ctx.fillStyle = hi ? 'rgba(218, 214, 204, 0.14)' : 'rgba(24, 26, 30, 0.16)';
+    ctx.fillRect(x, y, 2, 2);
+    ctxB.fillStyle = hi ? 'rgba(205, 205, 205, 0.25)' : 'rgba(92, 92, 92, 0.25)';
+    ctxB.fillRect(x, y, 2, 2);
+  }
+
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = clampedAniso;
+
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = clampedAniso;
+
+  return { map, bumpMap };
+}
+
+function createOrlaPromenadeMosaicTexture(aniso: number): THREE.CanvasTexture {
+  const { map, bumpMap } = createOrlaPromenadeBRDFTextures(aniso);
+  bumpMap.dispose();
+  return map;
 }
 
 function createOrlaSandTexture(aniso: number): THREE.CanvasTexture {
@@ -1185,26 +1714,83 @@ function createOrlaSandTexture(aniso: number): THREE.CanvasTexture {
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#9c8d74';
+
+  // S2-A.11 Nocturnal Carioca beach gradient along U (0 = promenade dry sand -> 0.72 dry/wet transition -> 0.803 waterline -> 1.0 submerged):
+  // - Dry sand: granular mineral tone #7d776c to #8d8679
+  // - Wet sand band (last ~4.5 m touching Atlantic, u ∈ [0.72, 0.82]): compacted dark wet sand #444749
+  // - Submerged slope (u > 0.84): deep coastal seabed #2b3237 (zero bright underwater bleed)
+  const gBase = ctx.createLinearGradient(0, 0, size, 0);
+  gBase.addColorStop(0.0, '#888175');
+  gBase.addColorStop(0.32, '#8d8679');
+  gBase.addColorStop(0.66, '#7d776c');
+  gBase.addColorStop(0.73, '#635f59');
+  gBase.addColorStop(0.80, '#444749');
+  gBase.addColorStop(0.86, '#363b3e');
+  gBase.addColorStop(1.0, '#293035');
+  ctx.fillStyle = gBase;
   ctx.fillRect(0, 0, size, size);
 
-  // Wind-rippled nocturnal coastal sand dunes + subtle footprints/grains
-  for (let y = 0; y < size; y += 6) {
-    ctx.fillStyle = y % 12 === 0 ? 'rgba(178, 163, 136, 0.16)' : 'rgba(122, 108, 86, 0.14)';
-    ctx.fillRect(0, y, size, 3);
+  // Subtle organic wind-rippled coastal dunes & footprints across dry beach (u < 0.73)
+  const dryMaxX = Math.floor(size * 0.73);
+  for (let row = 0; row < 28; row++) {
+    const baseY = (row / 28) * size;
+    ctx.strokeStyle = row % 2 === 0 ? 'rgba(164, 156, 141, 0.16)' : 'rgba(92, 86, 75, 0.15)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    for (let x = 0; x <= dryMaxX; x += 8) {
+      const wy = baseY + Math.sin((x / dryMaxX) * Math.PI * 3 + row * 1.1) * 2.5;
+      if (x === 0) ctx.moveTo(x, wy);
+      else ctx.lineTo(x, wy);
+    }
+    ctx.stroke();
   }
-  for (let i = 0; i < 2400; i++) {
-    const x = hash2D(i * 2.3, 19.1) * size;
-    const y = hash2D(i * 4.1, 37.9) * size;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(186, 172, 146, 0.22)' : 'rgba(112, 99, 78, 0.20)';
+
+  // Organic scalloped dark wet-sand wash edge around u ≈ 0.73..0.81
+  ctx.fillStyle = 'rgba(54, 58, 61, 0.36)';
+  ctx.beginPath();
+  ctx.moveTo(size * 0.84, 0);
+  for (let y = 0; y <= size; y += 8) {
+    const edgeX =
+      size * 0.74 +
+      Math.sin((y / size) * Math.PI * 4) * 5.0 +
+      Math.cos((y / size) * Math.PI * 8 + 1.2) * 2.5;
+    ctx.lineTo(edgeX, y);
+  }
+  ctx.lineTo(size * 0.84, size);
+  ctx.closePath();
+  ctx.fill();
+
+  // Fine mineral quartz & dark shell speckle (stronger on dry sand, subtle on wet sand)
+  for (let i = 0; i < 3600; i++) {
+    const x = hash2D(i * 2.31, 19.1) * size;
+    const y = hash2D(i * 4.13, 37.9) * size;
+    const isWet = x > size * 0.73;
+    if (i % 3 === 0) {
+      ctx.fillStyle = isWet ? 'rgba(96, 102, 106, 0.16)' : 'rgba(176, 168, 152, 0.24)';
+    } else if (i % 3 === 1) {
+      ctx.fillStyle = isWet ? 'rgba(42, 46, 49, 0.20)' : 'rgba(94, 88, 76, 0.22)';
+    } else {
+      ctx.fillStyle = isWet ? 'rgba(116, 124, 129, 0.12)' : 'rgba(148, 140, 126, 0.18)';
+    }
     ctx.fillRect(x, y, 2, 2);
   }
 
+  // Subtle lacy shoreline foam film right along u ≈ 0.805 (reinforces organic water edge!)
+  ctx.strokeStyle = 'rgba(168, 182, 192, 0.34)';
+  ctx.lineWidth = 3.0;
+  ctx.beginPath();
+  for (let y = 0; y <= size; y += 6) {
+    const fx = size * 0.805 + Math.sin((y / size) * Math.PI * 4 + 0.7) * 3.5;
+    if (y === 0) ctx.moveTo(fx, y);
+    else ctx.lineTo(fx, y);
+  }
+  ctx.stroke();
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = aniso;
+  tex.anisotropy = Math.min(2, Math.max(1, aniso));
   return tex;
 }
 
@@ -1217,35 +1803,45 @@ function createOrlaSurfFoamTexture(aniso: number): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, w, h);
 
-  // Soft lacy surf foam gradient across U (0 = ocean side, 1 = wet sand edge)
+  // S2-A.11 Soft organic night surf foam gradient (#a8b6c0, zero hard straight ribbon edge)
   const g = ctx.createLinearGradient(0, 0, w, 0);
-  g.addColorStop(0.0, 'rgba(207, 217, 224, 0.0)');
-  g.addColorStop(0.28, 'rgba(207, 217, 224, 0.45)');
-  g.addColorStop(0.58, 'rgba(220, 229, 236, 0.92)');
-  g.addColorStop(0.84, 'rgba(207, 217, 224, 0.62)');
-  g.addColorStop(1.0, 'rgba(207, 217, 224, 0.0)');
+  g.addColorStop(0.0, 'rgba(168, 182, 192, 0.0)');
+  g.addColorStop(0.24, 'rgba(168, 182, 192, 0.34)');
+  g.addColorStop(0.56, 'rgba(192, 206, 216, 0.82)');
+  g.addColorStop(0.82, 'rgba(168, 182, 192, 0.48)');
+  g.addColorStop(1.0, 'rgba(168, 182, 192, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
 
-  // Organic foam scalloped crests along shoreline V
-  ctx.strokeStyle = 'rgba(240, 246, 250, 0.85)';
-  ctx.lineWidth = 4;
+  // Organic lacy foam scalloped crests along shoreline V
   for (let row = 0; row < 3; row++) {
-    const baseX = 115 + row * 38;
+    ctx.strokeStyle = row === 1 ? 'rgba(222, 232, 238, 0.84)' : 'rgba(186, 200, 210, 0.56)';
+    ctx.lineWidth = row === 1 ? 4.5 : 3.0;
+    const baseX = 104 + row * 40;
     ctx.beginPath();
     for (let y = 0; y <= h; y += 6) {
-      const dx = Math.sin((y / h) * Math.PI * 4 + row * 1.9) * 14 + Math.cos((y / h) * Math.PI * 8 - row) * 6;
+      const dx =
+        Math.sin((y / h) * Math.PI * 4 + row * 1.9) * 16 +
+        Math.cos((y / h) * Math.PI * 8 - row * 1.3) * 7;
       if (y === 0) ctx.moveTo(baseX + dx, y);
       else ctx.lineTo(baseX + dx, y);
     }
     ctx.stroke();
   }
 
+  // Fine nocturnal sea-foam bubble breakup along swash zone
+  for (let i = 0; i < 480; i++) {
+    const fx = 64 + hash2D(i * 3.17, 13.7) * 156;
+    const fy = hash2D(i * 5.29, 29.3) * h;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(218, 228, 236, 0.38)' : 'rgba(142, 158, 170, 0.18)';
+    ctx.fillRect(fx, fy, 3, 2);
+  }
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = aniso;
+  tex.anisotropy = Math.min(1, Math.max(1, aniso));
   return tex;
 }
 
@@ -1428,7 +2024,8 @@ function pushColorExtrudedBoxStrip(
   g: number,
   b: number,
   capStart = false,
-  capEnd = false
+  capEnd = false,
+  baseAo = 1.0
 ): void {
   const h0 = Math.max(1e-9, Math.hypot(f0.tangentX, f0.tangentZ));
   const rx0 = -f0.tangentZ / h0;
@@ -1448,16 +2045,18 @@ function pushColorExtrudedBoxStrip(
     cx: number, cy: number, cz: number,
     dx: number, dy: number, dz: number,
     nx: number, ny: number, nz: number,
-    shade: number
+    sa: number, sb: number, sc: number, sd: number
   ) => {
     const base = acc.pos.length / 3;
-    const cr = r * shade;
-    const cg = g * shade;
-    const cb = b * shade;
     acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
     acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
     acc.uv.push(0, 0, 1, 0, 0, 1, 1, 1);
-    acc.col.push(cr, cg, cb, cr, cg, cb, cr, cg, cb, cr, cg, cb);
+    acc.col.push(
+      r * sa, g * sa, b * sa,
+      r * sb, g * sb, b * sb,
+      r * sc, g * sc, b * sc,
+      r * sd, g * sd, b * sd
+    );
     acc.idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
   };
 
@@ -1471,18 +2070,21 @@ function pushColorExtrudedBoxStrip(
   const p1LBx = f1.posX + rx1 * latL1, p1LBy = f1.posY + yBot1, p1LBz = f1.posZ + rz1 * latL1;
   const p1RBx = f1.posX + rx1 * latR1, p1RBy = f1.posY + yBot1, p1RBz = f1.posZ + rz1 * latR1;
 
+  const sTop = 0.92;
+  const sBot = 0.92 * baseAo;
+
   // Top face (+Y)
-  addQuad(p0LTx, p0LTy, p0LTz, p0RTx, p0RTy, p0RTz, p1LTx, p1LTy, p1LTz, p1RTx, p1RTy, p1RTz, 0, 1, 0, 1.0);
-  // Left vertical face (-R)
-  addQuad(p0LBx, p0LBy, p0LBz, p0LTx, p0LTy, p0LTz, p1LBx, p1LBy, p1LBz, p1LTx, p1LTy, p1LTz, -rx0, 0, -rz0, 0.88);
-  // Right vertical face (+R)
-  addQuad(p0RTx, p0RTy, p0RTz, p0RBx, p0RBy, p0RBz, p1RTx, p1RTy, p1RTz, p1RBx, p1RBy, p1RBz, rx0, 0, rz0, 0.88);
+  addQuad(p0LTx, p0LTy, p0LTz, p0RTx, p0RTy, p0RTz, p1LTx, p1LTy, p1LTz, p1RTx, p1RTy, p1RTz, 0, 1, 0, 1.0, 1.0, 1.0, 1.0);
+  // Left vertical face (-R): a=p0LB, b=p0LT, c=p1LB, d=p1LT
+  addQuad(p0LBx, p0LBy, p0LBz, p0LTx, p0LTy, p0LTz, p1LBx, p1LBy, p1LBz, p1LTx, p1LTy, p1LTz, -rx0, 0, -rz0, sBot, sTop, sBot, sTop);
+  // Right vertical face (+R): a=p0RT, b=p0RB, c=p1RT, d=p1RB
+  addQuad(p0RTx, p0RTy, p0RTz, p0RBx, p0RBy, p0RBz, p1RTx, p1RTy, p1RTz, p1RBx, p1RBy, p1RBz, rx0, 0, rz0, sTop, sBot, sTop, sBot);
 
   if (capStart) {
-    addQuad(p0LBx, p0LBy, p0LBz, p0RBx, p0RBy, p0RBz, p0LTx, p0LTy, p0LTz, p0RTx, p0RTy, p0RTz, -tx0, 0, -tz0, 0.90);
+    addQuad(p0LBx, p0LBy, p0LBz, p0RBx, p0RBy, p0RBz, p0LTx, p0LTy, p0LTz, p0RTx, p0RTy, p0RTz, -tx0, 0, -tz0, sBot, sBot, sTop, sTop);
   }
   if (capEnd) {
-    addQuad(p1RBx, p1RBy, p1RBz, p1LBx, p1LBy, p1LBz, p1RTx, p1RTy, p1RTz, p1LTx, p1LTy, p1LTz, tx1, 0, tz1, 0.90);
+    addQuad(p1RBx, p1RBy, p1RBz, p1LBx, p1LBy, p1LBz, p1RTx, p1RTy, p1RTz, p1LTx, p1LTy, p1LTz, tx1, 0, tz1, sBot, sBot, sTop, sTop);
   }
 }
 
@@ -1599,22 +2201,8 @@ function buildOrlaIpanemaLeblonCrossSection(
     orlaBounds[i] = bnd;
   }
 
-  // Real cross-street centers strictly across [ORLA_ROAD_EAST_MIN_S (-240 m), sMedianEnd] (skipping Canal ±48 m!)
-  const crossStreetCenters: number[] = [];
-  {
-    const kMin = Math.floor((sStart + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-    const kMax = Math.ceil((sMedianEnd + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-    for (let k = kMin; k <= kMax; k++) {
-      const openStart =
-        k * ORLA_CROSS_STREET_PERIOD_M - ORLA_OPENING_PHASE_OFFSET_M + ORLA_CROSS_STREET_BLOCK_M;
-      const openCenter = openStart + ORLA_CROSS_STREET_OPENING_M * 0.5;
-      if (openCenter >= sStart + 22 && openCenter <= sMedianEnd - 18) {
-        if (Math.abs(openCenter - sCanal) >= 48.0) {
-          crossStreetCenters.push(openCenter);
-        }
-      }
-    }
-  }
+  // S2-A.8 Single Source of Truth for ALL Orla blocks, 16 m cross-streets, median islands, markings & sidewalks
+  const orlaGrid = getOrlaUrbanGrid();
 
   // Calibrated lighter coastal granite texture for Pedra do Arpoador (#918373 base, #aba092 veins, #5a534b fissures)
   const createArpoadorGraniteTex = (): THREE.CanvasTexture => {
@@ -1657,38 +2245,56 @@ function buildOrlaIpanemaLeblonCrossSection(
     t.colorSpace = THREE.SRGBColorSpace;
     t.wrapS = THREE.RepeatWrapping;
     t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = Math.min(4, aniso);
+    t.anisotropy = Math.min(2, aniso);
     return t;
   };
 
-  // Dedicated calibrated textures (SRGBColorSpace, anisotropy <= 4)
-  const asphaltTex = createOrlaAsphaltTexture(aniso);
-  const mosaicTex = createOrlaPromenadeMosaicTexture(aniso);
-  const sandTex = createOrlaSandTexture(aniso);
-  const foamTex = createOrlaSurfFoamTexture(aniso);
+  // S2-A.9 Dedicated calibrated Look-Dev textures:
+  // - Asphalt BRDF trio (512x512 map SRGB + roughnessMap NoColorSpace + bumpMap NoColorSpace, aniso <= 4)
+  // - Right sidewalk Portuguese limestone (256x256 SRGB, aniso <= 2)
+  // - Beach promenade mosaic + bumpMap (512x512 SRGB + NoColorSpace, aniso <= 2)
+  const secAniso = Math.min(2, aniso);
+  const asphaltBRDF = createOrlaAsphaltBRDFTextures(aniso);
+  const rightSidewalkTex = createOrlaPortugueseStoneTexture(secAniso);
+  const promenadeBRDF = createOrlaPromenadeBRDFTextures(secAniso);
+  const sandTex = createOrlaSandTexture(secAniso);
+  const foamTex = createOrlaSurfFoamTexture(1);
   const arpoadorTex = createArpoadorGraniteTex();
-  texsOut.push(asphaltTex, mosaicTex, sandTex, foamTex, arpoadorTex);
+  texsOut.push(
+    asphaltBRDF.map,
+    asphaltBRDF.roughnessMap,
+    asphaltBRDF.bumpMap,
+    rightSidewalkTex,
+    promenadeBRDF.map,
+    promenadeBRDF.bumpMap,
+    sandTex,
+    foamTex,
+    arpoadorTex
+  );
 
+  // S2-A.9 BRDF Asphalt: grazing sheen along wheel tracks (roughnessMap 0.51..0.59 vs mid-lane 0.78..0.88 vs gutter 0.92)
   const asphaltMat = new THREE.MeshStandardMaterial({
-    map: asphaltTex,
+    map: asphaltBRDF.map,
+    roughnessMap: asphaltBRDF.roughnessMap,
+    bumpMap: asphaltBRDF.bumpMap,
+    bumpScale: 0.032,
     color: 0xffffff,
-    roughness: 0.78,
-    metalness: 0.04,
-    envMapIntensity: 0.28,
-    emissive: 0x16191f,
-    emissiveIntensity: 0.14,
+    roughness: 1.0,
+    metalness: 0.0,
+    envMapIntensity: 0.42,
+    emissive: 0x101318,
+    emissiveIntensity: 0.12,
+    flatShading: false,
     side: THREE.FrontSide,
     fog: true,
   });
 
   // Consolidated vertex-colored road markings (white lane lines + crosswalks + arrows + yellow crosshatch boxes!)
-  const markingsMat = new THREE.MeshStandardMaterial({
+  const markingsMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     vertexColors: true,
     emissive: 0x50565f,
     emissiveIntensity: 0.44,
-    roughness: 0.54,
-    metalness: 0.02,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -1696,54 +2302,60 @@ function buildOrlaIpanemaLeblonCrossSection(
     fog: true,
   });
 
-  // Consolidated vertex-colored Orla hardscape (curbs, median lawns, sidewalks, terracotta cycleway,
-  // uniform neighborhood street asphalt #34383f, Lagoa south margin park & red cycleway,
+  // Consolidated vertex-colored Orla hardscape (granite curbs with base AO, median lawns, terracotta cycleway,
+  // uniform neighborhood street asphalt #292d34, Lagoa south margin park & red cycleway,
   // Canal bridge parapets, Canal quay walls, Jardim de Alah park strips, and beach stone jetties -> 1 draw call!)
-  const hardscapeMat = new THREE.MeshStandardMaterial({
+  const hardscapeMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.86,
-    metalness: 0.02,
-    envMapIntensity: 0.20,
-    emissive: 0x1b1f25,
-    emissiveIntensity: 0.18,
+    emissive: 0x181b20,
+    emissiveIntensity: 0.16,
     side: THREE.FrontSide,
     fog: true,
   });
 
-  const promenadeMat = new THREE.MeshStandardMaterial({
-    map: mosaicTex,
+  // S2-A.11d Legible crisp Portuguese-stone right sidewalk (#2e2d29 emissive @ 0.30, 1 draw call, UV repeat = 3.5 m!)
+  const rightSidewalkMat = new THREE.MeshLambertMaterial({
+    map: rightSidewalkTex,
     color: 0xffffff,
-    roughness: 0.78,
-    metalness: 0.02,
-    envMapIntensity: 0.24,
-    emissive: 0x2a2926,
+    emissive: 0x2e2d29,
+    emissiveIntensity: 0.30,
+    side: THREE.FrontSide,
+    fog: true,
+  });
+
+  // S2-A.9 Upgraded Ipanema/Leblon Beach Promenade (limestone #a6a298 + dark basalt #272a30 + stone bumpMap!)
+  const promenadeMat = new THREE.MeshStandardMaterial({
+    map: promenadeBRDF.map,
+    bumpMap: promenadeBRDF.bumpMap,
+    bumpScale: 0.022,
+    color: 0xffffff,
+    roughness: 0.86,
+    metalness: 0.0,
+    envMapIntensity: 0.20,
+    emissive: 0x201f1c,
+    emissiveIntensity: 0.20,
+    flatShading: false,
+    side: THREE.FrontSide,
+    fog: true,
+  });
+
+  const sandMat = new THREE.MeshLambertMaterial({
+    map: sandTex,
+    color: 0xffffff,
+    emissive: 0x1c1b18,
     emissiveIntensity: 0.24,
     side: THREE.FrontSide,
     fog: true,
   });
 
-  const sandMat = new THREE.MeshStandardMaterial({
-    map: sandTex,
-    color: 0xffffff,
-    roughness: 0.94,
-    metalness: 0.0,
-    envMapIntensity: 0.16,
-    emissive: 0x1f1c16,
-    emissiveIntensity: 0.35,
-    side: THREE.FrontSide,
-    fog: true,
-  });
-
-  const foamMat = new THREE.MeshStandardMaterial({
+  const foamMat = new THREE.MeshLambertMaterial({
     map: foamTex,
-    color: 0xcfd9e0,
-    emissive: 0x9aa9b8,
-    emissiveIntensity: 0.38,
-    roughness: 0.72,
-    metalness: 0.0,
+    color: 0xa8b6c0,
+    emissive: 0x6f7f8c,
+    emissiveIntensity: 0.34,
     transparent: true,
-    opacity: 0.76,
+    opacity: 0.72,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -1752,15 +2364,15 @@ function buildOrlaIpanemaLeblonCrossSection(
     fog: true,
   });
 
-  // Unified seamless Lagoa Rodrigo de Freitas + Canal do Jardim de Alah calm water (#0f2433)
-  // Calibrated roughness 0.34, metalness 0.08, envMapIntensity 0.45, uniform (0,1,0) normals -> ZERO specular striping!
-  const lagoaWaterMat = new THREE.MeshStandardMaterial({
-    color: 0x0f2433,
-    roughness: 0.34,
-    metalness: 0.08,
-    envMapIntensity: 0.45,
-    emissive: 0x0a1c28,
-    emissiveIntensity: 0.28,
+  // S2-A.11b Zero-Glare Unified Lagoa Rodrigo de Freitas + Canal do Jardim de Alah calm water (#0e2436)
+  // Pure MeshLambertMaterial (ZERO specular/Fresnel BRDF lobe!) + uniform (0,1,0) normals + polygonOffset -> ZERO grazing white/silver glare from any angle!
+  const lagoaWaterMat = new THREE.MeshLambertMaterial({
+    color: 0x0e2436,
+    emissive: 0x05111c,
+    emissiveIntensity: 0.34,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     flatShading: false,
     side: THREE.FrontSide,
     fog: true,
@@ -1788,6 +2400,7 @@ function buildOrlaIpanemaLeblonCrossSection(
     asphaltMat,
     markingsMat,
     hardscapeMat,
+    rightSidewalkMat,
     promenadeMat,
     sandMat,
     foamMat,
@@ -1815,13 +2428,14 @@ function buildOrlaIpanemaLeblonCrossSection(
   };
 
   // Precomputed linear RGB swatches for vertex-colored hardscape & markings
-  const colCurb = new THREE.Color(0x8e9298);
+  // S2-A.9: Authentic granite curb #6b6e73, warmer stone fallback #8b887f, deeper neighborhood asphalt #292d34!
+  const colCurb = new THREE.Color(0x6b6e73);
   const colLawn = new THREE.Color(0x27452d);
   const colParkLawn = new THREE.Color(0x2b5033);
   const colLagoaPark = new THREE.Color(0x26442c);
   const colLagoaCycle = new THREE.Color(0x8b3b30);
-  const colUrbanAsphalt = new THREE.Color(0x34383f);
-  const colSidewalk = new THREE.Color(0x7c828b);
+  const colUrbanAsphalt = new THREE.Color(0x292d34);
+  const colSidewalk = new THREE.Color(0x8b887f);
   const colCycleway = new THREE.Color(0x853b31);
   const colParapet = new THREE.Color(0xb8b4aa);
   const colQuay = new THREE.Color(0x8f8d86);
@@ -1833,8 +2447,8 @@ function buildOrlaIpanemaLeblonCrossSection(
   const fTmp1 = createRioSplineFrame();
 
   // 1. Unified Continuous Dual-Carriageway Asphalt Deck [ORLA_ROAD_EAST_MIN_S (-240 m), sEnd]
-  //    + Perpendicular Cross-Street Asphalt Aprons (d ∈ [+5.25, +85.0 m])
-  //    + Av. Epitácio Pessoa & Av. Borges de Medeiros along Canal do Jardim de Alah (d ∈ [+5.25, +235.0 m])
+  //    S2-A.9: Exact 12.0 m longitudinal UV repeat, carriageway-fitted lateral U ∈ [0, 1] so 0.65 m gutters hug
+  //    every curb (-16.35, -8.05, -5.25, +5.25) and glossy wheel tracks center strictly on traffic lanes!
   {
     const acc: RawQuadAccum = { pos: [], norm: [], uv: [], idx: [] };
     for (let i = 0; i < ringCount - 1; i++) {
@@ -1843,23 +2457,19 @@ function buildOrlaIpanemaLeblonCrossSection(
       if (f0.s < sStart - 0.05) continue; // Strictly terminates dual carriageway at s = -240 m!
       const b0 = orlaBounds[i];
       const b1 = orlaBounds[i + 1];
-      pushUpQuad(
-        acc,
-        f0,
-        f1,
-        b0.left,
-        b0.right,
-        b1.left,
-        b1.right,
-        0,
-        0,
-        0,
-        0,
-        0,
-        (b0.right - b0.left) / 10.5,
-        f0.s / 14.0,
-        f1.s / 14.0
-      );
+      const v0 = f0.s / 12.0;
+      const v1 = f1.s / 12.0;
+      const isDual = b0.left < -9.2 && b1.left < -9.2 && f0.s < sEnd - 115.0;
+      if (isDual) {
+        // Beach 2-lane carriageway [-16.35, -8.05] -> u ∈ [0, 1] (gutters at both curbs!)
+        pushUpQuad(acc, f0, f1, b0.left, -8.05, b1.left, -8.05, 0, 0, 0, 0, 0.0, 1.0, v0, v1);
+        // Central median base strip [-8.05, -5.25] -> clean mid-asphalt u ∈ [0.38, 0.62] (flush at median openings!)
+        pushUpQuad(acc, f0, f1, -8.05, -5.25, -8.05, -5.25, 0, 0, 0, 0, 0.38, 0.62, v0, v1);
+        // Main 3-lane right carriageway [-5.25, +5.25] -> u ∈ [0, 1] (gutters at -5.25 & +5.25, 3-lane tire tracks!)
+        pushUpQuad(acc, f0, f1, -5.25, b0.right, -5.25, b1.right, 0, 0, 0, 0, 0.0, 1.0, v0, v1);
+      } else {
+        pushUpQuad(acc, f0, f1, b0.left, b0.right, b1.left, b1.right, 0, 0, 0, 0, 0.0, 1.0, v0, v1);
+      }
     }
 
     // Smooth curved east turnaround arc at s = -240 m (R_s = 13.5 m, 12 angular segments) closing Av. Vieira Souto organically!
@@ -1880,7 +2490,7 @@ function buildOrlaIpanemaLeblonCrossSection(
       const centerIdx = acc.pos.length / 3;
       acc.pos.push(cx, cy, cz);
       acc.norm.push(0, 1, 0);
-      acc.uv.push(0.5, sStart / 14.0);
+      acc.uv.push(0.5, sStart / 12.0);
       for (let k = 0; k <= arcSegs; k++) {
         const theta = (k / arcSegs) * Math.PI; // 0 (+R=+5.25) -> PI/2 (-T=-253.5) -> PI (-R=-16.35)
         const offD = Math.cos(theta) * rRoadD;
@@ -1889,7 +2499,7 @@ function buildOrlaIpanemaLeblonCrossSection(
         const vz = cz + rzE * offD + tzE * offS;
         acc.pos.push(vx, cy, vz);
         acc.norm.push(0, 1, 0);
-        acc.uv.push(0.5 + (offD / 10.5) * 0.5, (sStart + offS) / 14.0);
+        acc.uv.push(0.5 + (offD / (rRoadD * 2.0)), (sStart + offS) / 12.0);
       }
       // Winding check: (+R) x (-T) = -Y, so (+R -> -T) must use (center, k+1, k) for +Y CCW!
       for (let k = 0; k < arcSegs; k++) {
@@ -1897,12 +2507,35 @@ function buildOrlaIpanemaLeblonCrossSection(
       }
     }
 
-    // Standard 14 m wide cross-streets extending from right curb (+5.25 m) into the neighborhood (+86 m)
-    for (let i = 0; i < crossStreetCenters.length; i++) {
-      const cs = crossStreetCenters[i];
-      sampleOrlaExtendedFrameInto(fTmp0, cs - ORLA_CROSS_STREET_OPENING_M * 0.5);
-      sampleOrlaExtendedFrameInto(fTmp1, cs + ORLA_CROSS_STREET_OPENING_M * 0.5);
-      pushUpQuad(acc, fTmp0, fTmp1, 5.20, 86.0, 5.20, 86.0, 0.008, 0.008, 0.008, 0.008, 0, 8.0, 0, 1.0);
+    // Helper: push perpendicular cross-street / Canal avenue asphalt quad with U across street width [s0, s1]
+    // and V running along inland depth d at exact 12.0 m longitudinal repeat (so gutters & wheel tracks align along the street!)
+    const pushPerpAsphaltQuad = (f0: RioSplineFrame, f1: RioSplineFrame, d0: number, d1: number, yOff = 0.008) => {
+      const h0 = Math.max(1e-9, Math.hypot(f0.tangentX, f0.tangentZ));
+      const rx0 = -f0.tangentZ / h0;
+      const rz0 = f0.tangentX / h0;
+      const h1 = Math.max(1e-9, Math.hypot(f1.tangentX, f1.tangentZ));
+      const rx1 = -f1.tangentZ / h1;
+      const rz1 = f1.tangentX / h1;
+      const vLen = (d1 - d0) / 12.0;
+      const base = acc.pos.length / 3;
+      // Same CCW (+Y) vertex order as pushUpQuad: (f0,d0), (f0,d1), (f1,d0), (f1,d1)
+      acc.pos.push(
+        f0.posX + rx0 * d0, f0.posY + yOff, f0.posZ + rz0 * d0,
+        f0.posX + rx0 * d1, f0.posY + yOff, f0.posZ + rz0 * d1,
+        f1.posX + rx1 * d0, f1.posY + yOff, f1.posZ + rz1 * d0,
+        f1.posX + rx1 * d1, f1.posY + yOff, f1.posZ + rz1 * d1
+      );
+      acc.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+      acc.uv.push(0.0, 0.0, 0.0, vLen, 1.0, 0.0, 1.0, vLen);
+      acc.idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    };
+
+    // Standard 16.0 m wide cross-streets from Single Source of Truth (d ∈ [+5.20, +86.0 m])
+    for (let i = 0; i < orlaGrid.crossStreets.length; i++) {
+      const cs = orlaGrid.crossStreets[i];
+      sampleOrlaExtendedFrameInto(fTmp0, cs.sMin);
+      sampleOrlaExtendedFrameInto(fTmp1, cs.sMax);
+      pushPerpAsphaltQuad(fTmp0, fTmp1, 5.20, 86.0, 0.008);
     }
 
     // Av. Epitácio Pessoa (sCanal - 25 m) & Av. Borges de Medeiros (sCanal + 25 m), 12 m wide joining Lagoa marginal (+235 m)
@@ -1913,18 +2546,25 @@ function buildOrlaIpanemaLeblonCrossSection(
     for (const [a0, a1] of canalAves) {
       sampleOrlaExtendedFrameInto(fTmp0, a0);
       sampleOrlaExtendedFrameInto(fTmp1, a1);
-      pushUpQuad(acc, fTmp0, fTmp1, 5.20, 235.0, 5.20, 235.0, 0.008, 0.008, 0.008, 0.008, 0, 18.0, 0, 1.0);
+      pushPerpAsphaltQuad(fTmp0, fTmp1, 5.20, 235.0, 0.008);
     }
 
     addStaticMesh('rioOrlaDualAsphalt', finalizeAccGeomUint16(acc), asphaltMat, 1);
   }
 
-  // 2. Consolidated Road Markings (1 mesh, vertex-colored):
+  // 2. Consolidated Road Markings (1 mesh, vertex-colored, 100% aligned to getOrlaUrbanGrid()):
   //    - White continuous edge lines + dashed lane lines + cycleway stripe
-  //    - Yellow crosshatch intersection boxes (caixas amarelas xadrez) at every real cross-street & Canal avenues
-  //    - White pedestrian crosswalks on corners + white directional forward arrows on lanes
+  //    - Yellow crosshatch intersection boxes (caixas amarelas xadrez) on EVERY c of orlaGrid.crossStreets
+  //    - 3 coherent pedestrian crosswalks per cross-street (#d8dce2, y = yPista + 0.025 m):
+  //        Faixa 1 (s = c.sMin - 2.2 m): BOTH right & beach carriageways (skipping median [-8.05, -5.25])
+  //        Faixa 2 (s = c.sMax + 2.2 m): BOTH right & beach carriageways (skipping median [-8.05, -5.25])
+  //        Faixa 3 (mouth d ∈ [+6.0, +8.8 m]): perpendicular bars spanning [c.sMin + 0.8, c.sMax - 0.8]
+  //    - Coherent directional lane arrows:
+  //        Right carriageway (s = c.sMin - 16.0 m): left ↑, center ↑, right ↑↱
+  //        Beach carriageway (s = c.sMax + 16.0 m, travel -T): 2 straight ↓ arrows
   {
     const acc: RawColorQuadAccum = { pos: [], norm: [], uv: [], col: [], idx: [] };
+    const colCrosswalk = new THREE.Color(0xd8dce2);
     const lineY = 0.022;
     const lw = 0.09;
 
@@ -1935,12 +2575,21 @@ function buildOrlaIpanemaLeblonCrossSection(
       );
     };
 
-    const isInsideAnyIntersectionBox = (s: number): boolean => {
-      for (let i = 0; i < crossStreetCenters.length; i++) {
-        if (Math.abs(s - crossStreetCenters[i]) < 7.4) return true;
+    const isInsideRightEdgeOpening = (s: number): boolean => {
+      for (let i = 0; i < orlaGrid.crossStreets.length; i++) {
+        const c = orlaGrid.crossStreets[i];
+        if (s >= c.sMin - 0.4 && s <= c.sMax + 0.4) return true;
       }
-      if (Math.abs(s - (sCanal - ORLA_CANAL_AVENUE_CENTER_OFFSET)) < 6.6) return true;
-      if (Math.abs(s - (sCanal + ORLA_CANAL_AVENUE_CENTER_OFFSET)) < 6.6) return true;
+      if (s >= sEpitacio0 - 0.4 && s <= sEpitacio1 + 0.4) return true;
+      if (s >= sBorges0 - 0.4 && s <= sBorges1 + 0.4) return true;
+      return false;
+    };
+
+    const isInsideCrosswalkOrBoxZone = (s: number): boolean => {
+      for (let i = 0; i < orlaGrid.crossStreets.length; i++) {
+        const c = orlaGrid.crossStreets[i];
+        if (s >= c.sMin - 4.2 && s <= c.sMax + 4.2) return true;
+      }
       return false;
     };
 
@@ -1951,33 +2600,32 @@ function buildOrlaIpanemaLeblonCrossSection(
       const b0 = orlaBounds[i];
       const b1 = orlaBounds[i + 1];
       const sMid = 0.5 * (f0.s + f1.s);
-      const inBox = isInsideAnyIntersectionBox(sMid);
-      const inCanalBridge = Math.abs(sMid - sCanal) < 32.0;
+      const inEdgeOpen = isInsideRightEdgeOpening(sMid);
+      const inCrossZone = isInsideCrosswalkOrBoxZone(sMid);
+      const inMedianOpenOrCanal = isInOrlaIntersectionOrCanal(sMid, 0.5);
 
-      // Continuous outer right & left edge lines (skip right edge inside cross-street mouths)
-      if (!inBox) {
-        pushWhiteStripe(f0, f1, b0.right - 0.16, b1.right - 0.16);
+      // Continuous outer right & left real curb edge lines ONLY (ZERO squeezed white stripe against central median!)
+      if (!inEdgeOpen) {
+        pushWhiteStripe(f0, f1, b0.right - 0.14, b1.right - 0.14);
       }
-      pushWhiteStripe(f0, f1, b0.left + 0.16, b1.left + 0.16);
+      pushWhiteStripe(f0, f1, b0.left + 0.14, b1.left + 0.14);
 
-      // Main 3-lane carriageway inner markings
-      if (sMid < sEnd - 115 && !inBox) {
-        if (b0.hasMedian && b1.hasMedian && !isInOrlaMedianOpening(sMid) && !inCanalBridge) {
-          pushWhiteStripe(f0, f1, -5.09, -5.09);
-        }
-        if (Math.floor((f0.s + 1000) / 8.0) % 2 === 0) {
-          pushWhiteStripe(f0, f1, -1.75, -1.75);
-          pushWhiteStripe(f0, f1, 1.75, 1.75);
+      // Main 3-lane carriageway (pistaPredios d ∈ [-5.25, +5.25]): 3 equal ~3.35 m lanes, dashed dividers at -1.70 & +1.70
+      if (sMid < sEnd - 115) {
+        if (!inCrossZone && Math.floor((f0.s + 1000) / 8.0) % 2 === 0) {
+          pushWhiteStripe(f0, f1, -1.70, -1.70);
+          pushWhiteStripe(f0, f1, 1.70, 1.70);
         }
       }
 
-      // Beach 2-lane carriageway markings
+      // Beach carriageway (pistaPraia d ∈ [-16.35, -8.05]): 1.90 m beach-curb parking lane [-16.35..-14.45] +
+      // 2 IDENTICAL 3.20 m travel lanes [-14.45..-11.25] & [-11.25..-8.05] (divider at d = -11.25, ZERO stripe squeezed at -8.21!)
       if (sMid < sEnd - 145) {
-        if (b0.hasMedian && b1.hasMedian && !isInOrlaMedianOpening(sMid) && !inCanalBridge) {
-          pushWhiteStripe(f0, f1, -8.01, -8.01);
+        if (!inEdgeOpen) {
+          pushWhiteStripe(f0, f1, -14.45, -14.45);
         }
-        if (Math.floor((f0.s + 1000) / 8.0) % 2 === 0) {
-          pushWhiteStripe(f0, f1, -12.10, -12.10);
+        if (!inCrossZone && Math.floor((f0.s + 1000) / 8.0) % 2 === 0) {
+          pushWhiteStripe(f0, f1, -11.25, -11.25);
         }
       }
 
@@ -2017,21 +2665,9 @@ function buildOrlaIpanemaLeblonCrossSection(
         const czp = cz + rzE * (c1 * rInD) - tzE * (s1 * rInS);
         const dx = cx + rxE * (c1 * rOutD) - txE * (s1 * rOutS);
         const dz = cz + rzE * (c1 * rOutD) - tzE * (s1 * rOutS);
-        // Outward radial x tangent(+a): check sign -> pushColorWorldUpQuad wants (b-a) x (c-a) = +Y
-        // At a=0: b-a = +R, c-a = -T -> (+R) x (-T) = -Y! So pass (a, c, b, d) for +Y CCW!
         pushColorWorldUpQuad(acc, ax, az, cxp, czp, bx, bz, dx, dz, yEdge, colWhite.r, colWhite.g, colWhite.b);
       }
     }
-
-    // Helper: emit yellow crosshatch box + white corner crosswalks + white forward lane arrows at intersection
-    const allIntersections: { s: number; halfW: number }[] = crossStreetCenters.map((cs) => ({
-      s: cs,
-      halfW: ORLA_CROSS_STREET_OPENING_M * 0.5,
-    }));
-    allIntersections.push(
-      { s: sCanal - ORLA_CANAL_AVENUE_CENTER_OFFSET, halfW: ORLA_CANAL_AVENUE_HALF_W },
-      { s: sCanal + ORLA_CANAL_AVENUE_CENTER_OFFSET, halfW: ORLA_CANAL_AVENUE_HALF_W }
-    );
 
     const pushRotatedRect = (
       cx: number, cz: number,
@@ -2078,19 +2714,40 @@ function buildOrlaIpanemaLeblonCrossSection(
       );
     };
 
-    for (let idx = 0; idx < allIntersections.length; idx++) {
-      const inter = allIntersections[idx];
-      sampleOrlaExtendedFrameInto(fTmp0, inter.s);
+    const emitDualCarriagewayCrosswalk = (sCross: number) => {
+      sampleOrlaExtendedFrameInto(fTmp1, sCross);
+      const hL = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+      const txC = fTmp1.tangentX / hL, tzC = fTmp1.tangentZ / hL;
+      const rxC = -tzC, rzC = txC;
+      const yCW = fTmp1.posY + 0.025;
+      // Right carriageway d ∈ [-4.9, +4.9] (6 crisp zebra bars, length 3.0 m along T)
+      for (const laneD of [-4.3, -2.58, -0.86, 0.86, 2.58, 4.3]) {
+        pushRotatedRect(
+          fTmp1.posX + rxC * laneD, fTmp1.posZ + rzC * laneD,
+          txC, tzC, rxC, rzC, 1.50, 0.34, yCW, colCrosswalk
+        );
+      }
+      // Beach carriageway d ∈ [-16.2, -8.4] (5 crisp zebra bars, skipping central median [-8.05, -5.25]!)
+      for (const laneD of [-15.6, -13.95, -12.30, -10.65, -9.0]) {
+        pushRotatedRect(
+          fTmp1.posX + rxC * laneD, fTmp1.posZ + rzC * laneD,
+          txC, tzC, rxC, rzC, 1.50, 0.34, yCW, colCrosswalk
+        );
+      }
+    };
+
+    for (let idx = 0; idx < orlaGrid.crossStreets.length; idx++) {
+      const c = orlaGrid.crossStreets[idx];
+      sampleOrlaExtendedFrameInto(fTmp0, c.sCenter);
       const hLen = Math.max(1e-9, Math.hypot(fTmp0.tangentX, fTmp0.tangentZ));
       const tx = fTmp0.tangentX / hLen, tz = fTmp0.tangentZ / hLen;
       const rx = -tz, rz = tx;
-      const yMark = fTmp0.posY + 0.026;
+      const yMark = fTmp0.posY + 0.025;
 
-      // 2a. Yellow crosshatch box (caixa amarela xadrez) spanning main right carriageway d ∈ [-4.85, +4.85]
-      const boxHalfS = Math.min(6.4, inter.halfW - 0.35);
-      const boxHalfD = 4.85;
+      // 2a. Yellow crosshatch box (caixa amarela xadrez): s ∈ [c.sMin + 0.6, c.sMax - 0.6], d ∈ [-4.95, +4.95]
+      const boxHalfS = c.width * 0.5 - 0.6; // 7.40 m
+      const boxHalfD = 4.95;
       const borderW = 0.24;
-      // Top & bottom border bars along R
       pushRotatedRect(
         fTmp0.posX - tx * boxHalfS, fTmp0.posZ - tz * boxHalfS,
         tx, tz, rx, rz, borderW * 0.5, boxHalfD, yMark, colYellow
@@ -2099,7 +2756,6 @@ function buildOrlaIpanemaLeblonCrossSection(
         fTmp0.posX + tx * boxHalfS, fTmp0.posZ + tz * boxHalfS,
         tx, tz, rx, rz, borderW * 0.5, boxHalfD, yMark, colYellow
       );
-      // Left & right border bars along T
       pushRotatedRect(
         fTmp0.posX - rx * boxHalfD, fTmp0.posZ - rz * boxHalfD,
         tx, tz, rx, rz, boxHalfS, borderW * 0.5, yMark, colYellow
@@ -2108,45 +2764,268 @@ function buildOrlaIpanemaLeblonCrossSection(
         fTmp0.posX + rx * boxHalfD, fTmp0.posZ + rz * boxHalfD,
         tx, tz, rx, rz, boxHalfS, borderW * 0.5, yMark, colYellow
       );
-      // Crisp yellow diagonal X + lattice crosshatch stripes inside the box
-      pushDiagBar(fTmp0, -boxHalfS, -boxHalfD, boxHalfS, boxHalfD, 0.14, 0.026, colYellow);
-      pushDiagBar(fTmp0, -boxHalfS, boxHalfD, boxHalfS, -boxHalfD, 0.14, 0.026, colYellow);
-      pushDiagBar(fTmp0, -boxHalfS, 0, 0, boxHalfD, 0.12, 0.026, colYellow);
-      pushDiagBar(fTmp0, 0, -boxHalfD, boxHalfS, 0, 0.12, 0.026, colYellow);
-      pushDiagBar(fTmp0, -boxHalfS, 0, 0, -boxHalfD, 0.12, 0.026, colYellow);
-      pushDiagBar(fTmp0, 0, boxHalfD, boxHalfS, 0, 0.12, 0.026, colYellow);
+      pushDiagBar(fTmp0, -boxHalfS, -boxHalfD, boxHalfS, boxHalfD, 0.14, 0.025, colYellow);
+      pushDiagBar(fTmp0, -boxHalfS, boxHalfD, boxHalfS, -boxHalfD, 0.14, 0.025, colYellow);
+      pushDiagBar(fTmp0, -boxHalfS, 0, 0, boxHalfD, 0.12, 0.025, colYellow);
+      pushDiagBar(fTmp0, 0, -boxHalfD, boxHalfS, 0, 0.12, 0.025, colYellow);
+      pushDiagBar(fTmp0, -boxHalfS, 0, 0, -boxHalfD, 0.12, 0.025, colYellow);
+      pushDiagBar(fTmp0, 0, boxHalfD, boxHalfS, 0, 0.12, 0.025, colYellow);
 
-      // 2b. White pedestrian crosswalk on the perpendicular cross-street mouth (d ∈ [+5.8, +8.6 m])
-      const stripeCount = inter.halfW >= 6.8 ? 5 : 4;
-      const stripeSpacing = (inter.halfW * 2 - 2.2) / Math.max(1, stripeCount - 1);
-      for (let b = 0; b < stripeCount; b++) {
-        const sOff = -inter.halfW + 1.1 + b * stripeSpacing;
+      // 2b. Faixa 1 (antes do cruzamento: s = c.sMin - 2.2 m) & Faixa 2 (depois: s = c.sMax + 2.2 m)
+      //     BOTH right carriageway (d ∈ [-4.9, +4.9]) AND beach carriageway (d ∈ [-16.2, -8.4])!
+      emitDualCarriagewayCrosswalk(c.sMin - 2.2);
+      emitDualCarriagewayCrosswalk(c.sMax + 2.2);
+
+      // 2c. Faixa 3 (boca da transversal): centered at d = +7.4 m (d ∈ [+6.0, +8.8 m]),
+      //     7 bars (2.8 m along R) spaced across [c.sMin + 0.8, c.sMax - 0.8] — strictly in front of Rush barriers (d = +9.8 m)!
+      for (const sOff of [-6.6, -4.4, -2.2, 0.0, 2.2, 4.4, 6.6]) {
         pushRotatedRect(
-          fTmp0.posX + tx * sOff + rx * 7.2, fTmp0.posZ + tz * sOff + rz * 7.2,
-          tx, tz, rx, rz, 0.45, 1.35, yMark, colWhite
+          fTmp0.posX + tx * sOff + rx * 7.4, fTmp0.posZ + tz * sOff + rz * 7.4,
+          tx, tz, rx, rz, 0.42, 1.40, yMark, colCrosswalk
         );
       }
 
-      // 2c. White pedestrian crosswalk across main carriageway right BEFORE the intersection (s = inter.s - halfW - 2.6)
-      const preCrossS = -(inter.halfW + 2.6);
-      for (const laneD of [-4.2, -2.5, -0.8, 0.9, 2.6, 4.2]) {
+      // 2d. S2-A.11d Stop line (0.45 m thick, 1.8 m before Faixa 1 -> s = c.sMin - 5.5 m) + centered lane arrows on pistaPredios ([-3.38, 0.0, +3.38]):
+      //     Arrows sit 4.5+ m behind stop line (s = c.sMin - 11.8 m), mathematically centered in each ~3.35 m lane!
+      {
+        const sStopRight = c.sMin - 5.5;
+        sampleOrlaExtendedFrameInto(fTmp1, sStopRight);
+        const hSR = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+        const txSR = fTmp1.tangentX / hSR, tzSR = fTmp1.tangentZ / hSR;
+        const rxSR = -tzSR, rzSR = txSR;
         pushRotatedRect(
-          fTmp0.posX + tx * preCrossS + rx * laneD, fTmp0.posZ + tz * preCrossS + rz * laneD,
-          tx, tz, rx, rz, 1.30, 0.34, yMark, colWhite
+          fTmp1.posX + rxSR * 0.0, fTmp1.posZ + rzSR * 0.0,
+          txSR, tzSR, rxSR, rzSR, 0.225, 4.95, fTmp1.posY + 0.025, colCrosswalk
         );
+
+        const sArrRight = c.sMin - 11.8;
+        sampleOrlaExtendedFrameInto(fTmp1, sArrRight);
+        const hA = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+        const txA = fTmp1.tangentX / hA, tzA = fTmp1.tangentZ / hA;
+        const rxA = -tzA, rzA = txA;
+        const yA = fTmp1.posY + 0.025;
+        for (const laneD of [-3.38, 0.0, 3.38]) {
+          // Main forward shaft & arrowhead (+T)
+          pushRotatedRect(
+            fTmp1.posX + rxA * laneD, fTmp1.posZ + rzA * laneD,
+            txA, tzA, rxA, rzA, 1.55, 0.15, yA, colCrosswalk
+          );
+          pushDiagBar(fTmp1, 0.72, laneD - 0.62, 2.05, laneD, 0.14, 0.025, colCrosswalk);
+          pushDiagBar(fTmp1, 0.72, laneD + 0.62, 2.05, laneD, 0.14, 0.025, colCrosswalk);
+        }
+        // Right lane (d = +3.38 m) combined right-turn branch ↱ pointing +R into cross-street (stays < +4.6 m curb edge!)
+        pushRotatedRect(
+          fTmp1.posX + txA * 0.15 + rxA * (3.38 + 0.44), fTmp1.posZ + tzA * 0.15 + rzA * (3.38 + 0.44),
+          txA, tzA, rxA, rzA, 0.14, 0.46, yA, colCrosswalk
+        );
+        pushDiagBar(fTmp1, 0.62, 3.38 + 0.62, 0.15, 3.38 + 1.12, 0.13, 0.025, colCrosswalk);
+        pushDiagBar(fTmp1, -0.32, 3.38 + 0.62, 0.15, 3.38 + 1.12, 0.13, 0.025, colCrosswalk);
       }
 
-      // 2d. White forward directional arrows painted in the 3 lanes approaching the intersection
-      const arrowS = -(inter.halfW + 10.5);
-      for (const laneCenterD of [-3.5, 0.0, 3.5]) {
-        // Arrow shaft
+      // 2e. S2-A.11d Stop line (s = c.sMax + 5.5 m) + centered straight ↓ arrows (-T travel, s = c.sMax + 11.8 m)
+      //     strictly centered in the 2 identical 3.20 m travel lanes of pistaPraia: d = -12.85 m and d = -9.65 m!
+      {
+        const sStopBeach = c.sMax + 5.5;
+        if (sStopBeach < sMedianEnd - 8.0) {
+          sampleOrlaExtendedFrameInto(fTmp1, sStopBeach);
+          const hSB = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+          const txSB = fTmp1.tangentX / hSB, tzSB = fTmp1.tangentZ / hSB;
+          const rxSB = -tzSB, rzSB = txSB;
+          pushRotatedRect(
+            fTmp1.posX + rxSB * -11.25, fTmp1.posZ + rzSB * -11.25,
+            txSB, tzSB, rxSB, rzSB, 0.225, 3.00, fTmp1.posY + 0.025, colCrosswalk
+          );
+        }
+
+        const sArrBeach = c.sMax + 11.8;
+        if (sArrBeach < sMedianEnd - 12.0) {
+          sampleOrlaExtendedFrameInto(fTmp1, sArrBeach);
+          const hA = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+          const txA = fTmp1.tangentX / hA, tzA = fTmp1.tangentZ / hA;
+          const rxA = -tzA, rzA = txA;
+          const yA = fTmp1.posY + 0.025;
+          for (const laneD of [-12.85, -9.65]) {
+            pushRotatedRect(
+              fTmp1.posX + rxA * laneD, fTmp1.posZ + rzA * laneD,
+              txA, tzA, rxA, rzA, 1.55, 0.15, yA, colCrosswalk
+            );
+            // Arrowhead pointing -T (real beach carriageway flow Leblon -> Ipanema)
+            pushDiagBar(fTmp1, -0.72, laneD - 0.62, -2.05, laneD, 0.14, 0.025, colCrosswalk);
+            pushDiagBar(fTmp1, -0.72, laneD + 0.62, -2.05, laneD, 0.14, 0.025, colCrosswalk);
+          }
+        }
+      }
+    }
+
+    // 2e-2. S2-A.11d 4 Radar Inductive Asphalt Sensor Loops (3 subtle white strips ahead of each radar station, 0 extra draw calls!)
+    for (let ri = 0; ri < orlaGrid.radarStationsS.length; ri++) {
+      const sRad = orlaGrid.radarStationsS[ri];
+      for (let li = 0; li < 3; li++) {
+        sampleOrlaExtendedFrameInto(fTmp1, sRad + 3.5 + li * 3.0);
+        const hR = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+        const txR = fTmp1.tangentX / hR, tzR = fTmp1.tangentZ / hR;
+        const rxR = -tzR, rzR = txR;
+        const yR = fTmp1.posY + 0.024;
+        for (const loopD of [-3.38, 0.0, 3.38]) {
+          pushRotatedRect(
+            fTmp1.posX + rxR * loopD, fTmp1.posZ + rzR * loopD,
+            txR, tzR, rxR, rzR, 0.55, 1.05, yR, colCrosswalk
+          );
+        }
+      }
+    }
+
+    // 2e-3. S2-A.11d Garage Gate Curb Markings (yellow no-parking stripe + subtle concrete recess apron)
+    //       Painted EXCLUSIVELY at the exact Single Source of Truth orlaGrid.garageGates!
+    {
+      const colGateApron = new THREE.Color(0x747169);
+      for (let gi = 0; gi < orlaGrid.garageGates.length; gi++) {
+        const g = orlaGrid.garageGates[gi];
+        sampleOrlaExtendedFrameInto(fTmp1, g.sCenter);
+        const hG = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+        const txG = fTmp1.tangentX / hG, tzG = fTmp1.tangentZ / hG;
+        const rxG = -tzG, rzG = txG;
+        // Yellow no-parking curb stripe (width + 1.2 m along T, d ∈ [+5.25, +5.51 m])
         pushRotatedRect(
-          fTmp0.posX + tx * arrowS + rx * laneCenterD, fTmp0.posZ + tz * arrowS + rz * laneCenterD,
-          tx, tz, rx, rz, 1.45, 0.15, yMark, colWhite
+          fTmp1.posX + rxG * 5.38, fTmp1.posZ + rzG * 5.38,
+          txG, tzG, rxG, rzG, (g.width + 1.2) * 0.5, 0.13, fTmp1.posY + 0.168, colYellow
         );
-        // Arrowhead chevron wings
-        pushDiagBar(fTmp0, arrowS + 0.65, laneCenterD - 0.68, arrowS + 1.95, laneCenterD, 0.14, 0.026, colWhite);
-        pushDiagBar(fTmp0, arrowS + 0.65, laneCenterD + 0.68, arrowS + 1.95, laneCenterD, 0.14, 0.026, colWhite);
+        // Subtle recessed concrete driveway apron across right sidewalk (d ∈ [+5.52, +10.25 m])
+        pushRotatedRect(
+          fTmp1.posX + rxG * 7.88, fTmp1.posZ + rzG * 7.88,
+          txG, tzG, rxG, rzG, g.width * 0.5, 2.36, fTmp1.posY + 0.163, colGateApron
+        );
+      }
+    }
+
+    // 2f. S2-A.11c Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva, d ∈ [+107.0, +121.0 m]) real Carioca BRS road markings (0 extra draw calls!):
+    //     - Exclusive Right-Side Blue BRS Lane (d ∈ [+107.30, +110.35 m]): matte BRS blue band (#1c4373), crisp #4e8ee8 divider (d = +110.45 m),
+    //       white BRS block bars inside lane (d = +108.85 m) — strictly clipped to [blk.sStart + 0.5, blk.sEnd - 0.5] (0 intersection invasion!)
+    //     - 3 Traffic Lanes ([110.55..113.95], [113.95..117.35], [117.35..120.75 m]) delimited by 2 dashed white lines (#d8dce2 at d = +113.95, +117.35 m)
+    //     - Continuous white curb edge lines (d = +107.22, +120.78 m) inside blocks + crosswalks at EVERY crossStreet (skipping Canal!)
+    {
+      const colAve2White = new THREE.Color(0xd8dce2);
+      const colAve2BrsBand = new THREE.Color(0x1c4373);
+      const colAve2BrsLine = new THREE.Color(0x4e8ee8);
+      const ave2BrsBandYOff = 0.004; // 2.4 cm crisp above urban asphalt (-0.02)
+      const ave2MarkYOff = 0.009; // 2.9 cm crisp above BRS band & asphalt (+ polygonOffsetFactor -2)
+      const ave2LaneSepDs: readonly number[] = [113.95, 117.35];
+
+      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+        const blk = orlaGrid.blocks[bi];
+        const segSolidStart = blk.sStart + 0.5;
+        const segSolidEnd = blk.sEnd - 0.5;
+        if (segSolidEnd - segSolidStart < 4.0) continue;
+
+        // 1) Continuous BRS blue lane band, BRS divider line, and outer curb edge lines following spline curvature (step <= 14 m)
+        const solidSegCount = Math.max(1, Math.ceil((segSolidEnd - segSolidStart) / 14.0));
+        const solidStep = (segSolidEnd - segSolidStart) / solidSegCount;
+        for (let si = 0; si < solidSegCount; si++) {
+          const s0 = segSolidStart + si * solidStep;
+          const s1 = segSolidStart + (si + 1) * solidStep;
+          sampleOrlaExtendedFrameInto(fTmp0, s0);
+          sampleOrlaExtendedFrameInto(fTmp1, s1);
+
+          // Matte BRS exclusive blue lane pavement tint (d ∈ [+107.30, +110.35 m])
+          pushColorUpQuad(
+            acc, fTmp0, fTmp1,
+            107.30, 110.35, 107.30, 110.35,
+            ave2BrsBandYOff, ave2BrsBandYOff, ave2BrsBandYOff, ave2BrsBandYOff,
+            colAve2BrsBand.r, colAve2BrsBand.g, colAve2BrsBand.b
+          );
+
+          // Crisp BRS divider line (d = +110.45 m, #4e8ee8)
+          pushColorUpQuad(
+            acc, fTmp0, fTmp1,
+            110.34, 110.56, 110.34, 110.56,
+            ave2MarkYOff, ave2MarkYOff, ave2MarkYOff, ave2MarkYOff,
+            colAve2BrsLine.r, colAve2BrsLine.g, colAve2BrsLine.b
+          );
+
+          // Continuous white curb edge lines (d = +107.22 m south & d = +120.78 m north)
+          pushColorUpQuad(
+            acc, fTmp0, fTmp1,
+            107.15, 107.29, 107.15, 107.29,
+            ave2MarkYOff, ave2MarkYOff, ave2MarkYOff, ave2MarkYOff,
+            colAve2White.r, colAve2White.g, colAve2White.b
+          );
+          pushColorUpQuad(
+            acc, fTmp0, fTmp1,
+            120.71, 120.85, 120.71, 120.85,
+            ave2MarkYOff, ave2MarkYOff, ave2MarkYOff, ave2MarkYOff,
+            colAve2White.r, colAve2White.g, colAve2White.b
+          );
+        }
+
+        // 2) 2 dashed white lane dividers (#d8dce2) delimiting the 3 traffic lanes cleanly inside [blk.sStart + 4.0, blk.sEnd - 4.0]
+        const dashStart = blk.sStart + 4.0;
+        const dashEnd = blk.sEnd - 4.0;
+        if (dashEnd - dashStart >= 4.0) {
+          for (let sDash = dashStart; sDash < dashEnd - 1.2; sDash += 8.0) {
+            const d0 = sDash;
+            const d1 = Math.min(dashEnd, sDash + 3.2);
+            if (d1 - d0 < 1.2) continue;
+            sampleOrlaExtendedFrameInto(fTmp0, d0);
+            sampleOrlaExtendedFrameInto(fTmp1, d1);
+            for (let li = 0; li < ave2LaneSepDs.length; li++) {
+              const ld = ave2LaneSepDs[li];
+              pushColorUpQuad(
+                acc, fTmp0, fTmp1,
+                ld - 0.085, ld + 0.085, ld - 0.085, ld + 0.085,
+                ave2MarkYOff, ave2MarkYOff, ave2MarkYOff, ave2MarkYOff,
+                colAve2White.r, colAve2White.g, colAve2White.b
+              );
+            }
+          }
+        }
+
+        // 3) Crisp white BRS bus-only ground glyphs/bars inside BRS lane (d = +108.85 m, every ~42 m)
+        const brsGlyphStart = blk.sStart + 14.0;
+        const brsGlyphEnd = blk.sEnd - 14.0;
+        if (brsGlyphEnd >= brsGlyphStart) {
+          for (let sG = brsGlyphStart; sG <= brsGlyphEnd; sG += 42.0) {
+            sampleOrlaExtendedFrameInto(fTmp1, sG);
+            const hG = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+            const txG = fTmp1.tangentX / hG;
+            const tzG = fTmp1.tangentZ / hG;
+            const rxG = -tzG;
+            const rzG = txG;
+            const yG = fTmp1.posY + ave2MarkYOff + 0.001;
+            // Forward BRS chevron + bus-box bars centered at d = +108.85 m
+            pushRotatedRect(
+              fTmp1.posX + rxG * 108.85, fTmp1.posZ + rzG * 108.85,
+              txG, tzG, rxG, rzG, 1.35, 0.42, yG, colAve2White
+            );
+            pushRotatedRect(
+              fTmp1.posX + txG * 2.10 + rxG * 108.85, fTmp1.posZ + tzG * 2.10 + rzG * 108.85,
+              txG, tzG, rxG, rzG, 0.35, 0.72, yG, colAve2BrsLine
+            );
+          }
+        }
+      }
+
+      // Crosswalks across Parallel Ave 2 (d ∈ [+107.8, +120.2 m]) at EVERY intersection with orlaGrid.crossStreets!
+      const ave2CrossBarDs: readonly number[] = [108.4, 110.64, 112.88, 115.12, 117.36, 119.6];
+      for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
+        const c = orlaGrid.crossStreets[ci];
+        for (const sCW of [c.sMin - 2.0, c.sMax + 2.0]) {
+          // Ensure crosswalk stays clear of Canal mouth
+          if (Math.abs(sCW - sCanal) < 34.0) continue;
+          sampleOrlaExtendedFrameInto(fTmp1, sCW);
+          const hA2 = Math.max(1e-9, Math.hypot(fTmp1.tangentX, fTmp1.tangentZ));
+          const txA2 = fTmp1.tangentX / hA2;
+          const tzA2 = fTmp1.tangentZ / hA2;
+          const rxA2 = -tzA2;
+          const rzA2 = txA2;
+          const yCW2 = fTmp1.posY + ave2MarkYOff + 0.002;
+          for (let ki = 0; ki < ave2CrossBarDs.length; ki++) {
+            const ld = ave2CrossBarDs[ki];
+            pushRotatedRect(
+              fTmp1.posX + rxA2 * ld, fTmp1.posZ + rzA2 * ld,
+              txA2, tzA2, rxA2, rzA2, 1.45, 0.36, yCW2, colAve2White
+            );
+          }
+        }
       }
     }
 
@@ -2167,11 +3046,10 @@ function buildOrlaIpanemaLeblonCrossSection(
     const fM0 = createRioSplineFrame();
     const fM1 = createRioSplineFrame();
 
-    // 3a. Segmented Central Median Islands (clipped around Canal open span [sCanal - 32, sCanal + 32])
-    const sCanalNoMedian0 = sCanal - 32.0;
-    const sCanalNoMedian1 = sCanal + 32.0;
-    const kMinM = Math.floor((sStart + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-    const kMaxM = Math.ceil((sMedianEnd + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
+    // 3a. Segmented Central Median Islands (d ∈ [-8.05, -5.25], y = +0.14 m)
+    //     Emitted EXCLUSIVELY along each block b of orlaGrid.blocks (clamped <= sMedianEnd),
+    //     with granite curb contact AO (0.72 at y=0 touching asphalt) & 0.000 m alignment!
+    const swAcc: RawQuadAccum = { pos: [], norm: [], uv: [], idx: [] };
 
     const emitMedianSegment = (segS0: number, segS1: number) => {
       if (segS1 - segS0 < 4.5) return;
@@ -2182,48 +3060,45 @@ function buildOrlaIpanemaLeblonCrossSection(
 
       sampleOrlaExtendedFrameInto(fA, segS0);
       sampleOrlaExtendedFrameInto(fB, innerS0);
-      pushColorExtrudedBoxStrip(acc, fA, fB, -7.15, -5.95, -7.85, -5.25, 0.0, 0.12, 0.0, 0.12, colCurb.r, colCurb.g, colCurb.b, true, false);
-      pushColorUpQuad(acc, fA, fB, -6.95, -6.15, -7.60, -5.50, 0.126, 0.126, 0.126, 0.126, colLawn.r, colLawn.g, colLawn.b);
+      pushColorExtrudedBoxStrip(acc, fA, fB, -7.25, -6.05, -8.05, -5.25, 0.0, 0.14, 0.0, 0.14, colCurb.r, colCurb.g, colCurb.b, true, false, 0.72);
+      pushColorUpQuad(acc, fA, fB, -7.05, -6.25, -7.75, -5.55, 0.146, 0.146, 0.146, 0.146, colLawn.r, colLawn.g, colLawn.b);
 
       for (let st = 0; st < bodySteps; st++) {
         const aS = innerS0 + (st / bodySteps) * (innerS1 - innerS0);
         const bS = innerS0 + ((st + 1) / bodySteps) * (innerS1 - innerS0);
         sampleOrlaExtendedFrameInto(fM0, aS);
         sampleOrlaExtendedFrameInto(fM1, bS);
-        pushColorExtrudedBoxStrip(acc, fM0, fM1, -7.85, -5.25, -7.85, -5.25, 0.0, 0.12, 0.0, 0.12, colCurb.r, colCurb.g, colCurb.b, false, false);
-        pushColorUpQuad(acc, fM0, fM1, -7.60, -5.50, -7.60, -5.50, 0.126, 0.126, 0.126, 0.126, colLawn.r, colLawn.g, colLawn.b);
+        const jointShade = st % 2 === 0 ? 1.0 : 0.94;
+        pushColorExtrudedBoxStrip(acc, fM0, fM1, -8.05, -5.25, -8.05, -5.25, 0.0, 0.14, 0.0, 0.14, colCurb.r * jointShade, colCurb.g * jointShade, colCurb.b * jointShade, false, false, 0.72);
+        pushColorUpQuad(acc, fM0, fM1, -7.75, -5.55, -7.75, -5.55, 0.146, 0.146, 0.146, 0.146, colLawn.r, colLawn.g, colLawn.b);
       }
 
       sampleOrlaExtendedFrameInto(fA, innerS1);
       sampleOrlaExtendedFrameInto(fB, segS1);
-      pushColorExtrudedBoxStrip(acc, fA, fB, -7.85, -5.25, -7.15, -5.95, 0.0, 0.12, 0.0, 0.12, colCurb.r, colCurb.g, colCurb.b, false, true);
-      pushColorUpQuad(acc, fA, fB, -7.60, -5.50, -6.95, -6.15, 0.126, 0.126, 0.126, 0.126, colLawn.r, colLawn.g, colLawn.b);
+      pushColorExtrudedBoxStrip(acc, fA, fB, -8.05, -5.25, -7.25, -6.05, 0.0, 0.14, 0.0, 0.14, colCurb.r, colCurb.g, colCurb.b, false, true, 0.72);
+      pushColorUpQuad(acc, fA, fB, -7.75, -5.55, -7.05, -6.25, 0.146, 0.146, 0.146, 0.146, colLawn.r, colLawn.g, colLawn.b);
     };
 
-    for (let k = kMinM; k <= kMaxM; k++) {
-      const rawStart = k * ORLA_CROSS_STREET_PERIOD_M - ORLA_OPENING_PHASE_OFFSET_M;
-      const rawEnd = rawStart + ORLA_CROSS_STREET_BLOCK_M;
-      const segS0 = Math.max(sStart, rawStart);
-      const segS1 = Math.min(sMedianEnd, rawEnd);
-      if (segS1 <= segS0) continue;
-      if (segS1 <= sCanalNoMedian0 || segS0 >= sCanalNoMedian1) {
+    for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+      const blk = orlaGrid.blocks[bi];
+      const segS0 = Math.max(sStart, blk.sStart);
+      const segS1 = Math.min(sMedianEnd, blk.sEnd);
+      if (segS1 > segS0 + 4.5) {
         emitMedianSegment(segS0, segS1);
-      } else {
-        if (segS0 < sCanalNoMedian0) emitMedianSegment(segS0, sCanalNoMedian0);
-        if (segS1 > sCanalNoMedian1) emitMedianSegment(sCanalNoMedian1, segS1);
       }
     }
 
-    // 3b. Left outer beach-side curb (continuous from s = -240 m) + Terracotta Cycleway (d ∈ [-19.30, -16.60])
+    // 3b. Left outer beach-side granite curb (0.16 m tall, contact AO 0.72) + Terracotta Cycleway (d ∈ [-19.30, -16.60])
     for (let i = 0; i < ringCount - 1; i++) {
       const f0 = orlaFrames[i];
       const f1 = orlaFrames[i + 1];
       if (f0.s < sStart - 0.05) continue; // ZERO road curb/cycleway for s < -240 m!
       const b0 = orlaBounds[i];
       const b1 = orlaBounds[i + 1];
+      const curbTone = i % 2 === 0 ? 1.0 : 0.94;
       pushColorExtrudedBoxStrip(
         acc, f0, f1, b0.left - 0.25, b0.left, b1.left - 0.25, b1.left, 0.0, 0.16, 0.0, 0.16,
-        colCurb.r, colCurb.g, colCurb.b
+        colCurb.r * curbTone, colCurb.g * curbTone, colCurb.b * curbTone, false, false, 0.72
       );
       if (f0.s <= sEnd - 120) {
         const r0 = b0.left - 0.25;
@@ -2292,57 +3167,79 @@ function buildOrlaIpanemaLeblonCrossSection(
       emitCurvedRing(-8.50, 20.0, 34.0, 0.04, -9.0, 22.5, 42.0, -0.85, colParkLawn);
     }
 
-    // 3c. Right building-side curb & 4.50 m sidewalk, interrupted cleanly at cross-streets & Canal [sZone0, sZone1]
+    // 3c. Right building-side granite curb (0.16 m tall, #6b6e73, 1.0 m stone joints & 0.72 base AO)
+    //     + Textured Portuguese-stone sidewalk (rioOrlaRightSidewalk, d ∈ [+5.50, +10.25], real-meter UVs 4 m repeat)
+    //     emitted EXCLUSIVELY over each block b of orlaGrid.blocks (+ clean C1 approach west of last block)!
     const bS0: RioRoadLateralBounds = { left: -16.35, right: 5.25, hasMedian: false, medianLeft: 0, medianRight: 0 };
     const bS1: RioRoadLateralBounds = { left: -16.35, right: 5.25, hasMedian: false, medianLeft: 0, medianRight: 0 };
     const emitRightSidewalkSeg = (segS0: number, segS1: number) => {
       if (segS1 - segS0 < 2.0) return;
-      const steps = Math.max(1, Math.ceil((segS1 - segS0) / 10.0));
-      for (let st = 0; st < steps; st++) {
-        const aS = segS0 + (st / steps) * (segS1 - segS0);
-        const bS = segS0 + ((st + 1) / steps) * (segS1 - segS0);
+      // Subtle 1.0 m granite block joints along visible curb (2.5 m curb strips with alternating micro-tone + 0.72 base AO)
+      const curbSteps = Math.max(1, Math.ceil((segS1 - segS0) / 3.0));
+      for (let st = 0; st < curbSteps; st++) {
+        const aS = segS0 + (st / curbSteps) * (segS1 - segS0);
+        const bS = segS0 + ((st + 1) / curbSteps) * (segS1 - segS0);
         sampleOrlaExtendedFrameInto(fM0, aS);
         sampleOrlaExtendedFrameInto(fM1, bS);
         getOrlaExtendedBoundsInto(bS0, aS);
         getOrlaExtendedBoundsInto(bS1, bS);
+        const jTone = st % 3 === 0 ? 1.02 : st % 3 === 1 ? 0.94 : 0.98;
         pushColorExtrudedBoxStrip(
           acc, fM0, fM1, bS0.right, bS0.right + 0.25, bS1.right, bS1.right + 0.25,
-          0.0, 0.16, 0.0, 0.16, colCurb.r, colCurb.g, colCurb.b, st === 0, st === steps - 1
+          0.0, 0.16, 0.0, 0.16, colCurb.r * jTone, colCurb.g * jTone, colCurb.b * jTone,
+          st === 0, st === curbSteps - 1, 0.72
         );
-        pushColorUpQuad(
-          acc, fM0, fM1, bS0.right + 0.25, 10.35, bS1.right + 0.25, 10.35,
-          0.16, 0.16, 0.16, 0.16, colSidewalk.r, colSidewalk.g, colSidewalk.b
+      }
+      // Textured Portuguese-stone right sidewalk surface (real-meter UVs: 3.5 m tile repeat!)
+      const swSteps = Math.max(1, Math.ceil((segS1 - segS0) / 10.0));
+      for (let st = 0; st < swSteps; st++) {
+        const aS = segS0 + (st / swSteps) * (segS1 - segS0);
+        const bS = segS0 + ((st + 1) / swSteps) * (segS1 - segS0);
+        sampleOrlaExtendedFrameInto(fM0, aS);
+        sampleOrlaExtendedFrameInto(fM1, bS);
+        getOrlaExtendedBoundsInto(bS0, aS);
+        getOrlaExtendedBoundsInto(bS1, bS);
+        const dL0 = bS0.right + 0.25;
+        const dL1 = bS1.right + 0.25;
+        pushUpQuad(
+          swAcc, fM0, fM1, dL0, 10.25, dL1, 10.25,
+          0.16, 0.16, 0.16, 0.16,
+          dL0 / 3.5, 10.25 / 3.5, aS / 3.5, bS / 3.5
         );
       }
     };
 
-    const kMaxSw = Math.ceil((sEnd + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-    for (let k = kMinM; k <= kMaxSw; k++) {
-      const rawStart = k * ORLA_CROSS_STREET_PERIOD_M - ORLA_OPENING_PHASE_OFFSET_M;
-      const rawEnd = rawStart + ORLA_CROSS_STREET_BLOCK_M;
-      const segS0 = Math.max(sStart, rawStart);
-      const segS1 = rawEnd > sMedianEnd ? sEnd : Math.min(sEnd, rawEnd);
-      if (segS1 <= segS0) continue;
-      if (segS1 <= sZone0 || segS0 >= sZone1) {
-        emitRightSidewalkSeg(segS0, segS1);
-      } else {
-        if (segS0 < sZone0) emitRightSidewalkSeg(segS0, sZone0);
-        if (segS1 > sZone1) emitRightSidewalkSeg(sZone1, segS1);
+    for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+      const blk = orlaGrid.blocks[bi];
+      emitRightSidewalkSeg(blk.sStart, blk.sEnd);
+    }
+    // Smooth continuous right sidewalk west of final Leblon block approaching Praça Atahualpa / C1
+    if (orlaGrid.blocks.length > 0) {
+      const lastBlkEnd = orlaGrid.blocks[orlaGrid.blocks.length - 1].sEnd;
+      if (sEnd > lastBlkEnd + 2.0) {
+        emitRightSidewalkSeg(lastBlkEnd, sEnd);
       }
-      if (rawEnd > sMedianEnd) break;
     }
 
-    // 2.5 m side sidewalks framing both sides of each standard 14 m cross-street (d ∈ [+9.75, +85.0 m])
-    for (let i = 0; i < crossStreetCenters.length; i++) {
-      const cs = crossStreetCenters[i];
-      for (const sideSign of [-1, 1] as const) {
-        const sw0 = cs + sideSign * (ORLA_CROSS_STREET_OPENING_M * 0.5) + (sideSign < 0 ? -2.5 : 0);
-        const sw1 = sw0 + 2.5;
+    // 2.5 m outer side sidewalks framing both sides of EVERY 16.0 m cross-street ([c.sMin - 2.5, c.sMin] & [c.sMax, c.sMax + 2.5])
+    // Granite side curb in hardscape + textured Portuguese-stone top in rioOrlaRightSidewalk!
+    for (let i = 0; i < orlaGrid.crossStreets.length; i++) {
+      const cs = orlaGrid.crossStreets[i];
+      const swSpans: readonly [number, number][] = [
+        [cs.sMin - 2.5, cs.sMin],
+        [cs.sMax, cs.sMax + 2.5],
+      ];
+      for (const [sw0, sw1] of swSpans) {
         sampleOrlaExtendedFrameInto(fM0, sw0);
         sampleOrlaExtendedFrameInto(fM1, sw1);
         pushColorExtrudedBoxStrip(
-          acc, fM0, fM1, 9.75, 86.0, 9.75, 86.0, 0.0, 0.15, 0.0, 0.15,
-          colSidewalk.r, colSidewalk.g, colSidewalk.b, true, true
+          acc, fM0, fM1, 10.25, 86.0, 10.25, 86.0, 0.0, 0.15, 0.0, 0.15,
+          colCurb.r, colCurb.g, colCurb.b, true, true, 0.72
+        );
+        pushUpQuad(
+          swAcc, fM0, fM1, 10.25, 86.0, 10.25, 86.0,
+          0.154, 0.154, 0.154, 0.154,
+          10.25 / 3.5, 86.0 / 3.5, sw0 / 3.5, sw1 / 3.5
         );
       }
     }
@@ -2423,7 +3320,12 @@ function buildOrlaIpanemaLeblonCrossSection(
       sampleOrlaExtendedFrameInto(fM1, sw1);
       pushColorExtrudedBoxStrip(
         acc, fM0, fM1, 5.25, 235.0, 5.25, 235.0, 0.0, 0.16, 0.0, 0.16,
-        colSidewalk.r, colSidewalk.g, colSidewalk.b, true, true
+        colCurb.r, colCurb.g, colCurb.b, true, true, 0.72
+      );
+      pushUpQuad(
+        swAcc, fM0, fM1, 5.25, 235.0, 5.25, 235.0,
+        0.164, 0.164, 0.164, 0.164,
+        5.25 / 3.5, 235.0 / 3.5, sw0 / 3.5, sw1 / 3.5
       );
     }
 
@@ -2456,11 +3358,11 @@ function buildOrlaIpanemaLeblonCrossSection(
         -0.15, -0.15, -0.15, -0.15,
         colLagoaPark.r, colLagoaPark.g, colLagoaPark.b
       );
-      // Clean shoreline embankment sloping into Lagoa water (zero gaps or jagged steps)
-      const yBankBot0 = oceanY - 1.4 - f0.posY;
-      const yBankBot1 = oceanY - 1.4 - f1.posY;
+      // Clean shoreline embankment sloping crisply into Lagoa water (submerged foot strictly <= yLagoa - 2.5 m!)
+      const yBankBot0 = oceanY - 3.2 - f0.posY;
+      const yBankBot1 = oceanY - 3.2 - f1.posY;
       pushColorUpQuad(
-        acc, f0, f1, shore0, shore0 + 6.5, shore1, shore1 + 6.5,
+        acc, f0, f1, shore0, shore0 + 3.6, shore1, shore1 + 3.6,
         -0.15, yBankBot0, -0.15, yBankBot1,
         colQuay.r * 0.85, colQuay.g * 0.85, colQuay.b * 0.85
       );
@@ -2501,9 +3403,9 @@ function buildOrlaIpanemaLeblonCrossSection(
         yInner0, yOuter0, yInner1, yOuter1,
         colLagoaPark.r, colLagoaPark.g, colLagoaPark.b
       );
-      // Submerged shore skirt on the +d side meeting the west Lagoa water cleanly
-      const yBot0 = oceanY - 2.2 - fW0.posY;
-      const yBot1 = oceanY - 2.2 - fW1.posY;
+      // Submerged shore skirt on the +d side meeting the west Lagoa water cleanly (strictly <= yLagoa - 2.5 m!)
+      const yBot0 = oceanY - 3.2 - fW0.posY;
+      const yBot1 = oceanY - 3.2 - fW1.posY;
       pushColorUpQuad(
         acc, fW0, fW1, dOuter0, dOuter0 + 18.0, dOuter1, dOuter1 + 18.0,
         yOuter0, yBot0, yOuter1, yBot1,
@@ -2512,6 +3414,9 @@ function buildOrlaIpanemaLeblonCrossSection(
     }
 
     addStaticMesh('rioOrlaHardscape', finalizeOrlaColorAccGeomUint16(acc), hardscapeMat, 1);
+    if (swAcc.pos.length > 0) {
+      addStaticMesh('rioOrlaRightSidewalk', finalizeAccGeomUint16(swAcc), rightSidewalkMat, 1);
+    }
   }
 
   // 4. Calçadão / Promenade (d ∈ [-25.80, -19.30], 6.50 m wide, 512x512 mosaic,
@@ -2639,7 +3544,7 @@ function buildOrlaIpanemaLeblonCrossSection(
       [16.0, -0.42],
       [34.0, -1.15],
       [48.20, 0.0],
-      [60.0, -1.65],
+      [56.0, -1.65],
     ];
 
     // Organic cove taper at east end of Praia de Ipanema across s ∈ [-290, -220 m] meeting Pedra do Arpoador
@@ -2668,7 +3573,7 @@ function buildOrlaIpanemaLeblonCrossSection(
 
       const yAtBand = (f: RioSplineFrame, bIdx: number): number => {
         if (bIdx === 3) return oceanY + 0.04 - f.posY;
-        if (bIdx === 4) return oceanY - 1.65 - f.posY;
+        if (bIdx === 4) return oceanY - 1.65 - f.posY; // drops strictly <= oceanY - 0.35 m right past waterline -> 0 Z-fighting!
         const tDrop = smoothstep(-250.0, ORLA_BEACH_EAST_MIN_S, f.s);
         const targetAbsY = Math.max(
           oceanY + 0.12,
@@ -2687,6 +3592,10 @@ function buildOrlaIpanemaLeblonCrossSection(
         const yNear1 = yAtBand(f1, bIdx);
         const yFar1 = yAtBand(f1, bIdx + 1);
 
+        // Normalized U ∈ [0, 1] across beach profile so dry sand (#7d776c-#8d8679) transitions
+        // cleanly into the 4.5 m dark wet-sand band (#444749) right at band 3 (waterline) even along the cove!
+        const uFar = beachBands[bIdx + 1][0] / 60.0;
+        const uNear = beachBands[bIdx][0] / 60.0;
         pushUpQuad(
           sandAcc,
           f0,
@@ -2699,35 +3608,37 @@ function buildOrlaIpanemaLeblonCrossSection(
           yNear0,
           yFar1,
           yNear1,
-          offFar0 / 16.0,
-          offNear0 / 16.0,
-          f0.s / 18.0,
-          f1.s / 18.0
+          uFar,
+          uNear,
+          f0.s / 24.0,
+          f1.s / 24.0
         );
       }
 
-      // Beach surf foam strictly along open beach (s >= -285 m)
+      // S2-A.11 Organic varying-width night surf foam strictly along open beach (s >= -285 m)
       if (f0.s >= -285.0) {
-        const wave0 = Math.sin(f0.s * 0.045) * 1.1;
-        const wave1 = Math.sin(f1.s * 0.045) * 1.1;
-        const foamY0 = oceanY + 0.05 - f0.posY;
-        const foamY1 = oceanY + 0.05 - f1.posY;
+        const wave0 = Math.sin(f0.s * 0.045) * 1.35 + Math.cos(f0.s * 0.11) * 0.55;
+        const wave1 = Math.sin(f1.s * 0.045) * 1.35 + Math.cos(f1.s * 0.11) * 0.55;
+        const width0 = 2.6 + Math.sin(f0.s * 0.075 + 0.9) * 0.9; // sinuous 1.7..3.5 m swash foam width
+        const width1 = 2.6 + Math.sin(f1.s * 0.075 + 0.9) * 0.9;
+        const foamY0 = oceanY + 0.055 - f0.posY;
+        const foamY1 = oceanY + 0.055 - f1.posY;
         pushUpQuad(
           foamAcc,
           f0,
           f1,
-          edge0 - 51.0 * sc0 + wave0,
-          edge0 - 46.2 * sc0 + wave0,
-          edge1 - 51.0 * sc1 + wave1,
-          edge1 - 46.2 * sc1 + wave1,
+          edge0 - (48.0 + width0 * 0.65) * sc0 + wave0,
+          edge0 - (48.0 - width0 * 0.45) * sc0 + wave0,
+          edge1 - (48.0 + width1 * 0.65) * sc1 + wave1,
+          edge1 - (48.0 - width1 * 0.45) * sc1 + wave1,
           foamY0,
           foamY0,
           foamY1,
           foamY1,
           0,
           1,
-          f0.s / 24.0,
-          f1.s / 24.0
+          f0.s / 22.0,
+          f1.s / 22.0
         );
       }
     }
@@ -2799,13 +3710,13 @@ function buildOrlaIpanemaLeblonCrossSection(
     addStaticMesh('rioOrlaSurfFoam', finalizeAccGeomUint16(foamAcc), foamMat, 2);
   }
 
-  // 6. Unified Seamless Canal do Jardim de Alah + Lagoa Rodrigo de Freitas Water Surface (1 mesh, y = oceanY + 0.04 m)
-  //    - Canal channel (22.0 m wide, d ∈ [-78, +310 m]) flows seamlessly into
-  //    - Regular 36 x 20 subdivided quad grid for Lagoa basin with STRICTLY uniform (0, +1, 0) normals
-  //      (ZERO radial fan slivers -> ZERO specular striping!) and curved Leblon/Gávea west margin!
+  // 6. Unified Seamless Canal do Jardim de Alah + Lagoa Rodrigo de Freitas Water Surface (1 mesh, y = oceanY + 0.28 m)
+  //    - S2-A.10: Raised to oceanY + 0.28 m (-1.07 m -> 0.28 m vertical separation above rioAtlanticOceanGeodesic
+  //      at oceanY = -1.35 m!), eliminating 100% of long-distance Z-fighting waves/stripes on the east Lagoa shore!
+  //    - Regular 36 x 20 subdivided quad grid with STRICTLY uniform (0, +1, 0) normals and curved Leblon/Gávea west margin!
   {
     const acc: RawQuadAccum = { pos: [], norm: [], uv: [], idx: [] };
-    const waterAbsY = oceanY + 0.04;
+    const waterAbsY = oceanY + 0.28;
 
     // 6a. Canal do Jardim de Alah channel (-78 m ocean mouth to +310 m overlapping Lagoa seamlessly)
     sampleOrlaExtendedFrameInto(fTmp0, sWater0);

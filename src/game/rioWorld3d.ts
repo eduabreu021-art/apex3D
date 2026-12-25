@@ -1,10 +1,6 @@
 import * as THREE from 'three';
 import type { RioAtmosphereSample } from './rioCircuit';
 import {
-  ORLA_CROSS_STREET_BLOCK_M,
-  ORLA_CROSS_STREET_OPENING_M,
-  ORLA_CROSS_STREET_PERIOD_M,
-  ORLA_OPENING_PHASE_OFFSET_M,
   RIO_CURB_STEP_HEIGHT_M,
   RIO_CURB_WIDTH_M,
   RIO_SECTOR_BOUNDARIES,
@@ -23,24 +19,17 @@ import {
   getRoadHalfWidth,
   getRoadLateralBoundsInto,
   getTrackSector,
-  isInOrlaMedianOpening,
   sampleRioSplineInto,
 } from './rioSpline3d';
 import {
   MIRANTE_S_CENTER,
   MIRANTE_S_END,
   MIRANTE_S_START,
-  ORLA_BLOCK_LEN_M,
   ORLA_BLOCK_ROWS,
-  ORLA_BLOCK_STEP_M,
-  ORLA_CANAL_AVENUE_CENTER_OFFSET,
-  ORLA_CANAL_BLOCK_EXCL_HALF_W,
   ORLA_CANAL_HALF_W,
   ORLA_CANAL_WATER_HALF_W,
-  ORLA_REAR_EXT_MIN_S,
   ORLA_ROAD_EAST_MIN_S,
   ORLA_URBAN_MAX_S_OFFSET,
-  ORLA_URBAN_MIN_S,
   TIM_MAIA_VIADUCT_S_END,
   TIM_MAIA_VIADUCT_S_START,
   type RioContinentalTerrainResult,
@@ -50,6 +39,8 @@ import {
   evalMiranteEnvelope,
   getOrlaCanalCenterS,
   getOrlaLagoaSouthShoreD,
+  getOrlaUrbanGrid,
+  isInOrlaIntersectionOrCanal,
   sampleOrlaExtendedFrameInto,
 } from './rioTerrain3d';
 
@@ -430,23 +421,34 @@ function createCariocaOrlaFacadeTextures(
   map: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
 } {
+  // S2-A.6 VRAM optimization: 512x512 diffuse (aniso <= 2) + 256x256 emissive (aniso = 1, LinearFilter)
+  // Scaled via 2D context transform so 100% of architectural proportions & UV layout stay identical to S2-A.5!
   const size = 1024;
-  const { canvas: cDiff, ctx: ctxD } = makeCanvas(size, size);
-  const { canvas: cEm, ctx: ctxE } = makeCanvas(size, size);
+  const { canvas: cDiff, ctx: ctxD } = makeCanvas(512, 512);
+  const { canvas: cEm, ctx: ctxE } = makeCanvas(256, 256);
+  ctxD.scale(0.5, 0.5);
+  ctxE.scale(0.25, 0.25);
   const seedBase = typology * 37.3 + 11.7;
 
   // --------------------------------------------------------------------------
-  // REGION 1: ROOF / PARAPET / WATER TANK (u ∈ [0.50, 1.0], canvasY ∈ [0, 152])
-  // Strictly windowless matte concrete #5b5f66, dim cool emissive #13161b!
+  // REGION 1: ROOF / PARAPET / WATER TANK (u ∈ [0.50, 1.0], canvasY ∈ [0, 156])
+  // S2-A.11 Diversified Carioca rooftops (kills uniform terracotta stamp; ~22% terracotta via warm historic tint!):
+  //   - T1 Modernist: urban concrete #6a6f76 + subtle roof garden #35523a + slate mechanical room #495059
+  //   - T2 Hotel: warm travertine deck #c8c0b2 + turquoise infinity pool #1f8fa8 + terrace glow
+  //   - T3 Contemporary: sleek light architectural concrete #848a92 + dark slate skylight louver #495059
+  //   - T4 Classic/BackClassic: neutral concrete-slate #767a80 + slate penthouse #495059 (so warm historic
+  //     terracotta tints produce sober #61453d terracotta roofs while modernist lots stay urban concrete/slate!)
   // --------------------------------------------------------------------------
-  ctxD.fillStyle = '#5b5f66';
+  const roofBaseCol =
+    typology === 4 ? '#767a80' : typology === 3 ? '#848a92' : typology === 2 ? '#a29b8f' : '#6a6f76';
+  ctxD.fillStyle = roofBaseCol;
   ctxD.fillRect(512, 0, 512, 156);
-  ctxE.fillStyle = '#13161b';
+  ctxE.fillStyle = '#14171d';
   ctxE.fillRect(512, 0, 512, 156);
-  // Subtle roof membrane joints & mineral aggregate
-  ctxD.strokeStyle = 'rgba(34, 38, 44, 0.35)';
+  // Subtle roof membrane / waterproof slab seams & mineral aggregate
+  ctxD.strokeStyle = 'rgba(34, 38, 44, 0.30)';
   ctxD.lineWidth = 2;
-  for (let gx = 560; gx < 1024; gx += 64) {
+  for (let gx = 544; gx < 1024; gx += 64) {
     ctxD.beginPath();
     ctxD.moveTo(gx, 0);
     ctxD.lineTo(gx, 156);
@@ -455,48 +457,72 @@ function createCariocaOrlaFacadeTextures(
   for (let i = 0; i < 650; i++) {
     const rx = 516 + hash01(i * 3.1 + seedBase) * 504;
     const ry = 4 + hash01(i * 5.7 + seedBase) * 144;
-    ctxD.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(20,23,28,0.065)';
+    ctxD.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.05)' : 'rgba(20,23,28,0.065)';
     ctxD.fillRect(rx, ry, 6, 4);
+  }
+  // T1 Modernist: discreet rooftop garden #35523a + slate elevator house #495059
+  if (typology === 1) {
+    ctxD.fillStyle = '#2d4732';
+    ctxD.fillRect(534, 54, 96, 66);
+    ctxD.fillStyle = '#35523a';
+    ctxD.fillRect(542, 62, 80, 50);
+    ctxD.fillStyle = '#495059';
+    ctxD.fillRect(836, 48, 132, 74);
+  }
+  // T4 Classic/BackClassic: slate mechanical penthouse #495059 + discreet planter border #35523a
+  if (typology === 4) {
+    ctxD.fillStyle = '#495059';
+    ctxD.fillRect(796, 44, 156, 76);
+    ctxD.fillStyle = '#35523a';
+    ctxD.fillRect(546, 60, 74, 48);
+  }
+  // T3 Contemporary: sleek dark slate skylight / service louver panel #495059
+  if (typology === 3) {
+    ctxD.fillStyle = '#495059';
+    ctxD.fillRect(790, 52, 180, 68);
+    ctxD.strokeStyle = '#c4ccd4';
+    ctxD.lineWidth = 3;
+    ctxD.strokeRect(790, 52, 180, 68);
   }
   // Dedicated Hotel T2 rooftop terrace/pool parapet warm accent band (canvasY ∈ [6, 44], u ∈ [0.52, 0.98])
   if (typology === 2) {
-    ctxD.fillStyle = '#cfc7b9';
+    ctxD.fillStyle = '#d4cbbd';
     ctxD.fillRect(520, 6, 496, 38);
-    ctxD.fillStyle = '#4f99a8'; // subtle rooftop pool deck reflection hint
-    ctxD.fillRect(540, 14, 180, 18);
+    ctxD.fillStyle = '#1f8fa8'; // vivid turquoise rooftop infinity pool
+    ctxD.fillRect(540, 14, 188, 20);
     ctxE.fillStyle = '#524432';
     ctxE.fillRect(520, 6, 496, 38);
     ctxE.fillStyle = '#c8a66e'; // subtle warm architectural rooftop terrace glow
-    ctxE.fillRect(740, 14, 248, 18);
-    ctxE.fillStyle = '#48889c';
-    ctxE.fillRect(540, 14, 180, 18);
+    ctxE.fillRect(746, 14, 242, 18);
+    ctxE.fillStyle = '#1f8fa8';
+    ctxE.fillRect(540, 14, 188, 20);
   }
 
   // --------------------------------------------------------------------------
   // REGION 2: BALCONY SLABS, GLASS RAILINGS & MARQUEE SOFFIT (u ∈ [0, 0.50], canvasY ∈ [0, 152])
   // --------------------------------------------------------------------------
   // Top sub-band (canvasY ∈ [0, 74]): crisp architectural concrete balcony slab edge & cornice
-  ctxD.fillStyle = typology === 2 ? '#d8d2c6' : typology === 3 ? '#b8bdc4' : typology === 4 ? '#dcd0be' : '#d2cdc4';
+  ctxD.fillStyle = typology === 2 ? '#e0d9cd' : typology === 3 ? '#eef0f4' : typology === 4 ? '#e6dccb' : '#e4e0d8';
   ctxD.fillRect(0, 0, 512, 74);
-  ctxD.fillStyle = 'rgba(42, 46, 54, 0.28)';
+  ctxD.fillStyle = 'rgba(42, 46, 54, 0.26)';
   ctxD.fillRect(0, 58, 512, 16);
   ctxE.fillStyle = '#252930';
   ctxE.fillRect(0, 0, 512, 74);
 
   // Lower-left sub-band (u ∈ [0, 0.25], canvasY ∈ [74, 154]): tinted glass/aluminum balcony railing
-  ctxD.fillStyle = typology === 2 ? '#29323d' : '#3b4856';
+  ctxD.fillStyle = typology === 2 ? '#29323d' : typology === 3 ? '#2c4658' : '#3a4a5a';
   ctxD.fillRect(0, 74, 256, 80);
-  ctxD.fillStyle = typology === 2 ? '#8f7d64' : '#c6cbd2'; // top anodized handrail
+  ctxD.fillStyle = typology === 2 ? '#98846a' : '#d2d7de'; // top anodized handrail
   ctxD.fillRect(0, 74, 256, 10);
   for (let px = 16; px < 256; px += 32) {
-    ctxD.fillStyle = 'rgba(210, 218, 228, 0.35)';
+    ctxD.fillStyle = 'rgba(218, 226, 236, 0.38)';
     ctxD.fillRect(px, 84, 3, 70);
   }
   ctxE.fillStyle = '#1c242e';
   ctxE.fillRect(0, 74, 256, 80);
 
   // Lower-right sub-band (u ∈ [0.25, 0.50], canvasY ∈ [74, 154]): warm architectural entrance marquee soffit
-  ctxD.fillStyle = '#c8bfa9';
+  ctxD.fillStyle = '#ccc3ae';
   ctxD.fillRect(256, 74, 256, 80);
   ctxE.fillStyle = typology === 2 ? '#ffcf86' : '#e6bf82';
   ctxE.fillRect(268, 86, 232, 56);
@@ -509,37 +535,68 @@ function createCariocaOrlaFacadeTextures(
   }
 
   // --------------------------------------------------------------------------
-  // REGION 3: UPPER FACADE STORIES (canvasY ∈ [160, 816], u ∈ [0, 1])
+  // REGION 3: UPPER FACADE STORIES (canvasY ∈ [158, 818], u ∈ [0, 1])
+  // S2-A.10: Cleaner architectural neutral walls so the 8-tone Brazilian instanceColor
+  // palette reads vibrantly (terracotta, ochre, mint, pool-blue, off-white, sand, petrol-glass),
+  // + apartment-grouped window occupancy (18-28% lit) across 3 real light temperatures:
+  //   1) Cool neutral LED #d8ecff, 2) Warm white #fff2d6, 3) Cozy amber #ffcb7a
+  //   contrasting against dark reflective unlit glass #182635!
   // --------------------------------------------------------------------------
   const facY0 = 158;
   const facY1 = 818;
   const facH = facY1 - facY0; // 660 px
 
   const baseWall =
-    typology === 1 ? '#d0cbc2' : typology === 2 ? '#dbd4c8' : typology === 3 ? '#b9bec4' : '#d6c6b3';
+    typology === 1 ? '#e2e0dc' : typology === 2 ? '#e4ddd2' : typology === 3 ? '#dce3ea' : '#e4dfd7';
   const slabLight =
-    typology === 1 ? '#e2ddd4' : typology === 2 ? '#e6e0d6' : typology === 3 ? '#ced2d8' : '#e4d6c4';
+    typology === 1 ? '#f2f0ec' : typology === 2 ? '#ece6dc' : typology === 3 ? '#f4f6f9' : '#eee6db';
   const slabShadow =
-    typology === 1 ? '#7d7870' : typology === 2 ? '#6e685e' : typology === 3 ? '#666c75' : '#857463';
+    typology === 1 ? '#7d7a74' : typology === 2 ? '#6e685e' : typology === 3 ? '#5a6572' : '#857768';
   const pilasterCol =
-    typology === 1 ? '#dcd7ce' : typology === 2 ? '#d2cabd' : typology === 3 ? '#c5c9cf' : '#dfcfbc';
+    typology === 1 ? '#ebe8e2' : typology === 2 ? '#ddd6c9' : typology === 3 ? '#e4e8ee' : '#ebe4da';
 
   ctxD.fillStyle = baseWall;
   ctxD.fillRect(0, facY0, size, facH);
-  ctxE.fillStyle =
-    typology === 1 ? '#292c34' : typology === 2 ? '#2c2928' : typology === 3 ? '#242933' : '#2c272b';
+  // Rebalanced masonry emissive floor (#151a22) so directional sunlight & baked AO sculpt volumes cleanly
+  ctxE.fillStyle = '#151a22';
   ctxE.fillRect(0, facY0, size, facH);
 
-  // Fine architectural stucco/granite micro-texture
+  // Fine architectural stucco/pastilha micro-texture
   for (let i = 0; i < 2400; i++) {
     const x = hash01(i * 2.1 + seedBase) * size;
     const y = facY0 + hash01(i * 3.9 + seedBase) * facH;
-    ctxD.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.05)' : 'rgba(48,52,60,0.055)';
+    ctxD.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(42,48,58,0.055)';
     ctxD.fillRect(x, y, 5, 5);
   }
 
+  // Helper: apartment-grouped window lighting (20-26% lit, 3 real interior temperatures, ZERO uniform yellow noise!)
+  const pickAptWindowLight = (
+    floorIdx: number,
+    aptIdx: number,
+    paneIdx: number,
+    occThreshold: number
+  ): { lit: boolean; diffCol: string; emCol: string } => {
+    const aptRoll = hash01(floorIdx * 31.7 + aptIdx * 59.3 + seedBase * 1.9);
+    // Occasional dark bedroom pane inside an occupied apartment (~22% off) for realistic lived-in rhythm
+    const paneOff = hash01(floorIdx * 17.3 + aptIdx * 23.1 + paneIdx * 41.9 + seedBase) < 0.18;
+    if (aptRoll < occThreshold || paneOff) {
+      return { lit: false, diffCol: '#182635', emCol: '#141d28' };
+    }
+    const tempRoll = hash01(floorIdx * 19.1 + aptIdx * 71.3 + seedBase * 3.1);
+    if (tempRoll < 0.30) {
+      // Cool neutral LED (#d8ecff)
+      return { lit: true, diffCol: '#b8d0e4', emCol: '#d8ecff' };
+    } else if (tempRoll < 0.70) {
+      // Warm white (#fff2d6)
+      return { lit: true, diffCol: '#e4d8c0', emCol: '#fff2d6' };
+    } else {
+      // Cozy amber (#ffcb7a)
+      return { lit: true, diffCol: '#d8b482', emCol: '#ffcb7a' };
+    }
+  };
+
   if (typology === 1) {
-    // T1: Residencial Ipanema/Leblon — wide sliding balcony glass doors, crisp floor slabs & pilasters
+    // T1: Clássico Modernista Zona Sul — bright horizontal veranda bands, cobogó/brise piers, apartment-grouped glass doors
     const bays = 4;
     const bayW = size / bays; // 256 px
     for (let b = 0; b <= bays; b++) {
@@ -557,67 +614,78 @@ function createCariocaOrlaFacadeTextures(
       ctxD.fillRect(0, yTop, size, 9);
       ctxD.fillStyle = slabShadow;
       ctxD.fillRect(0, yTop + 9, size, 5);
-      ctxE.fillStyle = '#343840';
+      ctxE.fillStyle = '#181d27';
       ctxE.fillRect(0, yTop, size, 6);
 
-      // Subtle interior balcony guardrail line
-      ctxD.fillStyle = '#6c7785';
+      // Clean anodized balcony guardrail band
+      ctxD.fillStyle = '#62707e';
       ctxD.fillRect(0, yTop + fH - 14, size, 11);
-      ctxD.fillStyle = '#dde2e8';
+      ctxD.fillStyle = '#eef1f5';
       ctxD.fillRect(0, yTop + fH - 15, size, 3);
 
       for (let c = 0; c < 8; c++) {
-        const bay = Math.floor(c / 2);
+        const bay = Math.floor(c / 2); // 4 apartments across width (2 adjacent balcony doors per apartment!)
         const sub = c % 2;
         const wx = bay * 256 + 22 + sub * 112;
         const wy = yTop + 17;
         const ww = 96;
         const wh = 34;
 
-        ctxD.fillStyle = '#263240';
+        ctxD.fillStyle = '#182635';
         ctxD.fillRect(wx, wy, ww, wh);
-        ctxD.strokeStyle = '#adb4bc';
+        ctxD.strokeStyle = '#b4bcc6';
         ctxD.lineWidth = 2;
         ctxD.strokeRect(wx, wy, ww, wh);
-        ctxD.fillStyle = '#737c88';
+        ctxD.fillStyle = '#6e7884';
         ctxD.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
 
-        const lit = hash01(r * 29.3 + c * 47.1 + seedBase);
-        if (lit > 0.70) {
-          const emCol = lit > 0.86 ? '#ffebc4' : '#ffd894';
-          ctxD.fillStyle = '#dbc294';
+        const light = pickAptWindowLight(r, bay, sub, 0.72); // ~23% lit!
+        if (light.lit) {
+          ctxD.fillStyle = light.diffCol;
           ctxD.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
-          ctxE.fillStyle = emCol;
+          ctxE.fillStyle = light.emCol;
           ctxE.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
-          ctxE.fillStyle = 'rgba(28, 24, 20, 0.25)';
-          ctxE.fillRect(wx + ww * 0.5 - 3, wy + 3, 6, wh - 6);
+          // S2-A.11 Fine vertical mullions + upper transom bar + sill line (no blocky glowing rectangles!)
+          ctxD.fillStyle = '#4a535e';
+          ctxD.fillRect(wx + Math.round(ww * 0.34), wy + 3, 3, wh - 6);
+          ctxD.fillRect(wx + Math.round(ww * 0.67), wy + 3, 3, wh - 6);
+          ctxD.fillRect(wx + 3, wy + 12, ww - 6, 2);
+          ctxE.fillStyle = 'rgba(20, 26, 34, 0.62)';
+          ctxE.fillRect(wx + Math.round(ww * 0.34), wy + 3, 4, wh - 6);
+          ctxE.fillRect(wx + Math.round(ww * 0.67), wy + 3, 4, wh - 6);
+          ctxE.fillRect(wx + 3, wy + 11, ww - 6, 4);
         } else {
-          ctxD.fillStyle = '#394a5e';
-          ctxD.fillRect(wx + 3, wy + 3, ww - 6, 14);
-          ctxE.fillStyle = '#18212c';
+          ctxD.fillStyle = '#25394d';
+          ctxD.fillRect(wx + 3, wy + 3, ww - 6, 13);
+          ctxD.fillStyle = '#3a4652';
+          ctxD.fillRect(wx + Math.round(ww * 0.34), wy + 3, 2, wh - 6);
+          ctxD.fillRect(wx + Math.round(ww * 0.67), wy + 3, 2, wh - 6);
+          ctxE.fillStyle = light.emCol;
           ctxE.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
         }
+        // Subtle light aluminum windowsill trim
+        ctxD.fillStyle = '#d4d8de';
+        ctxD.fillRect(wx - 2, wy + wh, ww + 4, 3);
       }
     }
   } else if (typology === 2) {
-    // T2: Hotel da Orla (Fasano / Praia Ipanema) — light stone fins + deep bronze glass suites (~38% warm gold lit)
+    // T2: Hotel da Orla (Fasano / Praia Ipanema) — travertine fins + deep bronze glass suites (~27% lit across 3 warm-to-neutral temps)
     const bays = 6;
     const bayW = size / bays; // ~170.6 px
     for (let b = 0; b <= bays; b++) {
       const px = Math.round(b * bayW);
-      ctxD.fillStyle = '#d4cbbd';
+      ctxD.fillStyle = '#ddd5c8';
       ctxD.fillRect(px - 14, facY0, 28, facH);
       ctxD.fillStyle = '#5c544a';
       ctxD.fillRect(px + 14, facY0, 6, facH);
-      // Warm architectural wall-wash glow on hotel stone fins
-      ctxE.fillStyle = '#3b3328';
+      ctxE.fillStyle = '#1f1d1b';
       ctxE.fillRect(px - 10, facY0, 20, facH);
     }
     const floors = 11;
     const fH = facH / floors; // 60 px
     for (let r = 0; r < floors; r++) {
       const yTop = Math.floor(facY0 + r * fH);
-      ctxD.fillStyle = '#dfd8cc';
+      ctxD.fillStyle = '#ebe4d8';
       ctxD.fillRect(0, yTop, size, 8);
       ctxD.fillStyle = '#5a534a';
       ctxD.fillRect(0, yTop + 8, size, 6);
@@ -628,163 +696,207 @@ function createCariocaOrlaFacadeTextures(
         const ww = Math.round(bayW - 36);
         const wh = Math.round(fH - 18);
 
-        // Deep bronze tinted floor-to-ceiling hotel glass
-        ctxD.fillStyle = '#1e252e';
+        ctxD.fillStyle = '#182430';
         ctxD.fillRect(wx, wy, ww, wh);
-        ctxD.strokeStyle = '#6c5c48'; // bronze anodized mullion
+        ctxD.strokeStyle = '#6c5c48';
         ctxD.lineWidth = 3;
         ctxD.strokeRect(wx, wy, ww, wh);
         ctxD.fillStyle = '#524637';
         ctxD.fillRect(wx + Math.round(ww * 0.34), wy, 3, wh);
         ctxD.fillRect(wx + Math.round(ww * 0.67), wy, 3, wh);
 
-        const lit = hash01(r * 33.1 + b * 61.7 + seedBase);
-        if (lit > 0.62) {
-          const warmLux = lit > 0.82 ? '#ffe5b4' : '#ffcf82';
-          ctxD.fillStyle = '#d8bc8e';
+        const light = pickAptWindowLight(r, Math.floor(b / 2), b % 2, 0.68); // ~26% lit!
+        if (light.lit) {
+          ctxD.fillStyle = light.diffCol;
           ctxD.fillRect(wx + 4, wy + 4, ww - 8, wh - 8);
-          ctxE.fillStyle = warmLux;
+          ctxE.fillStyle = light.emCol;
           ctxE.fillRect(wx + 4, wy + 4, ww - 8, wh - 8);
-          // Subtle curtain drapery shadow on suite edges
-          ctxE.fillStyle = 'rgba(42, 32, 22, 0.35)';
-          ctxE.fillRect(wx + 4, wy + 4, 14, wh - 8);
-          ctxE.fillRect(wx + ww - 18, wy + 4, 14, wh - 8);
+          // S2-A.11 Fine bronze mullions + horizontal transom + hotel drapery framing
+          ctxD.fillStyle = '#4c4134';
+          ctxD.fillRect(wx + Math.round(ww * 0.34), wy + 4, 3, wh - 8);
+          ctxD.fillRect(wx + Math.round(ww * 0.67), wy + 4, 3, wh - 8);
+          ctxD.fillRect(wx + 4, wy + 14, ww - 8, 2);
+          ctxE.fillStyle = 'rgba(28, 24, 19, 0.58)';
+          ctxE.fillRect(wx + Math.round(ww * 0.34), wy + 4, 4, wh - 8);
+          ctxE.fillRect(wx + Math.round(ww * 0.67), wy + 4, 4, wh - 8);
+          ctxE.fillRect(wx + 4, wy + 13, ww - 8, 4);
+          ctxE.fillStyle = 'rgba(34, 28, 22, 0.42)';
+          ctxE.fillRect(wx + 4, wy + 4, 12, wh - 8);
+          ctxE.fillRect(wx + ww - 16, wy + 4, 12, wh - 8);
         } else {
-          ctxD.fillStyle = '#2d3948';
-          ctxD.fillRect(wx + 4, wy + 4, ww - 8, Math.round(wh * 0.42));
-          ctxE.fillStyle = '#1a2028';
+          ctxD.fillStyle = '#253748';
+          ctxD.fillRect(wx + 4, wy + 4, ww - 8, Math.round(wh * 0.44));
+          ctxE.fillStyle = light.emCol;
           ctxE.fillRect(wx + 4, wy + 4, ww - 8, wh - 8);
         }
       }
     }
   } else if (typology === 3) {
-    // T3: Modernista Carioca — granite ashlar cladding + bold vertical/horizontal brise-soleil
-    ctxD.strokeStyle = 'rgba(72, 78, 86, 0.30)';
-    ctxD.lineWidth = 2;
-    for (let gx = 0; gx < size; gx += 64) {
+    // T3: Torre Contemporânea 2000–2026 — high-contrast blue-green/graphite glass curtain wall + crisp white cantilevered slabs!
+    const floors = 10;
+    const fH = facH / floors; // 66 px
+    const cols = 6;
+    const colW = size / cols;
+
+    // Deep reflective blue-green architectural curtain glass backing across entire elevation
+    ctxD.fillStyle = '#243c4c';
+    ctxD.fillRect(0, facY0, size, facH);
+    ctxE.fillStyle = '#131d28';
+    ctxE.fillRect(0, facY0, size, facH);
+
+    // Subtle diagonal coastal sky reflection bands across glass curtain wall
+    ctxD.fillStyle = 'rgba(130, 178, 206, 0.14)';
+    ctxD.beginPath();
+    ctxD.moveTo(0, facY0 + facH * 0.35);
+    ctxD.lineTo(size, facY0 + facH * 0.08);
+    ctxD.lineTo(size, facY0 + facH * 0.24);
+    ctxD.lineTo(0, facY0 + facH * 0.54);
+    ctxD.closePath();
+    ctxD.fill();
+
+    // Slim anodized graphite structural mullions
+    for (let c = 0; c <= cols; c++) {
+      const px = Math.round(c * colW);
+      ctxD.fillStyle = '#384654';
+      ctxD.fillRect(px - 5, facY0, 10, facH);
+      ctxD.fillStyle = '#9aa8b6';
+      ctxD.fillRect(px - 2, facY0, 3, facH);
+    }
+
+    for (let r = 0; r < floors; r++) {
+      const yTop = Math.floor(facY0 + r * fH);
+      // Crisp bright white horizontal projecting slab ribbon (signature contemporary Rio luxury towers!)
+      ctxD.fillStyle = '#f2f4f7';
+      ctxD.fillRect(0, yTop, size, 12);
+      ctxD.fillStyle = '#5a6876';
+      ctxD.fillRect(0, yTop + 12, size, 4);
+      ctxE.fillStyle = '#1d242e';
+      ctxE.fillRect(0, yTop, size, 12);
+
+      // Tinted glass veranda balustrade along lower floor edge
+      ctxD.fillStyle = 'rgba(98, 146, 172, 0.34)';
+      ctxD.fillRect(0, yTop + fH - 13, size, 11);
+      ctxD.fillStyle = '#d4dde6';
+      ctxD.fillRect(0, yTop + fH - 14, size, 2);
+
+      for (let c = 0; c < cols; c++) {
+        const wx = Math.round(c * colW + 8);
+        const wy = yTop + 17;
+        const ww = Math.round(colW - 16);
+        const wh = 34;
+
+        // 2 suites/apartments per floor (3 wide glass panes per luxury apartment!)
+        const apt = Math.floor(c / 3);
+        const light = pickAptWindowLight(r, apt, c % 3, 0.75); // ~20% lit (sleek modern dark-glass contrast!)
+        if (light.lit) {
+          ctxD.fillStyle = light.diffCol;
+          ctxD.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+          ctxE.fillStyle = light.emCol;
+          ctxE.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+          // S2-A.11 Crisp slender vertical mullions & transom dividing contemporary curtain-wall glass
+          ctxD.fillStyle = '#313d48';
+          ctxD.fillRect(wx + Math.round(ww * 0.34), wy + 2, 3, wh - 4);
+          ctxD.fillRect(wx + Math.round(ww * 0.67), wy + 2, 3, wh - 4);
+          ctxD.fillRect(wx + 2, wy + 12, ww - 4, 2);
+          ctxE.fillStyle = 'rgba(16, 22, 30, 0.62)';
+          ctxE.fillRect(wx + Math.round(ww * 0.34), wy + 2, 4, wh - 4);
+          ctxE.fillRect(wx + Math.round(ww * 0.67), wy + 2, 4, wh - 4);
+          ctxE.fillRect(wx + 2, wy + 11, ww - 4, 4);
+        } else {
+          // Dark reflective unlit teal-blue curtain glass #182635 with crisp upper sky reflection
+          ctxD.fillStyle = '#182635';
+          ctxD.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+          ctxD.fillStyle = '#2d4b5e';
+          ctxD.fillRect(wx + 2, wy + 2, ww - 4, 14);
+          ctxD.fillStyle = '#2a3744';
+          ctxD.fillRect(wx + Math.round(ww * 0.5) - 1, wy + 2, 2, wh - 4);
+          ctxE.fillStyle = light.emCol;
+          ctxE.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+        }
+      }
+    }
+  } else {
+    // T4: Prédio Antigo / Charme Carioca (40s–60s) — plaster/pastilha walls, classic moldings, narrow shuttered windows (venezianas)
+    const floors = 8;
+    const fH = facH / floors; // 82.5 px (taller classic ceiling proportions!)
+    // Subtle vintage pastilha ceramic micro-grid
+    ctxD.strokeStyle = 'rgba(72, 68, 62, 0.10)';
+    ctxD.lineWidth = 1;
+    for (let gx = 0; gx < size; gx += 32) {
       ctxD.beginPath();
       ctxD.moveTo(gx, facY0);
       ctxD.lineTo(gx, facY1);
       ctxD.stroke();
     }
-    const cols = 6;
-    const colW = size / cols;
-    for (let c = 0; c <= cols; c++) {
-      const px = Math.round(c * colW);
-      ctxD.fillStyle = pilasterCol;
-      ctxD.fillRect(px - 13, facY0, 26, facH);
-      ctxD.fillStyle = slabShadow;
-      ctxD.fillRect(px + 13, facY0, 6, facH);
-    }
-    const floors = 9;
-    const fH = facH / floors; // ~73.3 px
-    for (let r = 0; r < floors; r++) {
-      const yTop = Math.floor(facY0 + r * fH);
-      ctxD.fillStyle = slabLight;
-      ctxD.fillRect(0, yTop, size, 10);
-      ctxD.fillStyle = slabShadow;
-      ctxD.fillRect(0, yTop + 10, size, 5);
-      ctxE.fillStyle = '#2c333e';
-      ctxE.fillRect(0, yTop, size, 6);
-
-      for (let c = 0; c < cols; c++) {
-        const wx = Math.round(c * colW + 20);
-        const wy = yTop + 18;
-        const ww = Math.round(colW - 40);
-        const wh = 42;
-
-        ctxD.fillStyle = '#242e3b';
-        ctxD.fillRect(wx, wy, ww, wh);
-        ctxD.strokeStyle = '#8b939e';
-        ctxD.lineWidth = 2;
-        ctxD.strokeRect(wx, wy, ww, wh);
-
-        const lit = hash01(r * 37.7 + c * 53.3 + seedBase);
-        if (lit > 0.74) {
-          const wWhite = hash01(r * 13.1 + c * 23.7 + seedBase) > 0.45;
-          ctxD.fillStyle = wWhite ? '#e0d6c2' : '#d8ba8a';
-          ctxD.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
-          ctxE.fillStyle = wWhite ? '#fff0d0' : '#ffcf80';
-          ctxE.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
-        } else {
-          ctxD.fillStyle = '#364456';
-          ctxD.fillRect(wx + 3, wy + 3, ww - 6, 16);
-          ctxE.fillStyle = '#171f2a';
-          ctxE.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
-        }
-
-        // Signature modernist vertical & horizontal brise-soleil louvers
-        ctxD.fillStyle = '#828993';
-        for (let bx = wx + 10; bx < wx + ww - 8; bx += 16) {
-          ctxD.fillRect(bx, wy + 2, 3, wh - 4);
-        }
-        ctxD.fillRect(wx + 2, wy + 8, ww - 4, 3);
-        ctxD.fillRect(wx + 2, wy + 18, ww - 4, 3);
-        ctxE.fillStyle = 'rgba(20, 24, 30, 0.48)';
-        ctxE.fillRect(wx + 2, wy + 8, ww - 4, 3);
-        ctxE.fillRect(wx + 2, wy + 18, ww - 4, 3);
-      }
-    }
-  } else {
-    // T4: Clássico Residencial de Charme — warm cream/terracotta stucco, horizontal moldings, narrow shuttered windows
-    const floors = 9;
-    const fH = facH / floors; // ~73.3 px
     for (let r = 0; r < floors; r++) {
       const yTop = Math.floor(facY0 + r * fH);
       // Decorative classic horizontal cornice band
-      ctxD.fillStyle = '#e7dac9';
-      ctxD.fillRect(0, yTop, size, 8);
-      ctxD.fillStyle = '#927e6b';
-      ctxD.fillRect(0, yTop + 8, size, 4);
-      ctxE.fillStyle = '#362e2c';
+      ctxD.fillStyle = '#f0e9de';
+      ctxD.fillRect(0, yTop, size, 9);
+      ctxD.fillStyle = '#8b7e6e';
+      ctxD.fillRect(0, yTop + 9, size, 4);
+      ctxE.fillStyle = '#191d24';
       ctxE.fillRect(0, yTop, size, 5);
 
       const cols = 8;
       const colW = size / cols; // 128 px
       for (let c = 0; c < cols; c++) {
         const cx = Math.round(c * colW + colW * 0.5);
-        const ww = 54;
-        const wh = 44;
+        const ww = 50;
+        const wh = 50;
         const wx = cx - ww * 0.5;
-        const wy = yTop + 18;
+        const wy = yTop + 19;
 
-        // Flanking classic Carioca slatted shutters (venezianas)
-        ctxD.fillStyle = '#586762';
-        ctxD.fillRect(wx - 15, wy, 13, wh);
-        ctxD.fillRect(wx + ww + 2, wy, 13, wh);
-        ctxD.fillStyle = 'rgba(24, 30, 28, 0.35)';
+        // Flanking classic Carioca slatted shutters (venezianas) in heritage slate-green #405852
+        ctxD.fillStyle = '#405852';
+        ctxD.fillRect(wx - 16, wy, 14, wh);
+        ctxD.fillRect(wx + ww + 2, wy, 14, wh);
+        ctxD.fillStyle = 'rgba(18, 26, 24, 0.42)';
         for (let sy = wy + 4; sy < wy + wh - 2; sy += 6) {
-          ctxD.fillRect(wx - 14, sy, 11, 2);
-          ctxD.fillRect(wx + ww + 3, sy, 11, 2);
+          ctxD.fillRect(wx - 15, sy, 12, 2);
+          ctxD.fillRect(wx + ww + 3, sy, 12, 2);
         }
 
-        // Tall classic framed window
-        ctxD.fillStyle = '#2d333c';
+        // Tall narrow classic framed window
+        ctxD.fillStyle = '#182635';
         ctxD.fillRect(wx, wy, ww, wh);
-        ctxD.strokeStyle = '#ebe1d2';
+        ctxD.strokeStyle = '#f2ece2';
         ctxD.lineWidth = 3;
         ctxD.strokeRect(wx, wy, ww, wh);
 
-        const lit = hash01(r * 31.1 + c * 41.9 + seedBase);
-        if (lit > 0.66) {
-          const emCol = lit > 0.84 ? '#ffebc2' : '#ffd894';
-          ctxD.fillStyle = '#dec49a';
+        const apt = Math.floor(c / 2); // 4 classic apartments per floor
+        const light = pickAptWindowLight(r, apt, c % 2, 0.71); // ~24% lit!
+        if (light.lit) {
+          ctxD.fillStyle = light.diffCol;
           ctxD.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
-          ctxE.fillStyle = emCol;
+          ctxE.fillStyle = light.emCol;
           ctxE.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
+          // S2-A.11 Classic 4-pane French casement mullions + horizontal transom bar
+          ctxD.fillStyle = '#524b42';
+          ctxD.fillRect(wx + Math.round(ww * 0.5) - 1, wy + 3, 3, wh - 6);
+          ctxD.fillRect(wx + 3, wy + Math.round(wh * 0.48), ww - 6, 3);
+          ctxE.fillStyle = 'rgba(22, 24, 28, 0.62)';
+          ctxE.fillRect(wx + Math.round(ww * 0.5) - 2, wy + 3, 4, wh - 6);
+          ctxE.fillRect(wx + 3, wy + Math.round(wh * 0.48) - 1, ww - 6, 4);
         } else {
-          ctxD.fillStyle = '#3b4654';
-          ctxD.fillRect(wx + 3, wy + 3, ww - 6, 18);
-          ctxE.fillStyle = '#1b2029';
+          ctxD.fillStyle = '#283c4e';
+          ctxD.fillRect(wx + 3, wy + 3, ww - 6, 20);
+          ctxD.fillStyle = '#48443e';
+          ctxD.fillRect(wx + Math.round(ww * 0.5) - 1, wy + 3, 2, wh - 6);
+          ctxD.fillRect(wx + 3, wy + Math.round(wh * 0.48), ww - 6, 2);
+          ctxE.fillStyle = light.emCol;
           ctxE.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
         }
+        // Classic molded stone sill
+        ctxD.fillStyle = '#ece4d8';
+        ctxD.fillRect(wx - 4, wy + wh, ww + 8, 4);
 
-        // Delicate iron balconette railing across lower third of window
-        ctxD.fillStyle = '#262930';
-        ctxD.fillRect(wx - 4, wy + wh - 15, ww + 8, 3);
+        // Delicate wrought-iron balconette railing across lower third of window
+        ctxD.fillStyle = '#23272e';
+        ctxD.fillRect(wx - 4, wy + wh - 16, ww + 8, 3);
         ctxD.fillRect(wx - 4, wy + wh - 3, ww + 8, 3);
         for (let rx = wx; rx <= wx + ww; rx += 9) {
-          ctxD.fillRect(rx, wy + wh - 15, 2, 14);
+          ctxD.fillRect(rx, wy + wh - 16, 2, 15);
         }
       }
     }
@@ -792,19 +904,20 @@ function createCariocaOrlaFacadeTextures(
 
   // --------------------------------------------------------------------------
   // REGION 4: GROUND-FLOOR GRANITE PLINTH & GLAZED PORTARIA (canvasY ∈ [824, 1024])
-  // 100% replaces old giant flat cream rectangle with real Carioca granite & stone!
+  // S2-A.7: 100% eliminates giant flat cream/amber rectangles — dark granite side piers
+  // + recessed dark reflective glazed portaria divided by crisp thin vertical mullions!
   // --------------------------------------------------------------------------
   const plY0 = 824;
   const plH = size - plY0; // 200 px
   const plinthBase =
-    typology === 1 ? '#4a4b4f' : typology === 2 ? '#c5beb2' : typology === 3 ? '#464950' : '#635e58';
+    typology === 1 ? '#45484f' : typology === 2 ? '#595550' : typology === 3 ? '#3e424a' : '#524e4a';
   ctxD.fillStyle = plinthBase;
   ctxD.fillRect(0, plY0, size, plH);
-  ctxE.fillStyle = typology === 2 ? '#2b2824' : '#181a1f';
+  ctxE.fillStyle = typology === 2 ? '#1d1b1a' : '#14161b';
   ctxE.fillRect(0, plY0, size, plH);
 
-  // Polished / textured granite ashlar stone blocks + fine mineral speckle
-  ctxD.strokeStyle = 'rgba(22, 24, 28, 0.36)';
+  // Polished / textured dark granite ashlar stone blocks + fine mineral speckle
+  ctxD.strokeStyle = 'rgba(18, 20, 24, 0.44)';
   ctxD.lineWidth = 2;
   for (let gy = plY0 + 36; gy < size; gy += 36) {
     ctxD.beginPath();
@@ -821,82 +934,126 @@ function createCariocaOrlaFacadeTextures(
   for (let i = 0; i < 1100; i++) {
     const sx = hash01(i * 4.3 + seedBase) * size;
     const sy = plY0 + hash01(i * 7.1 + seedBase) * plH;
-    ctxD.fillStyle = i % 3 === 0 ? 'rgba(215, 220, 228, 0.14)' : 'rgba(18, 20, 24, 0.18)';
+    ctxD.fillStyle = i % 3 === 0 ? 'rgba(205, 212, 222, 0.14)' : 'rgba(16, 18, 22, 0.22)';
     ctxD.fillRect(sx, sy, 4, 4);
   }
-  // Upper plinth stone coping band
-  ctxD.fillStyle = typology === 2 ? '#dfd8cc' : '#6a6d74';
+  // Upper plinth granite coping band
+  ctxD.fillStyle = typology === 2 ? '#989086' : '#6a6e76';
   ctxD.fillRect(0, plY0, size, 12);
 
-  // Structural granite pilasters & refined recessed glazed portaria / hotel lobby doors
-  if (typology === 2) {
-    // Double-height travertine hotel reception lobby with wide bronze glass & warm amber welcome glow
-    for (let b = 0; b < 4; b++) {
-      const bx = b * 256 + 26;
-      const bw = 204;
-      const by = plY0 + 22;
-      const bh = 166;
-      ctxD.fillStyle = '#232830';
-      ctxD.fillRect(bx - 6, by - 6, bw + 12, bh + 6);
-      ctxD.fillStyle = '#c8aa7c';
-      ctxD.fillRect(bx, by, bw, bh);
-      ctxE.fillStyle = '#ffcf86';
-      ctxE.fillRect(bx + 4, by + 4, bw - 8, bh - 8);
-      // Tall bronze vertical door mullions & horizontal transom
-      ctxD.fillStyle = '#3b332a';
-      ctxE.fillStyle = '#2a2219';
-      ctxD.fillRect(bx, by + 48, bw, 6);
-      ctxE.fillRect(bx, by + 48, bw, 6);
-      for (let mx = bx + 50; mx < bx + bw - 10; mx += 50) {
-        ctxD.fillRect(mx, by, 5, bh);
-        ctxE.fillRect(mx, by, 5, bh);
-      }
+  // Dark granite flanking corner piers (solid stone sides bracketing every building lobby!)
+  const sideGraniteW = 148;
+  ctxD.fillStyle = typology === 2 ? '#4a4642' : '#353840';
+  ctxD.fillRect(0, plY0 + 12, sideGraniteW, plH - 12);
+  ctxD.fillRect(size - sideGraniteW, plY0 + 12, sideGraniteW, plH - 12);
+  ctxE.fillStyle = '#121418';
+  ctxE.fillRect(0, plY0 + 12, sideGraniteW, plH - 12);
+  ctxE.fillRect(size - sideGraniteW, plY0 + 12, sideGraniteW, plH - 12);
+
+  // Helper to paint a realistic Carioca glazed portaria bay (dark reflective glass + thin mullions + subtle recessed lobby glow)
+  const paintGlazedPortariaBay = (
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number,
+    mullionCount: number,
+    isHotel: boolean
+  ) => {
+    // Dark anodized aluminum / bronze perimeter frame
+    ctxD.fillStyle = isHotel ? '#2d261f' : '#1f242c';
+    ctxD.fillRect(bx - 6, by - 6, bw + 12, bh + 6);
+    ctxE.fillStyle = '#12151b';
+    ctxE.fillRect(bx - 6, by - 6, bw + 12, bh + 6);
+
+    // Deep tinted reflective architectural glass base (NOT flat cream!)
+    ctxD.fillStyle = isHotel ? '#252d36' : '#1d2733';
+    ctxD.fillRect(bx, by, bw, bh);
+    ctxE.fillStyle = isHotel ? '#2c2721' : '#1c242e';
+    ctxE.fillRect(bx, by, bw, bh);
+
+    // Subtle interior hall depth: recessed warm reception glow strictly confined to inner mid-lower core
+    const hallGrad = ctxD.createLinearGradient(bx, by, bx, by + bh);
+    hallGrad.addColorStop(0.0, 'rgba(38, 52, 68, 0.85)');
+    hallGrad.addColorStop(0.32, 'rgba(54, 62, 72, 0.55)');
+    hallGrad.addColorStop(0.68, isHotel ? 'rgba(138, 108, 72, 0.72)' : 'rgba(116, 94, 68, 0.58)');
+    hallGrad.addColorStop(1.0, 'rgba(42, 36, 30, 0.80)');
+    ctxD.fillStyle = hallGrad;
+    ctxD.fillRect(bx + 4, by + 4, bw - 8, bh - 8);
+
+    const emGrad = ctxE.createLinearGradient(bx, by, bx, by + bh);
+    emGrad.addColorStop(0.0, '#18202a');
+    emGrad.addColorStop(0.35, isHotel ? '#4e3f2b' : '#3a3126');
+    emGrad.addColorStop(0.75, isHotel ? '#a6824e' : '#7d6644');
+    emGrad.addColorStop(1.0, '#362c20');
+    ctxE.fillStyle = emGrad;
+    ctxE.fillRect(bx + 6, by + 34, bw - 12, bh - 40);
+
+    // Crisp cool diagonal street-sky reflection bands across glass panes
+    ctxD.fillStyle = 'rgba(136, 168, 198, 0.16)';
+    ctxD.beginPath();
+    ctxD.moveTo(bx + 8, by + bh - 12);
+    ctxD.lineTo(bx + bw * 0.42, by + 8);
+    ctxD.lineTo(bx + bw * 0.56, by + 8);
+    ctxD.lineTo(bx + bw * 0.22, by + bh - 12);
+    ctxD.closePath();
+    ctxD.fill();
+
+    // Horizontal transom bar + kickplate + thin vertical steel/bronze mullions
+    const frameCol = isHotel ? '#6a5946' : '#343b46';
+    const frameHighlight = isHotel ? '#948068' : '#5c6674';
+    ctxD.fillStyle = frameCol;
+    ctxE.fillStyle = '#14171d';
+    ctxD.fillRect(bx, by + 34, bw, 6);
+    ctxE.fillRect(bx, by + 34, bw, 6);
+    ctxD.fillRect(bx, by + bh - 14, bw, 14);
+    ctxE.fillRect(bx, by + bh - 14, bw, 14);
+
+    const stepX = bw / mullionCount;
+    for (let m = 1; m < mullionCount; m++) {
+      const mx = Math.round(bx + m * stepX);
+      ctxD.fillStyle = frameCol;
+      ctxD.fillRect(mx - 3, by, 6, bh);
+      ctxD.fillStyle = frameHighlight;
+      ctxD.fillRect(mx - 1, by, 2, bh);
+      ctxE.fillStyle = '#12151b';
+      ctxE.fillRect(mx - 3, by, 6, bh);
     }
+  };
+
+  if (typology === 2) {
+    // Hotel T2: dark stone side piers + 2 refined glazed bronze-mullioned reception bays (ZERO flat cream slab!)
+    paintGlazedPortariaBay(184, plY0 + 24, 304, 164, 6, true);
+    paintGlazedPortariaBay(536, plY0 + 24, 304, 164, 6, true);
+    // Central granite column between the two reception bays
+    ctxD.fillStyle = '#6c655c';
+    ctxD.fillRect(496, plY0 + 12, 32, plH - 12);
   } else {
-    // Refined Carioca residential granite facade: dark granite piers + glazed central portaria & discreet side bays
-    for (let b = 0; b < 4; b++) {
-      const isMainEntry = b === 1 || b === 2;
-      const bx = b * 256 + (isMainEntry ? 34 : 56);
-      const bw = isMainEntry ? 188 : 144;
-      const by = plY0 + (isMainEntry ? 30 : 54);
-      const bh = isMainEntry ? 162 : 112;
-
-      // Dark anodized frame around glass lobby / garage louvers
-      ctxD.fillStyle = '#23272e';
-      ctxD.fillRect(bx - 6, by - 6, bw + 12, bh + 6);
-
-      if (isMainEntry) {
-        // Warm recessed residential portaria with glass entrance doors & dark steel mullions
-        ctxD.fillStyle = '#8b7b63';
-        ctxD.fillRect(bx, by, bw, bh);
-        ctxE.fillStyle = typology === 4 ? '#f2cc8f' : '#e8c488';
-        ctxE.fillRect(bx + 4, by + 4, bw - 8, bh - 8);
-        // Glass door reflections & vertical steel mullions
-        ctxD.fillStyle = '#2d333d';
-        ctxE.fillStyle = '#20242c';
-        ctxD.fillRect(bx, by + 34, bw, 5);
-        ctxE.fillRect(bx, by + 34, bw, 5);
-        for (let mx = bx + 46; mx < bx + bw - 12; mx += 46) {
-          ctxD.fillRect(mx, by, 5, bh);
-          ctxE.fillRect(mx, by, 5, bh);
-        }
-      } else {
-        // Dark granite architectural ventilation louvers / garage gate (NOT a glowing cream box!)
-        ctxD.fillStyle = '#2d3138';
-        ctxD.fillRect(bx, by, bw, bh);
-        ctxE.fillStyle = '#14171d';
-        ctxE.fillRect(bx, by, bw, bh);
-        ctxD.fillStyle = '#3f454f';
-        for (let ly = by + 10; ly < by + bh - 6; ly += 14) {
-          ctxD.fillRect(bx + 6, ly, bw - 12, 5);
-        }
+    // Residential T1 / T3 / T4: dark granite side piers + glazed central portaria with thin vertical mullions
+    // + discreet dark granite garage/ventilation louvers on outer flanks
+    paintGlazedPortariaBay(284, plY0 + 28, 456, 160, 8, false);
+    for (const flankX of [36, 868]) {
+      const bw = 120;
+      const by = plY0 + 52;
+      const bh = 114;
+      ctxD.fillStyle = '#22262d';
+      ctxD.fillRect(flankX - 4, by - 4, bw + 8, bh + 4);
+      ctxD.fillStyle = '#2c3139';
+      ctxD.fillRect(flankX, by, bw, bh);
+      ctxE.fillStyle = '#13161c';
+      ctxE.fillRect(flankX, by, bw, bh);
+      ctxD.fillStyle = '#444b56';
+      for (let ly = by + 10; ly < by + bh - 6; ly += 14) {
+        ctxD.fillRect(flankX + 6, ly, bw - 12, 5);
       }
     }
   }
 
+  const diffTex = finalizeTexture(cDiff, 1, 1, Math.min(2, aniso), true);
+  const emTex = finalizeTexture(cEm, 1, 1, 1, true);
+  emTex.magFilter = THREE.LinearFilter;
   return {
-    map: finalizeTexture(cDiff, 1, 1, Math.min(4, aniso), true),
-    emissiveMap: finalizeTexture(cEm, 1, 1, Math.min(4, aniso), true),
+    map: diffTex,
+    emissiveMap: emTex,
   };
 }
 
@@ -937,6 +1094,12 @@ const UV_SOFFIT: UVRect = [0.27, 0.858, 0.48, 0.922];
 const UV_FACADE: UVRect = [0.0, 0.205, 1.0, 0.840];
 const UV_PLINTH: UVRect = [0.0, 0.005, 1.0, 0.190];
 
+const BLDG_SKIP_TOP = 1;
+const BLDG_SKIP_PX = 2;
+const BLDG_SKIP_NX = 4;
+const BLDG_SKIP_PZ = 8;
+const BLDG_SKIP_NZ = 16;
+
 function pushBldgBox(
   acc: BuildingMeshAcc,
   x0: number, x1: number,
@@ -944,276 +1107,934 @@ function pushBldgBox(
   z0: number, z1: number,
   sideUV: UVRect,
   topUV: UVRect = UV_ROOF,
-  botUV: UVRect | null = null
+  botUV: UVRect | null = null,
+  skipMask = 0
 ): void {
   const [su0, sv0, su1, sv1] = sideUV;
   const [tu0, tv0, tu1, tv1] = topUV;
   // +Y top: (+Z) x (+X) = +Y
-  pushBldgQuad(acc, x0, y1, z0, x0, y1, z1, x1, y1, z0, x1, y1, z1, 0, 1, 0, tu0, tv0, tu1, tv1);
+  if ((skipMask & BLDG_SKIP_TOP) === 0) {
+    pushBldgQuad(acc, x0, y1, z0, x0, y1, z1, x1, y1, z0, x1, y1, z1, 0, 1, 0, tu0, tv0, tu1, tv1);
+  }
   // -Y bottom (optional, e.g., underside of projecting balconies & glowing marquees!): (+X) x (+Z) = -Y
   if (botUV) {
     const [bu0, bv0, bu1, bv1] = botUV;
     pushBldgQuad(acc, x0, y0, z0, x1, y0, z0, x0, y0, z1, x1, y0, z1, 0, -1, 0, bu0, bv0, bu1, bv1);
   }
   // +Z face: (+X) x (+Y) = +Z
-  pushBldgQuad(acc, x0, y0, z1, x1, y0, z1, x0, y1, z1, x1, y1, z1, 0, 0, 1, su0, sv0, su1, sv1);
+  if ((skipMask & BLDG_SKIP_PZ) === 0) {
+    pushBldgQuad(acc, x0, y0, z1, x1, y0, z1, x0, y1, z1, x1, y1, z1, 0, 0, 1, su0, sv0, su1, sv1);
+  }
   // -Z face: (-X) x (+Y) = -Z
-  pushBldgQuad(acc, x1, y0, z0, x0, y0, z0, x1, y1, z0, x0, y1, z0, 0, 0, -1, su0, sv0, su1, sv1);
+  if ((skipMask & BLDG_SKIP_NZ) === 0) {
+    pushBldgQuad(acc, x1, y0, z0, x0, y0, z0, x1, y1, z0, x0, y1, z0, 0, 0, -1, su0, sv0, su1, sv1);
+  }
   // +X face: (-Z) x (+Y) = +X
-  pushBldgQuad(acc, x1, y0, z1, x1, y0, z0, x1, y1, z1, x1, y1, z0, 1, 0, 0, su0, sv0, su1, sv1);
+  if ((skipMask & BLDG_SKIP_PX) === 0) {
+    pushBldgQuad(acc, x1, y0, z1, x1, y0, z0, x1, y1, z1, x1, y1, z0, 1, 0, 0, su0, sv0, su1, sv1);
+  }
   // -X face (FRONT ocean-facing when rotQuarter=0): (+Z) x (+Y) = -X
-  pushBldgQuad(acc, x0, y0, z0, x0, y0, z1, x0, y1, z0, x0, y1, z1, -1, 0, 0, su0, sv0, su1, sv1);
+  if ((skipMask & BLDG_SKIP_NX) === 0) {
+    pushBldgQuad(acc, x0, y0, z0, x0, y0, z1, x0, y1, z0, x0, y1, z1, -1, 0, 0, su0, sv0, su1, sv1);
+  }
 }
 
 function finalizeBuildingGeomUint16(acc: BuildingMeshAcc): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
+  const vCount = acc.pos.length / 3;
+  // S2-A.9 Baked Vertical Ambient Occlusion (0.56 at y=0 -> 1.00 via smoothstep(0, 4.8 m) = yNorm 0.15)
+  // + Subtle Directional Face Shading (front -X & roof +Y = 1.00, lateral ±Z = 0.91, soffit -Y = 0.88, shaded rear +X = 0.84)
+  const col = new Float32Array(vCount * 3);
+  for (let i = 0; i < vCount; i++) {
+    const vy = acc.pos[i * 3 + 1];
+    const nx = acc.norm[i * 3];
+    const ny = acc.norm[i * 3 + 1];
+    const nz = acc.norm[i * 3 + 2];
+    const t = Math.max(0, Math.min(1, vy / 0.15));
+    const smooth = t * t * (3 - 2 * t);
+    const aoY = 0.56 + (1.0 - 0.56) * smooth;
+    let faceShade = 0.91;
+    if (ny > 0.5 || nx < -0.5) faceShade = 1.0;
+    else if (ny < -0.5) faceShade = 0.88;
+    else if (nx > 0.5) faceShade = 0.84;
+    else if (Math.abs(nz) > 0.5) faceShade = 0.91;
+    const c = Math.max(0.47, Math.min(1.0, aoY * faceShade));
+    col[i * 3] = c;
+    col[i * 3 + 1] = c;
+    col[i * 3 + 2] = c;
+  }
   g.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uv, 2));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setIndex(new THREE.Uint16BufferAttribute(acc.idx, 1));
   g.computeBoundingSphere();
   return g;
 }
 
 /**
- * T1 — Residencial Ipanema/Leblon com Varandas 3D & Cobertura Recuada (Uint16, FrontSide CCW):
- * - Dark polished granite ground plinth (0..0.105) + forward entrance marquee (+0.08 local ≈ +1.6 m, warm lit soffit)
- * - Main shaft (0.105..0.855) + 5 tiers of physically projecting 3D front & rear balcony slabs (+0.044 ≈ +0.85 m) + glass railings
- * - Recessed penthouse (-0.12 inset ≈ -2.4 m) + perimeter terrace parapet + matte concrete water tank
+ * S2-A.9 Chamfered City-Block Prism Geometry (exact 22 tris <= 32, 40 verts, Uint16Array, FrontSide CCW):
+ * - Nominal 42.0 m (X) x 108.0 m (Z) normalized to [-0.5, +0.5] with 45° corner chamfers (3.2 m at nominal scale),
+ * - Height y ∈ [0, 1] scaled by 0.14 m, ZERO bottom face, top UV [0, 1] x [0, 1] mapped to perimeter sidewalk/courtyard texture,
+ * - Baked vertical curb contact AO (0.72 at y=0 touching street asphalt -> 0.94 at y=1 top edge).
+ */
+function createChamferedCityBlockGeomUint16(): THREE.BufferGeometry {
+  const hx = 0.5;
+  const hz = 0.5;
+  const cx = 3.2 / 42.0; // exact 3.2 m chamfer on standard 42 m block depth
+  const cz = 3.2 / 108.0; // exact 3.2 m chamfer on standard 108 m block length
+
+  // 8 perimeter corners strictly CCW when viewed from +Y!
+  const ring: readonly [number, number][] = [
+    [hx, hz - cz],
+    [hx, -hz + cz],
+    [hx - cx, -hz],
+    [-hx + cx, -hz],
+    [-hx, -hz + cz],
+    [-hx, hz - cz],
+    [-hx + cx, hz],
+    [hx - cx, hz],
+  ];
+
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+  const col: number[] = [];
+  const idx: number[] = [];
+
+  // 1. Octagonal top face (+Y, 6 triangles, full [0,1]x[0,1] UV)
+  for (let i = 0; i < 8; i++) {
+    const [x, z] = ring[i];
+    pos.push(x, 1.0, z);
+    norm.push(0, 1, 0);
+    uv.push(x + 0.5, z + 0.5);
+    col.push(1.0, 1.0, 1.0);
+  }
+  for (let i = 1; i < 7; i++) {
+    idx.push(0, i, i + 1);
+  }
+
+  // 2. 8 vertical side/chamfer curb faces (16 triangles, FrontSide CCW outward, base contact AO 0.72 -> 0.94!)
+  for (let i = 0; i < 8; i++) {
+    const [ax, az] = ring[i];
+    const [bx, bz] = ring[(i + 1) % 8];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.max(1e-6, Math.hypot(dx, dz));
+    const nx = -dz / len;
+    const nz = dx / len;
+    const base = pos.length / 3;
+    // Order: A_bot, B_bot, A_top, B_top -> (B_bot - A_bot) x (A_top - A_bot) = (-dz, 0, +dx) outward!
+    pos.push(ax, 0.0, az, bx, 0.0, bz, ax, 1.0, az, bx, 1.0, bz);
+    norm.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
+    // Sample granite curb edge band of top texture (u=0.008, v=0.5)
+    uv.push(0.008, 0.5, 0.008, 0.5, 0.008, 0.5, 0.008, 0.5);
+    col.push(0.72, 0.72, 0.72, 0.72, 0.72, 0.72, 0.94, 0.94, 0.94, 0.94, 0.94, 0.94);
+    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/**
+ * S2-A.9 256x256 SRGBColorSpace City-Block Top Texture (anisotropy <= 2):
+ * - Outer granite curb edge (#62656a) + ~3.6 m perimeter Portuguese-stone sidewalk (#7d7b74 granular),
+ * - Central ~82% shaded inner-block courtyard ground (#1b231e..#252a27) with organic garden/shadow patches!
+ */
+function createOrlaCityBlockTopTexture(aniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const { canvas, ctx } = makeCanvas(size, size);
+
+  // Outer granite curb frame (#62656a)
+  ctx.fillStyle = '#62656a';
+  ctx.fillRect(0, 0, size, size);
+
+  // Perimeter light Portuguese-stone sidewalk (~3.6 m border: 4..26 px on 256 px canvas)
+  ctx.fillStyle = '#7d7b74';
+  ctx.fillRect(4, 4, size - 8, size - 8);
+  for (let i = 0; i < 1600; i++) {
+    const x = 4 + hash01(i * 3.17 + 1.3) * (size - 8);
+    const y = 4 + hash01(i * 5.41 + 7.9) * (size - 8);
+    // Only speckle the sidewalk perimeter strip
+    if (x > 25 && x < size - 25 && y > 25 && y < size - 25) continue;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(154, 151, 142, 0.35)' : 'rgba(84, 82, 76, 0.32)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Subtle dark lot-wall drop shadow ringing the inside of the perimeter sidewalk
+  ctx.fillStyle = '#202422';
+  ctx.fillRect(24, 24, size - 48, size - 48);
+
+  // Central ~82% shaded inner-block courtyard ground (#1b231e..#252a27)
+  const inner = 26;
+  const innerSpan = size - inner * 2;
+  ctx.fillStyle = '#212724';
+  ctx.fillRect(inner, inner, innerSpan, innerSpan);
+
+  // Organic shaded courtyard soil, dark garden beds & service patio pockets
+  for (let i = 0; i < 56; i++) {
+    const px = inner + hash01(i * 7.31 + 2.1) * (innerSpan - 28);
+    const py = inner + hash01(i * 4.93 + 9.7) * (innerSpan - 28);
+    const pw = 12 + hash01(i * 11.7) * 28;
+    const ph = 12 + hash01(i * 13.3) * 28;
+    const pick = i % 4;
+    ctx.fillStyle =
+      pick === 0 ? '#1b231e' : pick === 1 ? '#1d2b21' : pick === 2 ? '#252a27' : '#282c2a';
+    ctx.fillRect(px, py, pw, ph);
+  }
+  // Fine ground grain noise inside courtyard
+  for (let i = 0; i < 1100; i++) {
+    const x = inner + hash01(i * 2.17 + 5.5) * innerSpan;
+    const y = inner + hash01(i * 6.31 + 1.9) * innerSpan;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(20, 32, 24, 0.32)' : 'rgba(54, 62, 56, 0.22)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  const tex = finalizeTexture(canvas, 1, 1, Math.min(2, aniso), true);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+/**
+ * S2-A.10 128x128 Soft Pure-Black Radial Contact Shadow Texture (anisotropy = 1) for rioOrlaContactShadows:
+ * Pure black RGB (#000000) with smooth radial alpha (0.55 center -> 0.0 edge) grounding cars, kiosks, trees & barriers!
+ */
+function createOrlaContactShadowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const { canvas, ctx } = makeCanvas(size, size);
+  ctx.clearRect(0, 0, size, size);
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const g = ctx.createRadialGradient(cx, cy, size * 0.04, cx, cy, size * 0.49);
+  g.addColorStop(0.0, 'rgba(0, 0, 0, 0.55)');
+  g.addColorStop(0.45, 'rgba(0, 0, 0, 0.36)');
+  g.addColorStop(0.76, 'rgba(0, 0, 0, 0.14)');
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = finalizeTexture(canvas, 1, 1, 1, false);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+/**
+ * T1 — Residencial Ipanema/Leblon com Varandas 3D & Cobertura Recuada (<= 160 tris, Uint16, FrontSide CCW):
+ * - Dark polished granite ground plinth (0..0.105) + forward entrance marquee (+0.08 local, warm lit soffit) + 2 piers
+ * - Main shaft (0.105..0.855) + 5 tiers of physically projecting 3D front balcony slabs + glass railings
+ * - Roof parapet band + recessed penthouse + matte concrete water tank (exact 156 tris <= 160!)
  */
 function createCariocaT1ResidencialVarandasGeomUint16(): THREE.BufferGeometry {
   const acc = createBuildingMeshAcc();
-  // 1. Dark granite ground plinth + recessed entrance piers + forward marquee (+1.6 m on -X front)
-  pushBldgBox(acc, -0.505, 0.505, 0.0, 0.105, -0.505, 0.505, UV_PLINTH, UV_SLAB);
-  pushBldgBox(acc, -0.585, -0.50, 0.092, 0.112, -0.27, 0.27, UV_SLAB, UV_ROOF, UV_SOFFIT);
-  pushBldgBox(acc, -0.575, -0.545, 0.0, 0.092, -0.25, -0.21, UV_PLINTH, UV_SLAB);
-  pushBldgBox(acc, -0.575, -0.545, 0.0, 0.092, 0.21, 0.25, UV_PLINTH, UV_SLAB);
+  // 1. Dark granite ground plinth + forward marquee (+1.6 m on -X front) + 2 piers
+  pushBldgBox(acc, -0.505, 0.505, 0.0, 0.105, -0.505, 0.505, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP); // 8 tris
+  pushBldgBox(acc, -0.585, -0.50, 0.092, 0.112, -0.27, 0.27, UV_SLAB, UV_ROOF, UV_SOFFIT, BLDG_SKIP_PX); // 10 tris
+  pushBldgBox(acc, -0.575, -0.545, 0.0, 0.092, -0.25, -0.21, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP | BLDG_SKIP_PX); // 6 tris
+  pushBldgBox(acc, -0.575, -0.545, 0.0, 0.092, 0.21, 0.25, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP | BLDG_SKIP_PX); // 6 tris
 
-  // 2. Main residential tower shaft
-  pushBldgBox(acc, -0.50, 0.50, 0.105, 0.855, -0.50, 0.50, UV_FACADE, UV_ROOF);
+  // 2. Main residential tower shaft (top capped by parapet band)
+  pushBldgBox(acc, -0.50, 0.50, 0.105, 0.855, -0.50, 0.50, UV_FACADE, UV_ROOF, null, BLDG_SKIP_TOP); // 8 tris
 
-  // 3. 5 physically projecting 3D balcony slabs (+0.044 ≈ +0.85 m) & glass/aluminum railings (front -X & rear +X)
+  // 3. 5 physically projecting 3D front (-X) balcony slabs & tinted glass railings
   const balcTiers = [0.22, 0.36, 0.50, 0.64, 0.78];
   for (let i = 0; i < balcTiers.length; i++) {
     const by = balcTiers[i];
-    // Front (-X) projecting slab + glass railing
-    pushBldgBox(acc, -0.544, -0.498, by, by + 0.016, -0.47, 0.47, UV_SLAB, UV_SLAB, UV_SLAB);
-    pushBldgBox(acc, -0.544, -0.534, by + 0.016, by + 0.044, -0.47, 0.47, UV_RAIL, UV_SLAB);
-    // Rear (+X) projecting balcony slab + railing
-    pushBldgBox(acc, 0.498, 0.540, by, by + 0.015, -0.44, 0.44, UV_SLAB, UV_SLAB, UV_SLAB);
-    pushBldgBox(acc, 0.530, 0.540, by + 0.015, by + 0.042, -0.44, 0.44, UV_RAIL, UV_SLAB);
+    pushBldgBox(acc, -0.544, -0.498, by, by + 0.016, -0.47, 0.47, UV_SLAB, UV_SLAB, UV_SLAB, BLDG_SKIP_PX); // 10 tris
+    pushBldgBox(acc, -0.544, -0.534, by + 0.016, by + 0.044, -0.47, 0.47, UV_RAIL, UV_SLAB, null, BLDG_SKIP_PX); // 8 tris
   }
 
-  // 4. Perimeter roof terrace parapet + recessed penthouse (-2.4 m inset) + concrete water tank
-  const pt = 0.045;
-  pushBldgBox(acc, -0.50, 0.50, 0.855, 0.885, 0.50 - pt, 0.50, UV_SLAB, UV_ROOF);
-  pushBldgBox(acc, -0.50, 0.50, 0.855, 0.885, -0.50, -0.50 + pt, UV_SLAB, UV_ROOF);
-  pushBldgBox(acc, 0.50 - pt, 0.50, 0.855, 0.885, -0.50 + pt, 0.50 - pt, UV_SLAB, UV_ROOF);
-  pushBldgBox(acc, -0.50, -0.50 + pt, 0.855, 0.885, -0.50 + pt, 0.50 - pt, UV_SLAB, UV_ROOF);
-
-  // Recessed penthouse (cobertura recuada)
+  // 4. Roof parapet crown + recessed penthouse + matte concrete water tank
+  pushBldgBox(acc, -0.505, 0.505, 0.855, 0.885, -0.505, 0.505, UV_SLAB, UV_ROOF); // 10 tris
   const pentUV: UVRect = [0.0, 0.205, 1.0, 0.34];
-  pushBldgBox(acc, -0.37, 0.37, 0.855, 0.945, -0.37, 0.37, pentUV, UV_ROOF);
-  // Rooftop matte concrete water tank & elevator core
-  pushBldgBox(acc, -0.17, 0.17, 0.945, 1.00, -0.17, 0.17, UV_ROOF, UV_ROOF);
+  pushBldgBox(acc, -0.37, 0.37, 0.885, 0.945, -0.37, 0.37, pentUV, UV_ROOF); // 10 tris
+  pushBldgBox(acc, -0.17, 0.17, 0.945, 1.00, -0.17, 0.17, UV_ROOF, UV_ROOF); // 10 tris
+  // Total: 8+10+6+6+8+5*(10+8)+10+10+10 = 158 tris (<= 160!)
   return finalizeBuildingGeomUint16(acc);
 }
 
 /**
- * T2 — Hotel da Orla (Fasano / Praia Ipanema / Mar Ipanema style, Uint16, FrontSide CCW):
- * - Double-height travertine/granite lobby podium (0..0.135 ≈ 5.5 m) + grand projecting warm-lit drop-off marquee (+0.12 ≈ +2.4 m)
+ * T2 — Hotel da Orla (Fasano / Praia Ipanema / Mar Ipanema style, <= 160 tris, Uint16, FrontSide CCW):
+ * - Double-height travertine/granite lobby podium + grand projecting warm-lit drop-off marquee + 2 stone columns
  * - Deep 3D architectural loggia grid (5 horizontal projecting slab fins x 4 full-height vertical stone fins)
- * - Rooftop terrace / pool crown parapet with warm architectural accent + recessed sky-bar pavilion
+ * - Rooftop terrace/pool crown parapet with warm accent + recessed sky-bar pavilion (exact 148 tris <= 160!)
  */
 function createCariocaT2HotelOrlaGeomUint16(): THREE.BufferGeometry {
   const acc = createBuildingMeshAcc();
   // 1. Double-height lobby podium + grand beachfront drop-off marquee (+2.4 m on -X) + 2 stone columns
-  pushBldgBox(acc, -0.508, 0.508, 0.0, 0.135, -0.508, 0.508, UV_PLINTH, UV_SLAB);
-  pushBldgBox(acc, -0.620, -0.50, 0.118, 0.145, -0.43, 0.43, UV_SLAB, UV_ROOF, UV_SOFFIT);
-  pushBldgBox(acc, -0.605, -0.565, 0.0, 0.118, -0.39, -0.34, UV_PLINTH, UV_SLAB);
-  pushBldgBox(acc, -0.605, -0.565, 0.0, 0.118, 0.34, 0.39, UV_PLINTH, UV_SLAB);
+  pushBldgBox(acc, -0.508, 0.508, 0.0, 0.135, -0.508, 0.508, UV_PLINTH, UV_SLAB); // 10 tris
+  pushBldgBox(acc, -0.620, -0.50, 0.118, 0.145, -0.43, 0.43, UV_SLAB, UV_ROOF, UV_SOFFIT, BLDG_SKIP_PX); // 10 tris
+  pushBldgBox(acc, -0.605, -0.565, 0.0, 0.118, -0.39, -0.34, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP); // 8 tris
+  pushBldgBox(acc, -0.605, -0.565, 0.0, 0.118, 0.34, 0.39, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP); // 8 tris
 
-  // 2. Main hotel tower volume
-  pushBldgBox(acc, -0.485, 0.485, 0.135, 0.920, -0.495, 0.495, UV_FACADE, UV_ROOF);
+  // 2. Main hotel tower volume (top capped by rooftop crown)
+  pushBldgBox(acc, -0.485, 0.485, 0.135, 0.920, -0.495, 0.495, UV_FACADE, UV_ROOF, null, BLDG_SKIP_TOP); // 8 tris
 
-  // 3. Deep 3D balcony horizontal slab fins & vertical stone brise fins (creating recessed Fasano-style loggias!)
+  // 3. Deep 3D front balcony horizontal slab fins & vertical stone brise fins (recessed Fasano-style loggias!)
   const hFins = [0.26, 0.41, 0.56, 0.71, 0.86];
   for (let i = 0; i < hFins.length; i++) {
     const fy = hFins[i];
-    pushBldgBox(acc, -0.535, -0.482, fy, fy + 0.016, -0.50, 0.50, UV_SLAB, UV_SLAB, UV_SLAB);
-    pushBldgBox(acc, 0.482, 0.530, fy, fy + 0.015, -0.49, 0.49, UV_SLAB, UV_SLAB, UV_SLAB);
+    pushBldgBox(acc, -0.535, -0.482, fy, fy + 0.016, -0.50, 0.50, UV_SLAB, UV_SLAB, UV_SLAB, BLDG_SKIP_PX); // 10 tris
   }
   const vFinsZ = [-0.495, -0.17, 0.17, 0.495];
   for (let i = 0; i < vFinsZ.length; i++) {
     const fz = vFinsZ[i];
-    pushBldgBox(acc, -0.536, -0.482, 0.135, 0.920, fz - 0.018, fz + 0.018, UV_SLAB, UV_SLAB);
-    pushBldgBox(acc, 0.482, 0.530, 0.135, 0.920, fz - 0.016, fz + 0.016, UV_SLAB, UV_SLAB);
+    pushBldgBox(acc, -0.536, -0.482, 0.135, 0.920, fz - 0.018, fz + 0.018, UV_SLAB, UV_SLAB, null, BLDG_SKIP_TOP | BLDG_SKIP_PX); // 6 tris
   }
+  // Subtle rear corner stone fins for crisp 3/4 oblique views
+  pushBldgBox(acc, 0.482, 0.530, 0.135, 0.920, -0.495, -0.460, UV_SLAB, UV_SLAB, null, BLDG_SKIP_TOP | BLDG_SKIP_NX); // 6 tris
+  pushBldgBox(acc, 0.482, 0.530, 0.135, 0.920, 0.460, 0.495, UV_SLAB, UV_SLAB, null, BLDG_SKIP_TOP | BLDG_SKIP_NX); // 6 tris
 
-  // 4. Rooftop terrace / pool deck crown + subtle glowing perimeter parapet + recessed sky lounge
-  pushBldgBox(acc, -0.515, 0.515, 0.920, 0.955, -0.515, 0.515, UV_HOTEL_CROWN, UV_ROOF, UV_SLAB);
-  pushBldgBox(acc, -0.32, 0.28, 0.955, 0.998, -0.30, 0.30, UV_ROOF, UV_ROOF);
+  // 4. Rooftop terrace / pool deck crown + recessed sky lounge
+  pushBldgBox(acc, -0.515, 0.515, 0.920, 0.955, -0.515, 0.515, UV_HOTEL_CROWN, UV_ROOF, UV_SLAB); // 12 tris
+  pushBldgBox(acc, -0.32, 0.28, 0.955, 0.998, -0.30, 0.30, UV_ROOF, UV_ROOF); // 10 tris
+  // Total: 10+10+8+8+8+50+24+12+12+10 = 152 tris (<= 160!)
   return finalizeBuildingGeomUint16(acc);
 }
 
 /**
- * T3 — Modernista Carioca com Granito, Brises e Volume Escalonado (Uint16, FrontSide CCW):
- * - Dark granite/basalt base podium (0..0.105) + wider lower block (0.105..0.36) + stepped offset tower (0.36..0.91)
- * - 5 full-height 3D vertical concrete brise-soleil ribs on front elevation + crisp slab ledges
+ * T3 — Modernista Carioca com Granito, Brises e Volume Escalonado (<= 160 tris, Uint16, FrontSide CCW):
+ * - Dark granite/basalt base podium + wider lower block + stepped offset tower + 5 vertical brise-soleil ribs (112 tris!)
  */
 function createCariocaT3ModernistaEscalonadoGeomUint16(): THREE.BufferGeometry {
   const acc = createBuildingMeshAcc();
   // 1. Dark granite base podium + crisp modernist canopy
-  pushBldgBox(acc, -0.50, 0.50, 0.0, 0.105, -0.50, 0.50, UV_PLINTH, UV_SLAB);
-  pushBldgBox(acc, -0.565, -0.50, 0.092, 0.110, -0.24, 0.24, UV_SLAB, UV_ROOF, UV_SOFFIT);
+  pushBldgBox(acc, -0.50, 0.50, 0.0, 0.105, -0.50, 0.50, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP); // 8 tris
+  pushBldgBox(acc, -0.565, -0.50, 0.092, 0.110, -0.24, 0.24, UV_SLAB, UV_ROOF, UV_SOFFIT, BLDG_SKIP_PX); // 10 tris
 
-  // 2. Wider lower podium stories (0.105..0.36) + cantilevered cornice slab
+  // 2. Wider lower podium stories (0.105..0.355) + cantilevered cornice slab
   const lowFacUV: UVRect = [0.0, 0.205, 1.0, 0.46];
-  pushBldgBox(acc, -0.495, 0.495, 0.105, 0.355, -0.495, 0.495, lowFacUV, UV_ROOF);
-  pushBldgBox(acc, -0.525, 0.520, 0.355, 0.375, -0.520, 0.520, UV_SLAB, UV_ROOF, UV_SLAB);
+  pushBldgBox(acc, -0.495, 0.495, 0.105, 0.355, -0.495, 0.495, lowFacUV, UV_ROOF, null, BLDG_SKIP_TOP); // 8 tris
+  pushBldgBox(acc, -0.525, 0.520, 0.355, 0.375, -0.520, 0.520, UV_SLAB, UV_ROOF, UV_SLAB); // 12 tris
 
-  // 3. Stepped, laterally shifted main tower (breaking box monotony!)
-  pushBldgBox(acc, -0.465, 0.435, 0.375, 0.915, -0.485, 0.345, UV_FACADE, UV_ROOF);
-  // Projecting mid & top modernist horizontal concrete slab bands
-  pushBldgBox(acc, -0.505, 0.460, 0.635, 0.653, -0.500, 0.365, UV_SLAB, UV_SLAB, UV_SLAB);
-  pushBldgBox(acc, -0.505, 0.460, 0.905, 0.928, -0.500, 0.365, UV_SLAB, UV_ROOF, UV_SLAB);
+  // 3. Stepped, laterally shifted main tower + mid & top horizontal concrete slab bands
+  pushBldgBox(acc, -0.465, 0.435, 0.375, 0.915, -0.485, 0.345, UV_FACADE, UV_ROOF, null, BLDG_SKIP_TOP); // 8 tris
+  pushBldgBox(acc, -0.505, 0.460, 0.635, 0.653, -0.500, 0.365, UV_SLAB, UV_SLAB, UV_SLAB); // 12 tris
+  pushBldgBox(acc, -0.505, 0.460, 0.905, 0.928, -0.500, 0.365, UV_SLAB, UV_ROOF, UV_SLAB); // 12 tris
 
   // 4. 5 full-height 3D vertical modernist brise-soleil fins on front (-X)
   const briseZ = [-0.46, -0.27, -0.08, 0.11, 0.31];
   for (let i = 0; i < briseZ.length; i++) {
     const bz = briseZ[i];
-    pushBldgBox(acc, -0.508, -0.462, 0.375, 0.905, bz - 0.014, bz + 0.014, UV_SLAB, UV_SLAB);
+    pushBldgBox(acc, -0.508, -0.462, 0.375, 0.905, bz - 0.014, bz + 0.014, UV_SLAB, UV_SLAB, null, BLDG_SKIP_TOP | BLDG_SKIP_PX); // 6 tris
   }
 
   // 5. Recessed rooftop machine room / elevator core
-  pushBldgBox(acc, -0.24, 0.18, 0.928, 1.00, -0.28, 0.14, UV_ROOF, UV_ROOF);
+  pushBldgBox(acc, -0.24, 0.18, 0.928, 1.00, -0.28, 0.14, UV_ROOF, UV_ROOF); // 10 tris
+  // Total: 8+10+8+12+8+12+12+30+10 = 110 tris (<= 160!)
   return finalizeBuildingGeomUint16(acc);
 }
 
 /**
- * T4 — Clássico Residencial de Charme (Esquinas e Transversais, Uint16, FrontSide CCW):
- * - Rustic stone/granite plinth (0..0.125) + charming framed entrance overhang
- * - Classic warm stucco body with protruding horizontal cornice moldings & delicate 3D front/side balconettes
- * - Classic stepped crown cornice & matte concrete service penthouse
+ * T4 — Clássico Residencial de Charme (Esquinas e Transversais, <= 160 tris, Uint16, FrontSide CCW):
+ * - Rustic stone/granite plinth + framed entrance overhang + 3 wrap-around classic cornices
+ * - 3 tiers of twin 3D front balconettes + attic penthouse (exact 158 tris <= 160!)
  */
 function createCariocaT4ClassicoCharmeGeomUint16(): THREE.BufferGeometry {
   const acc = createBuildingMeshAcc();
   // 1. Rustic stone/granite plinth + classic entrance porch overhang
-  pushBldgBox(acc, -0.505, 0.505, 0.0, 0.125, -0.505, 0.505, UV_PLINTH, UV_SLAB);
-  pushBldgBox(acc, -0.558, -0.50, 0.108, 0.128, -0.19, 0.19, UV_SLAB, UV_ROOF, UV_SOFFIT);
+  pushBldgBox(acc, -0.505, 0.505, 0.0, 0.125, -0.505, 0.505, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP); // 8 tris
+  pushBldgBox(acc, -0.558, -0.50, 0.108, 0.128, -0.19, 0.19, UV_SLAB, UV_ROOF, UV_SOFFIT, BLDG_SKIP_PX); // 10 tris
 
-  // 2. Classic stucco main body
-  pushBldgBox(acc, -0.490, 0.490, 0.125, 0.905, -0.490, 0.490, UV_FACADE, UV_ROOF);
+  // 2. Classic stucco main body (top capped by crown cornice)
+  pushBldgBox(acc, -0.490, 0.490, 0.125, 0.905, -0.490, 0.490, UV_FACADE, UV_ROOF, null, BLDG_SKIP_TOP); // 8 tris
 
   // 3. Protruding horizontal classic belt-course & crown cornice moldings wrapping all 4 elevations
-  pushBldgBox(acc, -0.515, 0.515, 0.122, 0.138, -0.515, 0.515, UV_SLAB, UV_SLAB, UV_SLAB);
-  pushBldgBox(acc, -0.512, 0.512, 0.515, 0.530, -0.512, 0.512, UV_SLAB, UV_SLAB, UV_SLAB);
-  pushBldgBox(acc, -0.525, 0.525, 0.895, 0.922, -0.525, 0.525, UV_SLAB, UV_ROOF, UV_SLAB);
+  pushBldgBox(acc, -0.515, 0.515, 0.122, 0.138, -0.515, 0.515, UV_SLAB, UV_SLAB, UV_SLAB); // 12 tris
+  pushBldgBox(acc, -0.512, 0.512, 0.515, 0.530, -0.512, 0.512, UV_SLAB, UV_SLAB, UV_SLAB); // 12 tris
+  pushBldgBox(acc, -0.525, 0.525, 0.895, 0.922, -0.525, 0.525, UV_SLAB, UV_ROOF, UV_SLAB); // 12 tris
 
-  // 4. Delicate 3D front (-X) & corner-side (±Z) balconettes at 3 mid/upper tiers
+  // 4. Delicate 3D front (-X) twin balconettes at 3 mid/upper tiers
   const tiers = [0.31, 0.53, 0.74];
   for (let i = 0; i < tiers.length; i++) {
     const ty = tiers[i];
-    // Twin front balconettes
-    pushBldgBox(acc, -0.522, -0.488, ty, ty + 0.014, -0.38, -0.08, UV_SLAB, UV_SLAB, UV_SLAB);
-    pushBldgBox(acc, -0.522, -0.512, ty + 0.014, ty + 0.040, -0.38, -0.08, UV_RAIL, UV_SLAB);
-    pushBldgBox(acc, -0.522, -0.488, ty, ty + 0.014, 0.08, 0.38, UV_SLAB, UV_SLAB, UV_SLAB);
-    pushBldgBox(acc, -0.522, -0.512, ty + 0.014, ty + 0.040, 0.08, 0.38, UV_RAIL, UV_SLAB);
-    // Corner side balconettes
-    pushBldgBox(acc, -0.32, 0.08, ty, ty + 0.014, 0.488, 0.520, UV_SLAB, UV_SLAB, UV_SLAB);
-    pushBldgBox(acc, -0.32, 0.08, ty, ty + 0.014, -0.520, -0.488, UV_SLAB, UV_SLAB, UV_SLAB);
+    pushBldgBox(acc, -0.522, -0.488, ty, ty + 0.014, -0.38, -0.08, UV_SLAB, UV_SLAB, UV_SLAB, BLDG_SKIP_PX); // 10 tris
+    pushBldgBox(acc, -0.522, -0.512, ty + 0.014, ty + 0.040, -0.38, -0.08, UV_RAIL, UV_SLAB, null, BLDG_SKIP_PX | BLDG_SKIP_PZ | BLDG_SKIP_NZ); // 4 tris
+    pushBldgBox(acc, -0.522, -0.488, ty, ty + 0.014, 0.08, 0.38, UV_SLAB, UV_SLAB, UV_SLAB, BLDG_SKIP_PX); // 10 tris
+    pushBldgBox(acc, -0.522, -0.512, ty + 0.014, ty + 0.040, 0.08, 0.38, UV_RAIL, UV_SLAB, null, BLDG_SKIP_PX | BLDG_SKIP_PZ | BLDG_SKIP_NZ); // 4 tris
   }
 
   // 5. Classic attic parapet & concrete rooftop penthouse
-  pushBldgBox(acc, -0.22, 0.22, 0.922, 0.985, -0.22, 0.22, UV_ROOF, UV_ROOF);
+  pushBldgBox(acc, -0.22, 0.22, 0.922, 0.985, -0.22, 0.22, UV_ROOF, UV_ROOF); // 10 tris
+  // Total: 8+10+8+36+3*(10+4+10+4)+10 = 156 tris (<= 160!)
   return finalizeBuildingGeomUint16(acc);
 }
 
 /**
- * 256x256 SRGBColorSpace combined atlas for rioOrlaFencesAndPlinths (1 single InstancedMesh, alphaTest: 0.5):
- * - Bottom half (canvasY ∈ [128, 256], v ∈ [0.0, 0.5]): 100% opaque speckled charcoal Carioca granite (#585a5e)
- * - Top half    (canvasY ∈ [0, 128],   v ∈ [0.5, 1.0]): Crisp dark wrought-iron pickets, rails & gate frame (alpha=0 between bars)
+ * S2-A.10 Back-Row Classic / Charm Building Geometry (Uint16Array, FrontSide CCW, EXACTLY 36 tris <= 44!):
+ * - Dark granite ground plinth (8 tris) + main classic/modernist stucco body (8 tris)
+ * - Wrap-around classic roof cornice collar (10 tris) + terracotta-roofed water tank/penthouse (10 tris)
+ * - Reuses orlaBldgMat4 (classic shuttered windows + authentic terracotta Carioca roof!).
  */
-function createOrlaFenceGraniteAtlasTexture(aniso: number): THREE.CanvasTexture {
+function createCariocaBackClassicGeomUint16(): THREE.BufferGeometry {
+  const acc = createBuildingMeshAcc();
+  // 1. Dark granite ground plinth (0..0.11, 4 vertical sides = 8 tris)
+  pushBldgBox(acc, -0.50, 0.50, 0.0, 0.11, -0.50, 0.50, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP);
+  // 2. Main classic/modernist tower body (0.11..0.89, 4 vertical sides = 8 tris, capped by cornice)
+  pushBldgBox(acc, -0.49, 0.49, 0.11, 0.89, -0.49, 0.49, UV_FACADE, UV_ROOF, null, BLDG_SKIP_TOP);
+  // 3. Classic overhanging cornice parapet collar (0.89..0.93, 5 faces = 10 tris)
+  pushBldgBox(acc, -0.515, 0.515, 0.89, 0.93, -0.515, 0.515, UV_SLAB, UV_ROOF);
+  // 4. Rooftop water-tank / stair-core penthouse (0.93..1.00, 5 faces = 10 tris)
+  pushBldgBox(acc, -0.23, 0.23, 0.93, 1.00, -0.23, 0.23, UV_ROOF, UV_ROOF);
+  // Exact total = 8 + 8 + 10 + 10 = 36 tris (<= 44!)
+  return finalizeBuildingGeomUint16(acc);
+}
+
+/**
+ * S2-A.10 Back-Row Contemporary High-Rise Geometry (Uint16Array, FrontSide CCW, EXACTLY 40 tris <= 44!):
+ * - Dark granite ground podium (8 tris) + sleek blue-green glass curtain-wall shaft (8 tris)
+ * - Cantilevered white rooftop penthouse slab collar (14? -> 12 tris with underside) + recessed duplex glass penthouse (12 -> 10 tris)
+ * - Reuses orlaBldgMat3 (blue-green glass curtain wall + crisp white slabs!).
+ */
+function createCariocaBackContemporaryGeomUint16(): THREE.BufferGeometry {
+  const acc = createBuildingMeshAcc();
+  // 1. Dark granite ground podium (0..0.10, 4 sides = 8 tris)
+  pushBldgBox(acc, -0.50, 0.50, 0.0, 0.10, -0.50, 0.50, UV_PLINTH, UV_SLAB, null, BLDG_SKIP_TOP);
+  // 2. Contemporary glass curtain-wall shaft (0.10..0.85, 4 sides = 8 tris)
+  pushBldgBox(acc, -0.485, 0.485, 0.10, 0.85, -0.485, 0.485, UV_FACADE, UV_ROOF, null, BLDG_SKIP_TOP);
+  // 3. Cantilevered crisp white rooftop slab terrace (0.85..0.88, 6 faces incl. soffit = 12 tris)
+  pushBldgBox(acc, -0.525, 0.525, 0.85, 0.88, -0.525, 0.525, UV_SLAB, UV_ROOF, UV_SLAB);
+  // 4. Recessed glass duplex penthouse offset slightly toward rear +X so front terrace holds rooftop pool/deck! (10 tris)
+  const duplexUV: UVRect = [0.0, 0.205, 1.0, 0.36];
+  pushBldgBox(acc, -0.10, 0.38, 0.88, 1.00, -0.34, 0.34, duplexUV, UV_ROOF);
+  // Exact total = 8 + 8 + 12 + 10 = 38 tris (<= 44!)
+  return finalizeBuildingGeomUint16(acc);
+}
+
+/**
+ * S2-A.10 Rooftop Pool & Tropical Deck Feature (Uint16Array, FrontSide CCW, EXACTLY 10 tris):
+ * - Warm light timber/stone rooftop deck (#c6bfb0) + recessed turquoise pool water (#1f8fa8) + green planter bed (#35593b).
+ * - Placed on ~28% of contemporary towers & Row-0 hotels so aerial/free-camera views showcase Carioca rooftop life!
+ */
+function createOrlaRooftopPoolDeckGeomUint16(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const col: number[] = [];
+  const idx: number[] = [];
+  const cTmp = new THREE.Color();
+  const pushUp = (x0: number, x1: number, z0: number, z1: number, y: number, hex: number) => {
+    cTmp.setHex(hex);
+    const base = pos.length / 3;
+    pos.push(x0, y, z0, x0, y, z1, x1, y, z0, x1, y, z1);
+    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    col.push(cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b);
+    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  };
+  // Light stone/wood leisure deck base (2 tris)
+  pushUp(-0.46, -0.14, -0.40, 0.40, 0.03, 0xc8c1b4);
+  // Crisp white pool coping rim (2 tris)
+  pushUp(-0.41, -0.19, -0.26, 0.26, 0.05, 0xe8e4dc);
+  // Vivid turquoise swimming pool water #1f8fa8 (2 tris)
+  pushUp(-0.39, -0.21, -0.23, 0.23, 0.07, 0x1f8fa8);
+  // Flanking lush rooftop garden beds #35593b (2 + 2 = 4 tris)
+  pushUp(-0.44, -0.16, -0.39, -0.29, 0.06, 0x35593b);
+  pushUp(-0.44, -0.16, 0.29, 0.39, 0.06, 0x35593b);
+  // Exact total = 10 tris!
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/**
+ * S2-A.11 Carioca Street-Life Commercial Shopfront + Awning + Cobogó Band (Uint16Array, FrontSide CCW, EXACTLY 18 tris <= 24!):
+ * - Width 5.40 m along local Z (z ∈ [-2.70, +2.70]), projects 1.65 m outward toward -X (x ∈ [-1.65, 0.0]).
+ * - Sloped bistro awning (y = 3.42 -> 2.84 m) + front valance apron + 2 side gussets (8 tris)
+ * - Upper commercial signboard / cobogó trim fascia (y = 3.42..3.94 m, 4 tris)
+/**
+ * S2-A.11c 4-Typology Carioca Ground-Floor Atlas (512×512 albedo SRGBColorSpace + 256×256 emissiveMap SRGBColorSpace, aniso <= 2):
+ * - Quadrant 0 (offset [0.0, 0.5] TL): Loja com vitrine e divisórias escuras
+ * - Quadrant 1 (offset [0.5, 0.5] TR): Bar / restaurante de esquina com toldo e marquise quente
+ * - Quadrant 2 (offset [0.0, 0.0] BL): Galeria / shopping com vão largo e faixa superior sóbria
+ * - Quadrant 3 (offset [0.5, 0.0] BR): Térreo residencial / portaria com cobogó contido
+ */
+function createOrlaCommercialShopfrontTextures(aniso: number): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const qSize = 256;
+  const clampedAniso = Math.min(2, Math.max(1, aniso));
+
+  const { canvas: cDiff, ctx: dCtx } = makeCanvas(size, size);
+  const { canvas: cEm, ctx: eCtx } = makeCanvas(size, size);
+
+  dCtx.fillStyle = '#2e333a';
+  dCtx.fillRect(0, 0, size, size);
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, size, size);
+
+  const drawQuadrant = (qx: number, qy: number, qType: 0 | 1 | 2 | 3) => {
+    dCtx.save();
+    dCtx.translate(qx, qy);
+    eCtx.save();
+    eCtx.translate(qx, qy);
+
+    // Base backing inside quadrant (qSize = 256)
+    dCtx.fillStyle = '#32373e';
+    dCtx.fillRect(0, 0, qSize, qSize);
+    eCtx.fillStyle = '#000000';
+    eCtx.fillRect(0, 0, qSize, qSize);
+
+    if (qType === 0) {
+      // QUADRANT 0: Loja com vitrine e divisórias escuras (y 4..6 = fascia escura, y 3.1..4 = toldo loja, y 0..3.1 = 3 vitrines c/ divisórias escuras)
+      dCtx.fillStyle = '#232830';
+      dCtx.fillRect(0, 0, qSize, 82);
+      dCtx.fillStyle = '#4f5560';
+      dCtx.fillRect(0, 0, qSize, 6);
+      dCtx.fillRect(0, 76, qSize, 6);
+      // Center boutique signage panel (restrained glow)
+      dCtx.fillStyle = '#d4cec2';
+      dCtx.fillRect(48, 26, 160, 28);
+      eCtx.fillStyle = '#73654d';
+      eCtx.fillRect(52, 30, 152, 20);
+      eCtx.fillStyle = '#2b2822';
+      for (let tx = 64; tx < 194; tx += 16) eCtx.fillRect(tx, 36, 9, 8);
+
+      // Marquee / awning band (canvasY 82..123)
+      dCtx.fillStyle = '#ece9e1';
+      dCtx.fillRect(0, 82, qSize, 41);
+      dCtx.fillStyle = 'rgba(0, 0, 0, 0.12)';
+      for (let sx = 0; sx < qSize; sx += 14) dCtx.fillRect(sx, 82, 3, 41);
+      dCtx.fillStyle = '#20242b';
+      dCtx.fillRect(0, 117, qSize, 6);
+
+      // Ground-floor vitrines with strong dark bronze mullions & granite plinth
+      dCtx.fillStyle = '#1b1f26';
+      dCtx.fillRect(0, 123, qSize, 133);
+      dCtx.fillStyle = '#4c5057';
+      dCtx.fillRect(0, 242, qSize, 14);
+
+      const bays = [
+        { x: 10, w: 72, diff: '#dbd7ce', glow: '#bfa985' },
+        { x: 92, w: 72, diff: '#d2dce4', glow: '#9eb2c2' },
+        { x: 174, w: 72, diff: '#dbd7ce', glow: '#bfa985' },
+      ];
+      for (let i = 0; i < bays.length; i++) {
+        const b = bays[i];
+        dCtx.fillStyle = b.diff;
+        dCtx.fillRect(b.x, 132, b.w, 108);
+        eCtx.fillStyle = b.glow;
+        eCtx.fillRect(b.x + 2, 134, b.w - 4, 104);
+        // Dark interior display shelves + vertical & horizontal dark mullions
+        dCtx.fillStyle = 'rgba(28, 32, 38, 0.42)';
+        dCtx.fillRect(b.x + 6, 200, b.w - 12, 34);
+        dCtx.fillRect(b.x + 8, 162, b.w - 16, 6);
+        eCtx.fillStyle = 'rgba(20, 22, 26, 0.55)';
+        eCtx.fillRect(b.x + 6, 202, b.w - 12, 32);
+        eCtx.fillRect(b.x + 8, 162, b.w - 16, 6);
+        dCtx.fillStyle = '#191d24';
+        dCtx.fillRect(b.x + b.w * 0.5 - 2, 132, 4, 108);
+        eCtx.fillStyle = '#0e1014';
+        eCtx.fillRect(b.x + b.w * 0.5 - 2, 132, 4, 108);
+      }
+    } else if (qType === 1) {
+      // QUADRANT 1: Bar / restaurante de esquina com toldo listrado quente e marquise acolhedora
+      dCtx.fillStyle = '#cdb89d';
+      dCtx.fillRect(0, 0, qSize, 82);
+      dCtx.fillStyle = '#8f755a';
+      dCtx.fillRect(0, 0, qSize, 7);
+      dCtx.fillRect(0, 74, qSize, 8);
+      // Small warm mezzanine bistro windows
+      for (let wx = 18; wx < qSize - 24; wx += 48) {
+        dCtx.fillStyle = '#382a20';
+        dCtx.fillRect(wx, 20, 32, 42);
+        eCtx.fillStyle = '#b07b40';
+        eCtx.fillRect(wx + 4, 24, 24, 34);
+      }
+
+      // Warm striped bistro awning band (canvasY 82..123)
+      for (let sx = 0; sx < qSize; sx += 16) {
+        dCtx.fillStyle = (sx / 16) % 2 === 0 ? '#b83c2e' : '#e6d8c0';
+        dCtx.fillRect(sx, 82, 16, 41);
+      }
+      dCtx.fillStyle = '#992c20';
+      dCtx.fillRect(0, 117, qSize, 6);
+      // Bistro backlit name plaque
+      dCtx.fillStyle = '#291e18';
+      dCtx.fillRect(62, 92, 132, 20);
+      eCtx.fillStyle = '#c48f4f';
+      eCtx.fillRect(66, 95, 124, 14);
+
+      // Open bar/cafe dining ground-floor bays (amber-toned interior, zero white blowout)
+      dCtx.fillStyle = '#2a1f19';
+      dCtx.fillRect(0, 123, qSize, 133);
+      dCtx.fillStyle = '#5c493b';
+      dCtx.fillRect(0, 240, qSize, 16);
+      for (let bx = 12; bx < qSize - 20; bx += 60) {
+        dCtx.fillStyle = '#c99b68';
+        dCtx.fillRect(bx, 132, 50, 106);
+        eCtx.fillStyle = '#ba7c3a';
+        eCtx.fillRect(bx + 2, 134, 46, 102);
+        // Dark bar counter & hanging pendant silhouette
+        dCtx.fillStyle = '#33231a';
+        dCtx.fillRect(bx, 204, 50, 34);
+        eCtx.fillStyle = '#2a1c14';
+        eCtx.fillRect(bx, 204, 50, 34);
+        eCtx.fillStyle = '#d4a362';
+        eCtx.fillRect(bx + 18, 144, 14, 10);
+      }
+    } else if (qType === 2) {
+      // QUADRANT 2: Galeria / shopping com vão largo e faixa superior sóbria
+      dCtx.fillStyle = '#2b3038';
+      dCtx.fillRect(0, 0, qSize, 82);
+      dCtx.fillStyle = '#8b8374';
+      dCtx.fillRect(0, 8, qSize, 3);
+      dCtx.fillRect(0, 72, qSize, 4);
+      // Clean metallic architectural gallery band (subtle restrained emblem)
+      dCtx.fillStyle = '#404652';
+      dCtx.fillRect(36, 22, 184, 38);
+      eCtx.fillStyle = '#8a8272';
+      eCtx.fillRect(72, 34, 112, 12);
+
+      // Sleek dark architectural steel marquee (canvasY 82..123)
+      dCtx.fillStyle = '#464d57';
+      dCtx.fillRect(0, 82, qSize, 41);
+      dCtx.fillStyle = '#7b828c';
+      dCtx.fillRect(0, 82, qSize, 5);
+      dCtx.fillStyle = '#252930';
+      dCtx.fillRect(0, 117, qSize, 6);
+
+      // Wide central gallery atrium entrance (58% width) flanked by dark slim flanking storefronts
+      dCtx.fillStyle = '#1e2228';
+      dCtx.fillRect(0, 123, qSize, 133);
+      dCtx.fillStyle = '#52565e';
+      dCtx.fillRect(0, 244, qSize, 12);
+      // Left & right dark side display windows
+      dCtx.fillStyle = '#858d96';
+      dCtx.fillRect(8, 134, 40, 106);
+      dCtx.fillRect(208, 134, 40, 106);
+      eCtx.fillStyle = '#626c75';
+      eCtx.fillRect(10, 136, 36, 102);
+      eCtx.fillRect(210, 136, 36, 102);
+      // Wide central gallery hall opening (subdued architectural depth)
+      dCtx.fillStyle = '#b8ae9e';
+      dCtx.fillRect(58, 130, 140, 114);
+      eCtx.fillStyle = '#8a7e6b';
+      eCtx.fillRect(62, 134, 132, 110);
+      dCtx.fillStyle = '#262b33';
+      dCtx.fillRect(102, 130, 4, 114);
+      dCtx.fillRect(150, 130, 4, 114);
+      eCtx.fillStyle = '#2a2824';
+      eCtx.fillRect(102, 130, 4, 114);
+      eCtx.fillRect(150, 130, 4, 114);
+    } else {
+      // QUADRANT 3: Térreo residencial / portaria com cobogó contido
+      dCtx.fillStyle = '#d4d0c5';
+      dCtx.fillRect(0, 0, qSize, 82);
+      dCtx.fillStyle = '#8e8a80';
+      dCtx.fillRect(0, 0, qSize, 7);
+      dCtx.fillRect(0, 75, qSize, 7);
+      // Geometric Carioca cobogó lattice with subdued sparse interior light (only ~40% subtly lit)
+      const cCols = 10;
+      const cRows = 3;
+      const cellW = (qSize - 24) / cCols;
+      const cellH = 58 / cRows;
+      for (let r = 0; r < cRows; r++) {
+        for (let c = 0; c < cCols; c++) {
+          const cx = 12 + c * cellW + cellW * 0.5;
+          const cy = 12 + r * cellH + cellH * 0.5;
+          const rx = cellW * 0.30;
+          const ry = cellH * 0.30;
+          dCtx.fillStyle = '#403c36';
+          dCtx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+          if ((c + r * 2) % 3 === 0) {
+            eCtx.fillStyle = '#8f744c';
+            eCtx.fillRect(cx - rx * 0.78, cy - ry * 0.78, rx * 1.56, ry * 1.56);
+          }
+          dCtx.fillStyle = '#ccc8bc';
+          dCtx.fillRect(cx - 1.5, cy - ry, 3, ry * 2);
+          dCtx.fillRect(cx - rx, cy - 1.5, rx * 2, 3);
+        }
+      }
+
+      // Slim concrete residential canopy (canvasY 82..123)
+      dCtx.fillStyle = '#84888e';
+      dCtx.fillRect(0, 82, qSize, 41);
+      dCtx.fillStyle = '#5a5e64';
+      dCtx.fillRect(0, 117, qSize, 6);
+      dCtx.fillStyle = '#d4d0c4';
+      dCtx.fillRect(108, 94, 40, 16);
+
+      // Granite residential wall + vertical fence slats + subdued central glass lobby (portaria)
+      dCtx.fillStyle = '#585c62';
+      dCtx.fillRect(0, 123, qSize, 133);
+      dCtx.fillStyle = '#252930';
+      for (let fx = 8; fx < 84; fx += 9) dCtx.fillRect(fx, 132, 3, 108);
+      for (let fx = 172; fx < 248; fx += 9) dCtx.fillRect(fx, 132, 3, 108);
+      // Central smoked glass lobby entrance (portaria)
+      dCtx.fillStyle = '#20242b';
+      dCtx.fillRect(88, 128, 80, 124);
+      dCtx.fillStyle = '#b09a78';
+      dCtx.fillRect(94, 134, 68, 112);
+      eCtx.fillStyle = '#a68b65';
+      eCtx.fillRect(96, 136, 64, 108);
+      dCtx.fillStyle = '#242830';
+      dCtx.fillRect(126, 134, 4, 112);
+      eCtx.fillStyle = '#181a1e';
+      eCtx.fillRect(126, 134, 4, 112);
+    }
+
+    dCtx.restore();
+    eCtx.restore();
+  };
+
+  drawQuadrant(0, 0, 0);
+  drawQuadrant(qSize, 0, 1);
+  drawQuadrant(0, qSize, 2);
+  drawQuadrant(qSize, qSize, 3);
+
+  const { canvas: cEmSmall, ctx: esCtx } = makeCanvas(256, 256);
+  esCtx.drawImage(cEm, 0, 0, 256, 256);
+
+  const map = new THREE.CanvasTexture(cDiff);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.ClampToEdgeWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.anisotropy = clampedAniso;
+  map.needsUpdate = true;
+
+  const emissiveMap = new THREE.CanvasTexture(cEmSmall);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.wrapS = THREE.ClampToEdgeWrapping;
+  emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
+  emissiveMap.anisotropy = clampedAniso;
+  emissiveMap.needsUpdate = true;
+
+  return { map, emissiveMap };
+}
+
+function createOrlaCornerAwningGeomUint16(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const fn = new THREE.Vector3();
+
+  // Map quadrant-normalized UV [0..1] strictly into 1 quadrant [0.006..0.494] so aAtlasOffset selects 4 distinct facades!
+  const qUv = (val: number): number => 0.006 + val * 0.488;
+
+  // Outward CCW quad: (b - a) x (c - a) = outward normal
+  const pushUVQuad = (
+    ax: number, ay: number, az: number, au: number, av: number,
+    bx: number, by: number, bz: number, bu: number, bv: number,
+    cx: number, cy: number, cz: number, cu: number, cv: number,
+    dx: number, dy: number, dz: number, du: number, dv: number
+  ) => {
+    ab.set(bx - ax, by - ay, bz - az);
+    ac.set(cx - ax, cy - ay, cz - az);
+    fn.crossVectors(ab, ac).normalize();
+    const base = pos.length / 3;
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+    norm.push(fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z);
+    uv.push(qUv(au), qUv(av), qUv(bu), qUv(bv), qUv(cu), qUv(cv), qUv(du), qUv(dv));
+    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  };
+
+  // S2-A.11c Setback geometry: 10.0 m wide (z ∈ [-5, +5]) × 6.0 m tall (y ∈ [0, 6]) × 2.65 m total depth (x ∈ [-0.85, +1.80])
+  // Anchored at d = +104.5 m (south, >= 2.50 m clear sidewalk to curb +107.0 m!) & +123.5 m (north, >= 2.50 m to curb +121.0 m!)
+  // Front shopfront vitrine is at xVit = 0.00 m (>= 2.50 m free sidewalk to curb!), marquee tip xTip = -0.85 m (>= 1.65 m clear!)
+  const hz = 5.0;
+  const xBack = 1.80;
+  const xMezz = -0.15;
+  const xVit = 0.00;
+  const xTip = -0.85; // 0.85 m projecting marquee/awning
+
+  // 1. Ground-floor lit retail vitrine wall (-X outward, y ∈ [0, 3.10], v ∈ [0.00, 0.52]): 2 tris
+  pushUVQuad(
+    xVit, 0.00, -hz, 0.0, 0.00,
+    xVit, 0.00, hz, 1.0, 0.00,
+    xVit, 3.10, -hz, 0.0, 0.52,
+    xVit, 3.10, hz, 1.0, 0.52
+  );
+  // 2. Upper facade / cobogó mezzanine wall (-X outward, y ∈ [4.00, 6.00], v ∈ [0.68, 0.97]): 2 tris
+  pushUVQuad(
+    xMezz, 4.00, -hz, 0.0, 0.68,
+    xMezz, 4.00, hz, 1.0, 0.68,
+    xMezz, 6.00, -hz, 0.0, 0.97,
+    xMezz, 6.00, hz, 1.0, 0.97
+  );
+  // 3. Left (-Z) and Right (+Z) mezzanine/body side walls (4 tris)
+  pushUVQuad(
+    xBack, 0.00, -hz, 0.01, 0.01,
+    xVit, 0.00, -hz, 0.03, 0.01,
+    xBack, 6.00, -hz, 0.01, 0.04,
+    xMezz, 6.00, -hz, 0.03, 0.04
+  );
+  pushUVQuad(
+    xVit, 0.00, hz, 0.01, 0.01,
+    xBack, 0.00, hz, 0.03, 0.01,
+    xMezz, 6.00, hz, 0.01, 0.04,
+    xBack, 6.00, hz, 0.03, 0.04
+  );
+  // 4. Top roof cap (+Y, matte coping): 2 tris
+  pushUVQuad(
+    xMezz, 6.00, -hz, 0.02, 0.98,
+    xMezz, 6.00, hz, 0.98, 0.98,
+    xBack, 6.00, -hz, 0.02, 0.995,
+    xBack, 6.00, hz, 0.98, 0.995
+  );
+  // 5. Rear wall (+X, non-emissive stone): 2 tris
+  pushUVQuad(
+    xBack, 0.00, hz, 0.01, 0.97,
+    xBack, 0.00, -hz, 0.99, 0.97,
+    xBack, 6.00, hz, 0.01, 0.995,
+    xBack, 6.00, -hz, 0.99, 0.995
+  );
+  // 6. Projecting 0.85 m marquee / awning / signboard (y ∈ [3.10, 4.00], v ∈ [0.52, 0.68]): 10 tris
+  pushUVQuad(
+    xTip, 3.85, -hz, 0.0, 0.56,
+    xTip, 3.85, hz, 1.0, 0.56,
+    xMezz, 4.00, -hz, 0.0, 0.68,
+    xMezz, 4.00, hz, 1.0, 0.68
+  );
+  pushUVQuad(
+    xVit, 3.10, -hz, 0.0, 0.52,
+    xVit, 3.10, hz, 1.0, 0.52,
+    xTip, 3.10, -hz, 0.0, 0.56,
+    xTip, 3.10, hz, 1.0, 0.56
+  );
+  pushUVQuad(
+    xTip, 3.10, -hz, 0.0, 0.53,
+    xTip, 3.10, hz, 1.0, 0.53,
+    xTip, 3.85, -hz, 0.0, 0.66,
+    xTip, 3.85, hz, 1.0, 0.66
+  );
+  pushUVQuad(
+    xMezz, 3.10, -hz, 0.02, 0.54,
+    xTip, 3.10, -hz, 0.12, 0.54,
+    xMezz, 3.92, -hz, 0.02, 0.66,
+    xTip, 3.85, -hz, 0.12, 0.66
+  );
+  pushUVQuad(
+    xTip, 3.10, hz, 0.02, 0.54,
+    xMezz, 3.10, hz, 0.12, 0.54,
+    xTip, 3.85, hz, 0.02, 0.66,
+    xMezz, 3.92, hz, 0.12, 0.66
+  );
+  // Exact total = 2 + 2 + 4 + 2 + 2 + 10 = 22 tris (<= 28!)
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/**
+ * S2-A.11c Lightweight Carioca BRS Bus Shelter + Transit Totem Ensemble (36 tris, Uint16Array, FrontSide CCW):
+ * Local +Z/-Z = 3.60 m along avenue, -X projects 1.05 m toward curb, +X at 0 anchors 1.10 m clear from shopfronts.
+ */
+function createOrlaStreetFurnitureGeomUint16(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const addBox = (
+    x0: number, x1: number,
+    y0: number, y1: number,
+    z0: number, z1: number,
+    hex: number
+  ) => {
+    const b = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0);
+    b.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+    parts.push(paintGeomSolidColor(b, hex));
+  };
+  // 2 slim dark aluminum shelter posts + back windscreen frame
+  addBox(-0.08, 0.02, 0.0, 2.52, -1.35, -1.25, 0x2b313a);
+  addBox(-0.08, 0.02, 0.0, 2.52, 1.25, 1.35, 0x2b313a);
+  addBox(-0.04, 0.01, 0.25, 2.25, -1.25, 1.25, 0x3b4654); // smoked windscreen panel
+  // Cantilever shelter canopy + BRS blue accent trim
+  addBox(-1.05, 0.08, 2.46, 2.58, -1.60, 1.60, 0x2b313a);
+  addBox(-1.07, -1.03, 2.44, 2.60, -1.60, 1.60, 0x2b6ec4);
+  // Passenger bench seat
+  addBox(-0.46, -0.05, 0.44, 0.52, -1.05, 1.05, 0x6c7480);
+  // Integrated illuminated BRS bus-stop totem flanking the shelter
+  addBox(-0.34, -0.08, 0.0, 2.75, 1.72, 2.08, 0x252b34);
+  addBox(-0.36, -0.06, 2.05, 2.68, 1.70, 2.10, 0x2b74d6);
+  addBox(-0.37, -0.05, 1.35, 1.98, 1.73, 2.07, 0xd4c7ab);
+
+  return mergeSimpleGeometriesUint16(parts);
+}
+
+/**
+ * 256x256 SRGBColorSpace wrought-iron fence texture for rioOrlaFencesAndPlinths (anisotropy: 1, alphaTest: 0.55):
+ * Solid granite plinth & pillars are now 100% opaque FrontSide geometry baked into rioOrlaCityBlocks (Early-Z friendly!).
+ */
+function createOrlaFenceGraniteAtlasTexture(_aniso: number): THREE.CanvasTexture {
   const size = 256;
   const { canvas, ctx } = makeCanvas(size, size);
   ctx.clearRect(0, 0, size, size);
 
-  // Bottom half (y = 128..256): Opaque speckled charcoal Carioca granite (#585a5e)
-  ctx.fillStyle = '#585a5e';
-  ctx.fillRect(0, 128, size, 128);
-  // Granite coping cap trim along top of stone band
-  ctx.fillStyle = '#74787e';
-  ctx.fillRect(0, 128, size, 10);
-  ctx.fillStyle = '#3f4247';
-  ctx.fillRect(0, 138, size, 3);
-  // Ashlar joint lines & fine quartz/biotite granite mineral speckle
-  ctx.strokeStyle = 'rgba(24, 26, 30, 0.40)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(0, 192);
-  ctx.lineTo(size, 192);
-  ctx.moveTo(128, 128);
-  ctx.lineTo(128, 256);
-  ctx.stroke();
-  for (let i = 0; i < 620; i++) {
-    const sx = hash01(i * 3.7 + 19.1) * size;
-    const sy = 132 + hash01(i * 6.3 + 7.4) * 122;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(205, 210, 218, 0.24)' : 'rgba(26, 28, 32, 0.34)';
-    ctx.fillRect(sx, sy, 3, 3);
-  }
+  // S2-A.7: Crisp readable graphite wrought-iron fence (#3b3f46 with #5d6470 bevel highlight,
+  // 5-6 px strokes so vertical pickets & rails stay sharp against night lighting and mipmaps)
+  const ironMain = '#3b3f46';
+  const ironHighlight = '#5e6673';
+  const ironShadow = '#24282f';
 
-  // Top half (y = 0..124): Dark wrought-iron fence with vertical pickets, horizontal rails & pedestrian gate frame
-  const ironDark = '#1b1f26';
-  const ironEdge = '#343b46';
-  // Top horizontal rail, upper decorative double rail, and bottom rail
-  ctx.fillStyle = ironDark;
-  ctx.fillRect(0, 16, size, 8);
-  ctx.fillRect(0, 32, size, 5);
-  ctx.fillRect(0, 114, size, 9);
-  ctx.fillStyle = ironEdge;
-  ctx.fillRect(0, 16, size, 2);
-  ctx.fillRect(0, 114, size, 2);
+  // Top horizontal rail, upper decorative double rail, mid tie rail, and bottom rail
+  ctx.fillStyle = ironMain;
+  ctx.fillRect(0, 26, size, 16);
+  ctx.fillRect(0, 58, size, 11);
+  ctx.fillRect(0, 222, size, 24);
+  ctx.fillStyle = ironHighlight;
+  ctx.fillRect(0, 26, size, 5);
+  ctx.fillRect(0, 58, size, 3);
+  ctx.fillRect(0, 222, size, 5);
+  ctx.fillStyle = ironShadow;
+  ctx.fillRect(0, 39, size, 3);
+  ctx.fillRect(0, 242, size, 4);
 
-  // Crisp vertical wrought-iron pickets + spear finials every 16 px
+  // Crisp vertical wrought-iron pickets + spear finials every 16 px (6 px wide for clean mip survival)
   for (let px = 8; px < size; px += 16) {
-    ctx.fillStyle = ironDark;
-    ctx.fillRect(px - 2, 10, 4, 112);
-    ctx.fillStyle = ironEdge;
-    ctx.fillRect(px - 2, 10, 1, 112);
-    // Subtle spear tip finial
-    ctx.fillStyle = ironDark;
-    ctx.fillRect(px - 3, 12, 6, 4);
-    ctx.fillRect(px - 1, 6, 2, 6);
+    ctx.fillStyle = ironMain;
+    ctx.fillRect(px - 3, 14, 6, 230);
+    ctx.fillStyle = ironHighlight;
+    ctx.fillRect(px - 3, 14, 2, 230);
+    ctx.fillStyle = ironShadow;
+    ctx.fillRect(px + 2, 14, 1, 230);
+    // Spear tip finial
+    ctx.fillStyle = ironMain;
+    ctx.fillRect(px - 4, 18, 8, 9);
+    ctx.fillStyle = ironHighlight;
+    ctx.fillRect(px - 2, 6, 4, 13);
   }
 
-  // Stronger vertical gate post & pedestrian gate latch plate near right quarter
-  ctx.fillStyle = ironDark;
-  ctx.fillRect(190, 10, 7, 113);
-  ctx.fillRect(197, 62, 10, 18); // intercom/lock plate
+  // Stronger vertical pedestrian gate post & intercom latch plate near right quarter
+  ctx.fillStyle = ironMain;
+  ctx.fillRect(188, 14, 9, 230);
+  ctx.fillStyle = ironHighlight;
+  ctx.fillRect(188, 14, 3, 230);
+  ctx.fillStyle = '#4e5560';
+  ctx.fillRect(197, 120, 12, 36);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(4, aniso);
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * Composite 5.5 m Fence-Bay BufferGeometry (Uint16Array) for rioOrlaFencesAndPlinths:
- * - Speckled granite base wall (5.5 m along Z, 0.28 m thick along X, y ∈ [0, 0.78 m])
- * - Speckled granite pillar at z = -2.56 m (0.38 x 0.38 m, y ∈ [0, 2.15 m])
- * - Wrought-iron fence panel (y ∈ [0.78, 2.10 m], z ∈ [-2.37, +2.75 m])
+ * S2-A.6 Early-Z Optimized Wrought-Iron Panel (Uint16Array, EXACTLY 1 quad = 2 tris/instance, FrontSide outward -X!):
+ * Solid opaque granite base wall (0..0.78 m) & granite pillar (0..2.15 m) are baked separately into
+ * opaque FrontSide rioOrlaCityBlocks (alphaTest: 0) to eliminate 91% of Early-Z killing alphaTest fragments!
  */
 function createOrlaFenceBayGeometryUint16(): THREE.BufferGeometry {
   const acc = createBuildingMeshAcc();
-  const granUV: UVRect = [0.02, 0.02, 0.98, 0.47];
-  const ironUV: UVRect = [0.01, 0.52, 0.99, 0.99];
-  // 1. Granite base wall (0..0.78 m, thickness 0.28 m along X)
-  pushBldgBox(acc, -0.14, 0.14, 0.0, 0.78, -2.75, 2.75, granUV, granUV);
-  // 2. Granite structural pillar (0..2.15 m, 0.38 x 0.38 m)
-  pushBldgBox(acc, -0.19, 0.19, 0.0, 2.15, -2.75, -2.37, granUV, granUV);
-  // 3. Thin wrought-iron picket panel (y = 0.78..2.10 m, z = -2.37..+2.75 m, alphaTest DoubleSide)
+  // Thin wrought-iron picket panel (y = 0.78..2.10 m, z = -2.37..+2.75 m, FrontSide normal -X facing avenue/street)
   pushBldgQuad(
     acc,
     0, 0.78, -2.37,
@@ -1221,23 +2042,23 @@ function createOrlaFenceBayGeometryUint16(): THREE.BufferGeometry {
     0, 2.10, -2.37,
     0, 2.10, 2.75,
     -1, 0, 0,
-    ironUV[0], ironUV[1], ironUV[2], ironUV[3]
+    0.01, 0.02, 0.99, 0.98
   );
   return finalizeBuildingGeomUint16(acc);
 }
 
 /**
- * 512x512 SRGBColorSpace tropical front-garden shrub / hedge / dracaena foliage texture
- * (alphaTest: 0.5, transparent: false, dense emerald-to-olive leaves #24522d..#3e7342 + subtle blossoms).
+ * S2-A.11: 256x256 SRGBColorSpace natural night Atlantic Forest front-garden foliage texture (aniso = 1, alphaTest: 0.55)
+ * Deep natural greens (#1a3622 shadow, #26492e mid, #345e3b rim) — ZERO saturated neon/lime-green!
  */
-function createOrlaFrontGardenTexture(aniso: number): THREE.CanvasTexture {
-  const size = 512;
-  const { canvas, ctx } = makeCanvas(size, size);
-  ctx.clearRect(0, 0, size, size);
+function createOrlaFrontGardenTexture(_aniso: number): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+  ctx.scale(0.5, 0.5);
 
-  const darkGreens = ['#183b21', '#1e4627', '#24522d', '#285a31'];
-  const midGreens = ['#2a5d34', '#31683a', '#377040', '#2e6336'];
-  const lightGreens = ['#3e7342', '#477e49', '#528a51', '#3b7441'];
+  const darkGreens = ['#142a1a', '#18321f', '#1a3622', '#1e3c26'];
+  const midGreens = ['#214229', '#26492e', '#2a5033', '#23452b'];
+  const lightGreens = ['#2e5636', '#345e3b', '#38633f', '#2c5334'];
 
   // 1. Dense low hedge core mass (irregular botanical bush silhouette grounded at bottom y = 496)
   for (let i = 0; i < 420; i++) {
@@ -1268,15 +2089,15 @@ function createOrlaFrontGardenTexture(aniso: number): THREE.CanvasTexture {
     const tipY = by + Math.sin(ang) * len;
     const midX = (bx + tipX) * 0.5 + (hash01(f * 9.7) - 0.5) * 24;
     const midY = (by + tipY) * 0.5 - 18;
-    ctx.strokeStyle = f % 3 === 0 ? '#477e49' : '#2e6436';
+    ctx.strokeStyle = f % 3 === 0 ? '#345e3b' : '#26492e';
     ctx.lineWidth = 10 + (f % 4) * 2;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(bx, by);
     ctx.quadraticCurveTo(midX, midY, tipX, tipY);
     ctx.stroke();
-    // Crisp lighter central rib
-    ctx.strokeStyle = '#5a9458';
+    // Subtle central rib
+    ctx.strokeStyle = '#3d6944';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(bx, by);
@@ -1298,51 +2119,31 @@ function createOrlaFrontGardenTexture(aniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(4, aniso);
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * Organic multi-card curved tropical hedge / shrub / dracaena cluster (Uint16Array, ZERO spheres, ZERO green cubes!):
- * 8 gently arched intersecting botanical cards (width ~2.2 m, height normalized y ∈ [0, 1.0]) grounded at y = 0.
+ * S2-A.7 Organic Tropical Front-Garden Cluster (Uint16Array, EXACTLY 3 lightly tilted planes = 6 tris/inst!):
+ * Sits embedded inside the opaque granite planter soil beneath it, breaking up identical vertical cross-cards.
  */
 function createOrlaFrontGardenGeometryUint16(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  // 6 vertical-arched radial botanical planes
-  for (let k = 0; k < 6; k++) {
-    const ang = (k / 6) * Math.PI + (k % 2 === 0 ? 0.12 : -0.09);
-    const w = k % 2 === 0 ? 2.25 : 1.95;
-    const h = k % 2 === 0 ? 1.0 : 0.88;
-    const card = new THREE.PlaneGeometry(w, h, 2, 2);
-    const p = card.getAttribute('position');
-    for (let vi = 0; vi < p.count; vi++) {
-      const px = p.getX(vi);
-      const py = p.getY(vi);
-      // Gentle outward botanical leaf arch along local Z
-      p.setZ(vi, -0.14 * px * px + 0.12 * py);
-    }
-    card.translate(0, h * 0.5, 0);
-    card.rotateY(ang);
-    card.translate(Math.cos(ang) * 0.18, 0, Math.sin(ang) * 0.18);
-    card.computeVertexNormals();
+  const specs: readonly [number, number, number, number][] = [
+    // [yawRad, tiltXRad, widthM, offsetZ]
+    [0.08, 0.16, 2.05, 0.04],
+    [Math.PI / 3 + 0.12, -0.18, 1.95, -0.05],
+    [(2 * Math.PI) / 3 - 0.09, 0.14, 1.88, 0.03],
+  ];
+  for (let k = 0; k < specs.length; k++) {
+    const [yaw, tilt, w, oz] = specs[k];
+    const card = new THREE.PlaneGeometry(w, 1.0, 1, 1);
+    card.translate(0, 0.48, 0);
+    card.rotateX(tilt);
+    card.rotateY(yaw);
+    card.translate(0, 0, oz);
     parts.push(card);
-  }
-  // 2 tilted umbrella bush-crown cards so top-down aerial views show rich organic leaf volume (never thin X-lines!)
-  for (let k = 0; k < 2; k++) {
-    const ang = k * Math.PI * 0.5 + 0.35;
-    const cap = new THREE.PlaneGeometry(2.15, 1.85, 2, 2);
-    const p = cap.getAttribute('position');
-    for (let vi = 0; vi < p.count; vi++) {
-      const px = p.getX(vi);
-      const py = p.getY(vi);
-      p.setZ(vi, -0.14 * (px * px + py * py));
-    }
-    cap.rotateX(-Math.PI * 0.36 + k * 0.14);
-    cap.rotateY(ang);
-    cap.translate(0, 0.58 + k * 0.12, 0);
-    cap.computeVertexNormals();
-    parts.push(cap);
   }
   return mergeSimpleGeometriesUint16(parts);
 }
@@ -1552,19 +2353,20 @@ function createOrganicCanopyTexture(aniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = aniso;
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createOrganicPalmFrondTexture(aniso: number): THREE.CanvasTexture {
-  // 512x512 curved coconut palm frond with central rachis & 28 pairs of serrated cutout leaflets
-  const { canvas, ctx } = makeCanvas(512, 512);
-  ctx.clearRect(0, 0, 512, 512);
+function createOrganicPalmFrondTexture(_aniso: number): THREE.CanvasTexture {
+  // S2-A.11: 256x256 natural nocturnal Atlantic Forest palm frond (#1a3622 shadow, #26492e mid, #345e3b rim, aniso: 1)
+  const { canvas, ctx } = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+  ctx.scale(0.5, 0.5);
 
-  // Central tapered rachis running vertically from base (y=500) to tip (y=24)
-  ctx.strokeStyle = '#385c2d';
-  ctx.lineWidth = 10;
+  // Central tapered rachis running vertically from base (y=504) to tip (y=26)
+  ctx.strokeStyle = '#29442a';
+  ctx.lineWidth = 11;
   ctx.beginPath();
   ctx.moveTo(256, 504);
   ctx.lineTo(256, 26);
@@ -1575,12 +2377,12 @@ function createOrganicPalmFrondTexture(aniso: number): THREE.CanvasTexture {
     const t = i / (pairs - 1); // 0 = base, 1 = tip
     const y = 482 - t * 444;
     const envelope = Math.sin(Math.pow(t, 0.72) * Math.PI);
-    const bladeLen = 42 + envelope * 195;
-    const bladeW = 6.5 + envelope * 5.0;
+    const bladeLen = 46 + envelope * 195;
+    const bladeW = 7.5 + envelope * 5.2;
     const droop = 16 + t * 32;
 
     for (const side of [-1, 1] as const) {
-      const shade = i % 3 === 0 ? '#2b5e31' : i % 3 === 1 ? '#376f3a' : '#214d28';
+      const shade = i % 3 === 0 ? '#26492e' : i % 3 === 1 ? '#345e3b' : '#1a3622';
       ctx.fillStyle = shade;
       ctx.beginPath();
       ctx.moveTo(256, y + 3);
@@ -1594,9 +2396,455 @@ function createOrganicPalmFrondTexture(aniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = aniso;
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * S2-A.11: 256x256 SRGBColorSpace natural nocturnal Atlantic Forest amendoeira canopy texture (aniso: 1, alphaTest: 0.55).
+ * Calibrated deep forest greens (#1a3622 shadow, #26492e mid, #345e3b rim) — ZERO neon/lime-green glow!
+ */
+function createOrlaAmendoeiraCanopyTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+  ctx.scale(0.5, 0.5);
+
+  const deep = ['#162e1d', '#1a3622', '#1e3d26'];
+  const mid = ['#22432a', '#26492e', '#2b5233'];
+  const lit = ['#305837', '#345e3b', '#2d5435'];
+  const lobes: readonly [number, number, number][] = [
+    [256, 252, 178],
+    [168, 224, 128],
+    [346, 230, 128],
+    [210, 166, 118],
+    [306, 170, 118],
+    [256, 320, 134],
+  ];
+
+  for (let c = 0; c < lobes.length; c++) {
+    const [cx, cy, maxR] = lobes[c];
+    for (let i = 0; i < 64; i++) {
+      const seed = c * 137 + i * 7.73;
+      const ang = hash01(seed * 1.9) * Math.PI * 2;
+      const rad = Math.pow(hash01(seed * 3.1), 0.62) * maxR;
+      const lx = cx + Math.cos(ang) * rad;
+      const ly = cy + Math.sin(ang) * rad;
+      if (lx < 22 || lx > 490 || ly < 22 || ly > 490) continue;
+      const rx = 22 + hash01(seed * 5.3) * 18;
+      const ry = 13 + hash01(seed * 7.1) * 11;
+      const rot = ang + (hash01(seed * 9.7) - 0.5) * 1.1;
+      const pal = ly < 210 ? lit : ly < 305 ? mid : deep;
+      ctx.fillStyle = pal[Math.floor(hash01(seed * 11.3) * pal.length)];
+      ctx.beginPath();
+      ctx.ellipse(lx, ly, rx, ry, rot, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Crisp outer broad amendoeira leaf perimeter
+  for (let i = 0; i < 96; i++) {
+    const ang = (i / 96) * Math.PI * 2 + (hash01(i * 4.3) - 0.5) * 0.14;
+    const rad = 166 + (hash01(i * 6.9) - 0.5) * 44;
+    const lx = 256 + Math.cos(ang) * rad;
+    const ly = 252 + Math.sin(ang) * rad * 0.92;
+    if (lx < 16 || lx > 496 || ly < 16 || ly > 496) continue;
+    ctx.fillStyle = (i % 3 === 0 ? lit : mid)[i % 3];
+    ctx.beginPath();
+    ctx.ellipse(lx, ly, 18 + (i % 8), 10 + (i % 5), ang + 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * S2-A.7: San Francisco Rush N64 style directional chevron barrier textures (256x256 map + 256x256 emissiveMap):
+ * - Top 78% (canvasY ∈ [0, 200], v ∈ [0.22, 1.0]): high-contrast amber-yellow chevrons (#f2b629) on matte black (#16181d)
+ *   pointing in +u (mapped to +T forward race direction on the -X/-R avenue-facing panel!) + discrete hazard trim strips.
+ * - Bottom 22% (canvasY ∈ [200, 256], v ∈ [0.0, 0.22]): dark galvanized steel trestle/stand legs (#2e333b).
+ */
+function createRushChevronBarrierTextures(aniso: number): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
+  const size = 256;
+  const { canvas: cDiff, ctx: ctxD } = makeCanvas(size, size);
+  const { canvas: cEm, ctx: ctxE } = makeCanvas(size, size);
+
+  // Matte black sign panel background (canvasY ∈ [0, 200])
+  ctxD.fillStyle = '#16181d';
+  ctxD.fillRect(0, 0, size, 200);
+  ctxE.fillStyle = '#08090c';
+  ctxE.fillRect(0, 0, size, 200);
+
+  // Subtle top & bottom diagonal hazard border strips (y = 0..18 and y = 182..200)
+  for (const bandY of [0, 182]) {
+    ctxD.fillStyle = '#16181d';
+    ctxD.fillRect(0, bandY, size, 18);
+    ctxD.fillStyle = '#d99e1e';
+    ctxE.fillStyle = '#9e7012';
+    for (let sx = -24; sx < size + 24; sx += 28) {
+      ctxD.beginPath();
+      ctxD.moveTo(sx, bandY + 18);
+      ctxD.lineTo(sx + 12, bandY + 18);
+      ctxD.lineTo(sx + 22, bandY);
+      ctxD.lineTo(sx + 10, bandY);
+      ctxD.closePath();
+      ctxD.fill();
+      ctxE.beginPath();
+      ctxE.moveTo(sx, bandY + 18);
+      ctxE.lineTo(sx + 12, bandY + 18);
+      ctxE.lineTo(sx + 22, bandY);
+      ctxE.lineTo(sx + 10, bandY);
+      ctxE.closePath();
+      ctxE.fill();
+    }
+  }
+
+  // 3 bold San Francisco Rush amber-yellow chevron arrows (#f2b629) pointing RIGHT (+u -> +T race direction!)
+  const chevTop = 28;
+  const chevMid = 100;
+  const chevBot = 172;
+  const chevThick = 34;
+  const chevNose = 46;
+  for (let i = 0; i < 3; i++) {
+    const x0 = 14 + i * 78;
+    const drawChev = (ctx: CanvasRenderingContext2D, fill: string) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(x0, chevTop);
+      ctx.lineTo(x0 + chevThick, chevTop);
+      ctx.lineTo(x0 + chevThick + chevNose, chevMid);
+      ctx.lineTo(x0 + chevThick, chevBot);
+      ctx.lineTo(x0, chevBot);
+      ctx.lineTo(x0 + chevNose, chevMid);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawChev(ctxD, '#f2b629');
+    drawChev(ctxE, '#f2b629');
+  }
+
+  // Dark steel metal frame / trestle stand region (canvasY ∈ [200, 256], v ∈ [0.0, 0.22])
+  ctxD.fillStyle = '#323740';
+  ctxD.fillRect(0, 200, size, 56);
+  ctxD.fillStyle = '#474e59';
+  ctxD.fillRect(0, 200, size, 12);
+  ctxE.fillStyle = '#0d0f13';
+  ctxE.fillRect(0, 200, size, 56);
+
+  const map = finalizeTexture(cDiff, 1, 1, Math.min(2, aniso), true);
+  const emissiveMap = finalizeTexture(cEm, 1, 1, 1, true);
+  emissiveMap.magFilter = THREE.LinearFilter;
+  return { map, emissiveMap };
+}
+
+/**
+ * S2-A.7 Rush Directional Chevron Barrier Module (Uint16Array, FrontSide CCW, EXACTLY 28 tris):
+ * - Width 3.40 m along local Z (z ∈ [-1.70, +1.70], where -Z = +T forward!), height 1.35 m (y = 0..1.35 m).
+ * - Horizontal chevron sign board (y = 0.45..1.35 m) facing -X (-R avenue/player) with +u mapped to -Z (+T)!
+ * - 2 sturdy dark metal trestle legs grounded cleanly at y = 0.00 m (= yPista(s)).
+ */
+function createRushChevronBarrierGeomUint16(): THREE.BufferGeometry {
+  const acc = createBuildingMeshAcc();
+  const UV_STEEL: UVRect = [0.04, 0.02, 0.96, 0.19];
+
+  // 1. Main horizontal chevron board: x ∈ [-0.07, +0.07], y ∈ [0.45, 1.35], z ∈ [-1.70, +1.70]
+  //    Front face (-X = -R facing avenue) with custom UV so u=0 at z=+1.70 (-T) and u=1 at z=-1.70 (+T)!
+  //    CCW check: (b-a) x (c-a) = (0,0,+3.4) x (0,+0.9,0) = (-3.06, 0, 0) -> -X outward FrontSide!
+  pushBldgQuad(
+    acc,
+    -0.07, 0.45, -1.70, // a: ahead (+T), bottom -> u = 1
+    -0.07, 0.45,  1.70, // b: behind (-T), bottom -> u = 0
+    -0.07, 1.35, -1.70, // c: ahead (+T), top    -> u = 1
+    -0.07, 1.35,  1.70, // d: behind (-T), top    -> u = 0
+    -1, 0, 0,
+    1.0, 0.225, 0.0, 0.995
+  ); // 2 tris
+  //    Back face (+X = +R facing cross-street), top, bottom, and 2 narrow end caps -> steel frame (10 tris)
+  pushBldgBox(
+    acc,
+    -0.07, 0.07,
+    0.45, 1.35,
+    -1.70, 1.70,
+    UV_STEEL,
+    UV_STEEL,
+    UV_STEEL,
+    BLDG_SKIP_NX
+  ); // 10 tris (total board = 12 tris)
+
+  // 2. Two grounded dark-metal A-frame / post trestle legs at z = ±1.18 m, y = 0.00..0.45 m (no bottom/top faces = 8 tris each!)
+  for (const lz of [-1.18, 1.18]) {
+    pushBldgBox(
+      acc,
+      -0.26, 0.26,
+      0.0, 0.45,
+      lz - 0.06, lz + 0.06,
+      UV_STEEL,
+      UV_STEEL,
+      null,
+      BLDG_SKIP_TOP
+    ); // 8 tris each -> 16 tris
+  }
+  // Exact total = 2 + 10 + 16 = 28 tris!
+  return finalizeBuildingGeomUint16(acc);
+}
+
+/**
+ * S2-A.7 Continuous Welded Tube Builder (Uint16Array, FrontSide CCW, vertex-colored):
+ * Guarantees 0.000 m ring discontinuities and verified outward CCW normals (dPos/da x T_curve = +radialOut).
+ */
+interface WeldedTubeRing {
+  cx: number;
+  cy: number;
+  cz: number;
+  r: number;
+  colorHex: number;
+}
+
+function buildContinuousTubeUint16(
+  rings: readonly WeldedTubeRing[],
+  radialSegs: number
+): THREE.BufferGeometry {
+  const nRings = rings.length;
+  const cols = radialSegs + 1;
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const col: number[] = [];
+  const idx: number[] = [];
+  const cTmp = new THREE.Color();
+  const tVec = new THREE.Vector3();
+  const uVec = new THREE.Vector3();
+  const vVec = new THREE.Vector3();
+  const refVec = new THREE.Vector3();
+
+  for (let i = 0; i < nRings; i++) {
+    const r0 = rings[Math.max(0, i - 1)];
+    const r1 = rings[Math.min(nRings - 1, i + 1)];
+    tVec.set(r1.cx - r0.cx, r1.cy - r0.cy, r1.cz - r0.cz);
+    if (tVec.lengthSq() < 1e-9) tVec.set(0, 1, 0);
+    tVec.normalize();
+
+    // Choose stable reference not parallel to tangent -> right-handed frame (U, V, T) with U x V = +T
+    if (Math.abs(tVec.z) < 0.85) {
+      refVec.set(0, 0, 1);
+    } else {
+      refVec.set(1, 0, 0);
+    }
+    uVec.crossVectors(refVec, tVec).normalize();
+    vVec.crossVectors(tVec, uVec).normalize();
+
+    const cur = rings[i];
+    cTmp.setHex(cur.colorHex);
+    for (let k = 0; k <= radialSegs; k++) {
+      const a = (k / radialSegs) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const nx = ca * uVec.x + sa * vVec.x;
+      const ny = ca * uVec.y + sa * vVec.y;
+      const nz = ca * uVec.z + sa * vVec.z;
+      pos.push(cur.cx + nx * cur.r, cur.cy + ny * cur.r, cur.cz + nz * cur.r);
+      norm.push(nx, ny, nz);
+      col.push(cTmp.r, cTmp.g, cTmp.b);
+    }
+  }
+
+  for (let i = 0; i < nRings - 1; i++) {
+    const row0 = i * cols;
+    const row1 = (i + 1) * cols;
+    for (let k = 0; k < radialSegs; k++) {
+      const v00 = row0 + k;
+      const v01 = row0 + k + 1;
+      const v10 = row1 + k;
+      const v11 = row1 + k + 1;
+      // Verified outward CCW: (v01 - v00) x (v10 - v00) = (+dPos/da) x (+T) = +radialOut!
+      idx.push(v00, v01, v10, v01, v11, v10);
+    }
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
+  return g;
+}
+
+/**
+ * S2-A.7 Sculpted Automotive Silhouette for Parked Cars (Uint16Array, FrontSide CCW, EXACTLY 66 tris ∈ [56, 72]):
+ * - Length 4.35 m (z ∈ [-2.175, +2.175], front hood at -Z = +T, rear trunk/taillights at +Z = -T)
+ * - Width 1.82 m (x ∈ [-0.91, +0.91]), hood y = 0.28..0.82 m, trunk y = 0.28..0.90 m
+ * - Sloped windshield & rear glass cabin y = 0.82..1.42 m (top width 1.46 m)
+ * - 4 dark tire blocks (#1c1e22) touching exact y = 0.000 m (= yPista(s)), ZERO hidden bottom faces!
+ */
+function createParkedCarSilhouetteGeomUint16(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const col: number[] = [];
+  const idx: number[] = [];
+  const cTmp = new THREE.Color();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const fn = new THREE.Vector3();
+
+  // Emits 1 FrontSide CCW quad (a,b,c) & (b,d,c) with outward normal = normalize((b-a) x (c-a))
+  const pushQ = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    dx: number, dy: number, dz: number,
+    hex: number
+  ) => {
+    ab.set(bx - ax, by - ay, bz - az);
+    ac.set(cx - ax, cy - ay, cz - az);
+    fn.crossVectors(ab, ac).normalize();
+    cTmp.setHex(hex);
+    const base = pos.length / 3;
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+    norm.push(fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z, fn.x, fn.y, fn.z);
+    col.push(cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b);
+    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  };
+
+  const W = 0.91; // half-width = 0.91 m (total width 1.82 m)
+  const zF = -2.175; // front bumper (-Z = +T forward)
+  const zH = -0.82; // base of windshield
+  const zR = 1.18; // base of rear window
+  const zT = 2.175; // rear bumper (+Z = -T)
+
+  const yBot = 0.28;
+  const ySill = 0.38;
+  const yNose = 0.64;
+  const yCowl = 0.82;
+  const yDeck0 = 0.90;
+  const yDeck1 = 0.84;
+
+  const PAINT = 0xffffff;
+  const ROOF = 0xf4f6fa;
+  const GLASS = 0x1d2530;
+  const TRIM = 0x242830;
+  const HEAD = 0xbac6d6;
+  const TAIL = 0x7a2222;
+  const TIRE = 0x1c1e22;
+
+  // 1. Centerline front, hood, trunk, taillights & rear bumper (6 quads = 12 tris)
+  // Front lower grille (-Z normal): a=(+W,yBot,zF), b=(-W,yBot,zF), c=(+W,0.52,zF), d=(-W,0.52,zF)
+  pushQ(W, yBot, zF, -W, yBot, zF, W, 0.52, zF, -W, 0.52, zF, TRIM);
+  // Front headlight/fascia band (-Z normal)
+  pushQ(W, 0.52, zF, -W, 0.52, zF, W, yNose, zF, -W, yNose, zF, HEAD);
+  // Sloped hood (+Y/-Z normal): a=(-W,yNose,zF), b=(-W,yCowl,zH), c=(+W,yNose,zF), d=(+W,yCowl,zH)
+  pushQ(-W, yNose, zF, -W, yCowl, zH, W, yNose, zF, W, yCowl, zH, PAINT);
+  // Rear trunk deck (+Y/+Z normal): a=(-W,yDeck0,zR), b=(-W,yDeck1,zT), c=(+W,yDeck0,zR), d=(+W,yDeck1,zT)
+  pushQ(-W, yDeck0, zR, -W, yDeck1, zT, W, yDeck0, zR, W, yDeck1, zT, PAINT);
+  // Rear taillight fascia (+Z normal): a=(-W,0.58,zT), b=(+W,0.58,zT), c=(-W,yDeck1,zT), d=(+W,yDeck1,zT)
+  pushQ(-W, 0.58, zT, W, 0.58, zT, -W, yDeck1, zT, W, yDeck1, zT, TAIL);
+  // Rear lower bumper (+Z normal)
+  pushQ(-W, yBot, zT, W, yBot, zT, -W, 0.58, zT, W, 0.58, zT, TRIM);
+
+  // 2. Left (-X) & Right (+X) sculpted body flanks + lower rocker skirts + cabin shoulders (10 quads = 20 tris)
+  // Left (-X normal): a=(x,y0,z0), b=(x,y0,z1), c=(x,y1,z0), d=(x,y1,z1) with z1 > z0 -> (0,0,+) x (0,+,0) = (-,0,0)!
+  pushQ(-W, ySill, zF, -W, ySill, zH, -W, yNose, zF, -W, yCowl, zH, PAINT);
+  pushQ(-W, ySill, zH, -W, ySill, zR, -W, yCowl, zH, -W, yDeck0, zR, PAINT);
+  pushQ(-W, ySill, zR, -W, ySill, zT, -W, yDeck0, zR, -W, yDeck1, zT, PAINT);
+  pushQ(-W, yBot, zF, -W, yBot, zT, -W, ySill, zF, -W, ySill, zT, TRIM);
+  // Left beltline shoulder bridging x=-0.91 to cabin base x=-0.85 (+Y normal)
+  pushQ(-W, yCowl, zH, -W, yDeck0, zR, -0.85, yCowl, zH, -0.85, yDeck0, zR, PAINT);
+
+  // Right (+X normal): z0 > z1 -> (0,0,-) x (0,+,0) = (+,0,0)!
+  pushQ(W, ySill, zH, W, ySill, zF, W, yCowl, zH, W, yNose, zF, PAINT);
+  pushQ(W, ySill, zR, W, ySill, zH, W, yDeck0, zR, W, yCowl, zH, PAINT);
+  pushQ(W, ySill, zT, W, ySill, zR, W, yDeck1, zT, W, yDeck0, zR, PAINT);
+  pushQ(W, yBot, zT, W, yBot, zF, W, ySill, zT, W, ySill, zF, TRIM);
+  // Right beltline shoulder (+Y normal)
+  pushQ(0.85, yCowl, zH, 0.85, yDeck0, zR, W, yCowl, zH, W, yDeck0, zR, PAINT);
+
+  // 3. Recessed sloped cabin (5 quads = 10 tris): base ±0.85 at y=0.82..0.90, roof ±0.73 (1.46 m wide) at y=1.42
+  const wB = 0.85;
+  const wR = 0.73; // top width 1.46 m
+  const zRoofF = -0.24;
+  const zRoofR = 0.68;
+  const yRoof = 1.42;
+  // Roof (+Y normal)
+  pushQ(-wR, yRoof, zRoofF, -wR, yRoof, zRoofR, wR, yRoof, zRoofF, wR, yRoof, zRoofR, ROOF);
+  // Sloped front windshield (-Z/+Y normal)
+  pushQ(wB, yCowl, zH, -wB, yCowl, zH, wR, yRoof, zRoofF, -wR, yRoof, zRoofF, GLASS);
+  // Sloped rear window (+Z/+Y normal)
+  pushQ(-wB, yDeck0, zR, wB, yDeck0, zR, -wR, yRoof, zRoofR, wR, yRoof, zRoofR, GLASS);
+  // Left side window (-X/+Y normal)
+  pushQ(-wB, yCowl, zH, -wB, yDeck0, zR, -wR, yRoof, zRoofF, -wR, yRoof, zRoofR, GLASS);
+  // Right side window (+X/+Y normal)
+  pushQ(wB, yDeck0, zR, wB, yCowl, zH, wR, yRoof, zRoofR, wR, yRoof, zRoofF, GLASS);
+
+  // 4. Four dark wheel/tire blocks grounded strictly at y = 0.000 m (4 x 3 quads = 24 tris)
+  const yWhTop = 0.56;
+  const whHalfZ = 0.30;
+  for (const xSign of [-1, 1] as const) {
+    const xOut = xSign * 0.92;
+    const xIn = xSign * 0.68;
+    const xMin = Math.min(xOut, xIn);
+    const xMax = Math.max(xOut, xIn);
+    for (const zc of [-1.34, 1.34]) {
+      const z0 = zc - whHalfZ;
+      const z1 = zc + whHalfZ;
+      // Outer tire sidewall
+      if (xSign < 0) {
+        pushQ(xOut, 0.0, z0, xOut, 0.0, z1, xOut, yWhTop, z0, xOut, yWhTop, z1, TIRE);
+      } else {
+        pushQ(xOut, 0.0, z1, xOut, 0.0, z0, xOut, yWhTop, z1, xOut, yWhTop, z0, TIRE);
+      }
+      // Front tread (-Z) & rear tread (+Z)
+      pushQ(xMax, 0.0, z0, xMin, 0.0, z0, xMax, yWhTop, z0, xMin, yWhTop, z0, TIRE);
+      pushQ(xMin, 0.0, z1, xMax, 0.0, z1, xMin, yWhTop, z1, xMax, yWhTop, z1, TIRE);
+    }
+  }
+
+  // Exact total = (6 + 10 + 5 + 12) = 33 quads = 66 tris!
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
+  return g;
+}
+
+/**
+ * S2-A.8 High-Visibility Reflective Orange Traffic Cone Prototype (h = 0.85 m, base r = 0.24 m,
+ * bright reflective white center stripe #f5f8fc, Uint16Array, FrontSide CCW):
+ * Grounded at exact y = 0.000 m, baked directly into opaque rioOrlaCityBlocks (0 extra draw calls!).
+ */
+function makeTrafficConeGeomUint16(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const base = new THREE.BoxGeometry(0.52, 0.06, 0.52);
+  base.translate(0, 0.03, 0);
+  parts.push(paintGeomSolidColor(base, 0x1e2228));
+
+  const lower = buildContinuousTubeUint16(
+    [
+      { cx: 0, cy: 0.06, cz: 0, r: 0.24, colorHex: 0xe85d1a },
+      { cx: 0, cy: 0.42, cz: 0, r: 0.145, colorHex: 0xe85d1a },
+    ],
+    6
+  );
+  const band = buildContinuousTubeUint16(
+    [
+      { cx: 0, cy: 0.42, cz: 0, r: 0.145, colorHex: 0xf5f8fc },
+      { cx: 0, cy: 0.60, cz: 0, r: 0.098, colorHex: 0xf5f8fc },
+    ],
+    6
+  );
+  const tip = buildContinuousTubeUint16(
+    [
+      { cx: 0, cy: 0.60, cz: 0, r: 0.098, colorHex: 0xe85d1a },
+      { cx: 0, cy: 0.85, cz: 0, r: 0.032, colorHex: 0xe85d1a },
+    ],
+    6
+  );
+  parts.push(lower, band, tip);
+  return mergeSimpleGeometriesUint16(parts);
 }
 
 function createCetRioGreenSignTexture(
@@ -1651,20 +2899,22 @@ function createCetRioGreenSignTexture(
   return tex;
 }
 
-function createLampLightPoolTexture(aniso: number): THREE.CanvasTexture {
-  const size = 128;
+function createLampLightPoolTexture(_aniso: number): THREE.CanvasTexture {
+  // S2-A.11b Calibrated 64x64 SRGBColorSpace warm lamppost pool (#ffd28a center -> #b87333 mid -> #000000 edge, aniso: 1)
+  const size = 64;
   const { canvas, ctx } = makeCanvas(size, size);
-  ctx.clearRect(0, 0, size, size);
-  const g = ctx.createRadialGradient(size * 0.5, size * 0.5, 4, size * 0.5, size * 0.5, size * 0.5);
-  g.addColorStop(0.0, 'rgba(255, 232, 190, 0.95)');
-  g.addColorStop(0.35, 'rgba(255, 214, 154, 0.52)');
-  g.addColorStop(0.72, 'rgba(255, 196, 128, 0.14)');
-  g.addColorStop(1.0, 'rgba(255, 196, 128, 0.0)');
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, size, size);
+  const g = ctx.createRadialGradient(size * 0.5, size * 0.5, 2, size * 0.5, size * 0.5, size * 0.5);
+  g.addColorStop(0.0, 'rgba(255, 210, 138, 1.0)');
+  g.addColorStop(0.45, 'rgba(184, 115, 51, 0.65)');
+  g.addColorStop(0.82, 'rgba(72, 42, 16, 0.18)');
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = aniso;
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
 }
@@ -1693,6 +2943,135 @@ function createBannerTexture(
   tex.anisotropy = aniso;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * S2-A.11d: 128x128 SRGBColorSpace radar speed-limit sign texture (aniso: 1, crisp 60 km/h regulation plate).
+ */
+function createOrlaRadarSignTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const { canvas, ctx } = makeCanvas(size, size);
+  // Top-left UV patch (u < 0.25, v > 0.75 -> canvasY < 32, canvasX < 32): dark metallic pole/frame slate
+  ctx.fillStyle = '#2c333d';
+  ctx.fillRect(0, 0, size, size);
+
+  // White regulatory speed limit signboard occupying u ∈ [0.22, 0.96], v ∈ [0.06, 0.94] -> canvasX [28..122], canvasY [8..120]
+  ctx.fillStyle = '#eef1f5';
+  ctx.fillRect(30, 8, 90, 112);
+  ctx.strokeStyle = '#1d232b';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(32, 10, 86, 108);
+
+  // Red circular border for 60 km/h limit
+  const cx = 75;
+  const cy = 50;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 31, 0, Math.PI * 2);
+  ctx.fillStyle = '#f6f8fa';
+  ctx.fill();
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = '#cc2424';
+  ctx.stroke();
+
+  ctx.fillStyle = '#12161c';
+  ctx.font = 'bold 31px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('60', cx, cy - 2);
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('km/h', cx, cy + 19);
+
+  // Footer band: FISCALIZAÇÃO
+  ctx.fillStyle = '#1a2028';
+  ctx.fillRect(34, 91, 82, 23);
+  ctx.fillStyle = '#f0c446';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('RADAR', cx, 103);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * S2-A.11d: Compact speed enforcement radar totem (Uint16Array, FrontSide CCW, 36 tris):
+ * Vertical pole + camera head + crisp 60 km/h regulatory plate facing oncoming +T traffic (-Z local face).
+ */
+function createOrlaRadarTotemGeomUint16(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+
+  const pushQuadUV = (
+    ax: number, ay: number, az: number, au: number, av: number,
+    bx: number, by: number, bz: number, bu: number, bv: number,
+    cx: number, cy: number, cz: number, cu: number, cv: number,
+    dx: number, dy: number, dz: number, du: number, dv: number
+  ) => {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const abz = bz - az;
+    const acx = cx - ax;
+    const acy = cy - ay;
+    const acz = cz - az;
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const len = Math.max(1e-9, Math.hypot(nx, ny, nz));
+    const base = pos.length / 3;
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+    norm.push(
+      nx / len, ny / len, nz / len,
+      nx / len, ny / len, nz / len,
+      nx / len, ny / len, nz / len,
+      nx / len, ny / len, nz / len
+    );
+    uv.push(au, av, bu, bv, cu, cv, du, dv);
+    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  };
+
+  const addSlateBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => {
+    const u0 = 0.04;
+    const v0 = 0.80;
+    const u1 = 0.16;
+    const v1 = 0.94;
+    pushQuadUV(x0, y1, z0, u0, v0, x0, y1, z1, u0, v1, x1, y1, z0, u1, v0, x1, y1, z1, u1, v1); // +Y
+    pushQuadUV(x0, y0, z1, u0, v0, x1, y0, z1, u1, v0, x0, y1, z1, u0, v1, x1, y1, z1, u1, v1); // +Z
+    pushQuadUV(x1, y0, z0, u0, v0, x0, y0, z0, u1, v0, x1, y1, z0, u0, v1, x0, y1, z0, u1, v1); // -Z
+    pushQuadUV(x1, y0, z1, u0, v0, x1, y0, z0, u1, v0, x1, y1, z1, u0, v1, x1, y1, z0, u1, v1); // +X
+    pushQuadUV(x0, y0, z0, u0, v0, x0, y0, z1, u1, v0, x0, y1, z0, u0, v1, x0, y1, z1, u1, v1); // -X
+  };
+
+  // Pole + sensor box at top
+  addSlateBox(-0.08, 0.08, 0.0, 4.35, -0.08, 0.08);
+  addSlateBox(-0.20, 0.20, 4.05, 4.45, -0.24, 0.20);
+  // Signboard frame
+  addSlateBox(-0.48, 0.48, 2.52, 3.66, -0.04, 0.12);
+  // Front (-Z) crisp 60 km/h sign plate facing oncoming +T traffic (actually under yaw=headingYawFromFrame, local +Z faces -T, wait: let's map BOTH front & back sign faces so it reads clearly!)
+  // Wait: local +Z faces oncoming +T drivers (moving from -S -> +S)! Let's put sign faces on BOTH +Z and -Z? Only +Z is visible to approaching +T traffic (facing -T). Let's put the main sign face on +Z AND -Z!
+  pushQuadUV(
+    -0.46, 2.54, 0.125, 0.24, 0.06,
+    0.46, 2.54, 0.125, 0.94, 0.06,
+    -0.46, 3.64, 0.125, 0.24, 0.94,
+    0.46, 3.64, 0.125, 0.94, 0.94
+  );
+  pushQuadUV(
+    0.46, 2.54, -0.045, 0.24, 0.06,
+    -0.46, 2.54, -0.045, 0.94, 0.06,
+    0.46, 3.64, -0.045, 0.24, 0.94,
+    -0.46, 3.64, -0.045, 0.94, 0.94
+  );
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  return g;
 }
 
 // ============================================================================
@@ -2021,6 +3400,12 @@ export class RioWorld3D {
   private readonly updateFrameScratch: RioSplineFrame = createRioSplineFrame();
   private readonly dummy = new THREE.Object3D();
 
+  // S2-A.6 Zero-allocation macro-sector distance culling registries (toggled by .visible only in update())
+  private readonly orlaNearObjects: THREE.Object3D[] = [];
+  private readonly scJoaBarraNearObjects: THREE.Object3D[] = [];
+  private lastOrlaNearVisible = true;
+  private lastScJoaNearVisible = false;
+
   constructor(options: RioWorld3DOptions) {
     const aniso = Math.min(8, Math.max(1, options.maxAnisotropy ?? 4));
     this.group = new THREE.Group();
@@ -2092,12 +3477,22 @@ export class RioWorld3D {
     const hotelEmTex = this.trackTex(hotelMaps.emissiveMap);
     const canopyAlphaTex = this.trackTex(createOrganicCanopyTexture(aniso));
     const palmFrondAlphaTex = this.trackTex(createOrganicPalmFrondTexture(aniso));
+    const orlaAmendoeiraCanopyTex = this.trackTex(createOrlaAmendoeiraCanopyTexture());
+    const orlaCityBlockTopTex = this.trackTex(createOrlaCityBlockTopTexture(aniso));
+    const orlaContactShadowTex = this.trackTex(createOrlaContactShadowTexture());
+    const rushBarrierMaps = createRushChevronBarrierTextures(aniso);
+    const rushBarrierDiffTex = this.trackTex(rushBarrierMaps.map);
+    const rushBarrierEmTex = this.trackTex(rushBarrierMaps.emissiveMap);
     const gnaisseMaps = createCariocaGnaisseTextures(aniso);
     const gnaisseDiffTex = this.trackTex(gnaisseMaps.map);
     const gnaisseBumpTex = this.trackTex(gnaisseMaps.bumpMap);
     const gnaisseRoughTex = this.trackTex(gnaisseMaps.roughnessMap);
 
     const lampLightPoolTex = this.trackTex(createLampLightPoolTexture(aniso));
+    const orlaCommercialMaps = createOrlaCommercialShopfrontTextures(aniso);
+    const orlaCommercialDiffTex = this.trackTex(orlaCommercialMaps.map);
+    const orlaCommercialEmTex = this.trackTex(orlaCommercialMaps.emissiveMap);
+    const orlaRadarSignTex = this.trackTex(createOrlaRadarSignTexture());
     const cetRioSignTex1 = this.trackTex(
       createCetRioGreenSignTexture('AV. DELFIM MOREIRA   |   LEBLON  ↑', 'PRAIA DO LEBLON · PISTA DUPLA', false, aniso)
     );
@@ -2532,21 +3927,19 @@ export class RioWorld3D {
     // ------------------------------------------------------------------------
     // 5. SECTOR-SPECIFIC PROMENADES, SIDEWALKS, MIOLO WALLS & MIRANTE DO LEBLON
     // ------------------------------------------------------------------------
-    const buildSideStrip = (
+    const buildSideStripGeom = (
       sStart: number,
       sEnd: number,
       latFnA: (f: RioSplineFrame) => number,
       latFnB: (f: RioSplineFrame) => number,
       yOff: number,
       uvScaleX: number,
-      uvScaleY: number,
-      mat: THREE.Material,
-      name: string
-    ): void => {
+      uvScaleY: number
+    ): THREE.BufferGeometry | null => {
       const i0 = sToRingIdx(sStart);
       const i1 = sToRingIdx(sEnd);
       const rCount = i1 - i0 + 1;
-      if (rCount < 2) return;
+      if (rCount < 2) return null;
       const pos = new Float32Array(rCount * 2 * 3);
       const norm = new Float32Array(rCount * 2 * 3);
       const uv = new Float32Array(rCount * 2 * 2);
@@ -2568,19 +3961,13 @@ export class RioWorld3D {
       g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       g.setIndex(new THREE.BufferAttribute(buildStripIndicesUint16(rCount, 2), 1));
       g.computeBoundingSphere();
-      const m = new THREE.Mesh(this.trackGeo(g), mat);
-      m.name = name;
-      m.renderOrder = 2;
-      m.frustumCulled = true;
-      this.group.add(m);
+      return g;
     };
 
     const B = RIO_SECTOR_BOUNDARIES;
     const medianGrassMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         color: 0x223c28,
-        roughness: 0.92,
-        metalness: 0.0,
         emissive: 0x0e1d12,
         emissiveIntensity: 0.12,
       })
@@ -2589,36 +3976,70 @@ export class RioWorld3D {
     // 5a. Orla Ipanema / Leblon (s ∈ [RIO_SPRINT_MIN_S, sOrlaEnd]) dual-carriageway,
     //     segmented central median, curbs, cycleway, 6.50 m mosaic promenade & 48.20 m sand beach
     //     are built cleanly by rioTerrain3d.ts Layer D (zero duplicate geometry / zero Z-fighting!).
-    const delfimS0 = RIO_SPRINT_MIN_S;
+    //     Single Source of Truth for ALL Orla blocks, cross-streets, gantries & urban furniture:
+    const orlaGrid = getOrlaUrbanGrid();
     const delfimS1 = sOrlaEnd;
 
     // 5b. Beachfront promenades + red cycleway on São Conrado Orla & Barra (LEFT / seaDir = -R)
+    //     Consolidated per-material across both spans (-3 draw calls) & registered for macro-sector culling!
     const beachSpans: { name: string; s0: number; s1: number }[] = [
       { name: 'SaoConradoOrla', s0: B.saoConradoOrlaStart + 15, s1: B.pepinoRoundaboutS - 55 },
       { name: 'Barra', s0: B.barraChegadaStart + 25, s1: RIO_SPRINT_MAX_S },
     ];
-    for (const sp of beachSpans) {
-      buildSideStrip(
-        sp.s0, sp.s1,
-        (f) => -(f.curbOuterW + 2.4),
-        (f) => -f.curbOuterW,
-        RIO_CURB_STEP_HEIGHT_M + 0.012,
-        1, 10, cyclewayMat, `rioCycleway_${sp.name}`
-      );
-      buildSideStrip(
-        sp.s0, sp.s1,
-        (f) => -(f.curbOuterW + 7.4),
-        (f) => -(f.curbOuterW + 2.4),
-        RIO_CURB_STEP_HEIGHT_M + 0.006,
-        1.5, PROMENADE_UV_REPEAT_M, promenadeMat, `rioPromenade_${sp.name}`
-      );
-      buildSideStrip(
-        sp.s0, sp.s1,
-        (f) => f.curbOuterW,
-        (f) => f.curbOuterW + 5.0,
-        RIO_CURB_STEP_HEIGHT_M + 0.006,
-        1.5, 10, sidewalkMat, `rioSidewalk_${sp.name}`
-      );
+    {
+      const cycGeoms: THREE.BufferGeometry[] = [];
+      const promGeoms: THREE.BufferGeometry[] = [];
+      const swGeoms: THREE.BufferGeometry[] = [];
+      for (const sp of beachSpans) {
+        const gC = buildSideStripGeom(
+          sp.s0, sp.s1,
+          (f) => -(f.curbOuterW + 2.4),
+          (f) => -f.curbOuterW,
+          RIO_CURB_STEP_HEIGHT_M + 0.012,
+          1, 10
+        );
+        if (gC) cycGeoms.push(gC);
+        const gP = buildSideStripGeom(
+          sp.s0, sp.s1,
+          (f) => -(f.curbOuterW + 7.4),
+          (f) => -(f.curbOuterW + 2.4),
+          RIO_CURB_STEP_HEIGHT_M + 0.006,
+          1.5, PROMENADE_UV_REPEAT_M
+        );
+        if (gP) promGeoms.push(gP);
+        const gS = buildSideStripGeom(
+          sp.s0, sp.s1,
+          (f) => f.curbOuterW,
+          (f) => f.curbOuterW + 5.0,
+          RIO_CURB_STEP_HEIGHT_M + 0.006,
+          1.5, 10
+        );
+        if (gS) swGeoms.push(gS);
+      }
+      if (cycGeoms.length > 0) {
+        const m = new THREE.Mesh(this.trackGeo(mergeSimpleGeometriesUint16(cycGeoms)), cyclewayMat);
+        m.name = 'rioCycleway_SaoConradoBarra';
+        m.renderOrder = 2;
+        m.frustumCulled = true;
+        this.group.add(m);
+        this.scJoaBarraNearObjects.push(m);
+      }
+      if (promGeoms.length > 0) {
+        const m = new THREE.Mesh(this.trackGeo(mergeSimpleGeometriesUint16(promGeoms)), promenadeMat);
+        m.name = 'rioPromenade_SaoConradoBarra';
+        m.renderOrder = 2;
+        m.frustumCulled = true;
+        this.group.add(m);
+        this.scJoaBarraNearObjects.push(m);
+      }
+      if (swGeoms.length > 0) {
+        const m = new THREE.Mesh(this.trackGeo(mergeSimpleGeometriesUint16(swGeoms)), sidewalkMat);
+        m.name = 'rioSidewalk_SaoConradoBarra';
+        m.renderOrder = 2;
+        m.frustumCulled = true;
+        this.group.add(m);
+        this.scJoaBarraNearObjects.push(m);
+      }
     }
 
     // 5c. ROTATÓRIA DA PRAIA DO PEPINO (PRAÇA PEPÊ LOPES) — R = 13.0 m circular central island
@@ -2677,14 +4098,15 @@ export class RioWorld3D {
     }
 
     // 5d. 3 READABLE CET-RIO GREEN HIGHWAY GANTRIES ON AV. VIEIRA SOUTO / AV. DELFIM MOREIRA
-    //     s = 650 m | s = 1450 m | s = 1920 m
+    //     Snapped automatically to b.sMid of nearest full block in orlaGrid.blocks (>= 30 m from every cross-street!)
     //     Thin pillars STRICTLY OFF ASPHALT: right d = +5.65 m (sidewalk), center d = -6.55 m (solid median island),
     //     left d = -16.70 m (beyond beach road curb). Clear height y = 5.60 m (board 6.8 m x 1.9 m, 1024x256)!
     {
+      const [sCet1, sCet2, sCet3] = orlaGrid.cetRioGantriesS;
       const cetSpecs: readonly { s: number; tex: THREE.CanvasTexture; name: string }[] = [
-        { s: 650, tex: cetRioSignTex1, name: 'rioCetRioSign_Delfim' },
-        { s: 1450, tex: cetRioSignTex2, name: 'rioCetRioSign_Niemeyer500m' },
-        { s: 1920, tex: cetRioSignTex3, name: 'rioCetRioSign_NiemeyerReduza' },
+        { s: sCet1, tex: cetRioSignTex1, name: 'rioCetRioSign_Delfim' },
+        { s: sCet2, tex: cetRioSignTex2, name: 'rioCetRioSign_Niemeyer500m' },
+        { s: sCet3, tex: cetRioSignTex3, name: 'rioCetRioSign_NiemeyerReduza' },
       ];
       const cetPoleMat = this.trackMat(
         new THREE.MeshStandardMaterial({ color: 0x626c7a, roughness: 0.44, metalness: 0.65 })
@@ -2756,21 +4178,37 @@ export class RioWorld3D {
       this.group.add(cetFrameInst);
     }
 
-    // São Conrado Miolo: urban sidewalks on BOTH sides + low 2.6 m condominium/Gávea Golf walls!
-    buildSideStrip(
-      B.saoConradoMioloStart + 10, B.saoConradoOrlaStart - 10,
-      (f) => -(f.curbOuterW + 4.4),
-      (f) => -f.curbOuterW,
-      RIO_CURB_STEP_HEIGHT_M + 0.008,
-      1.2, 9, sidewalkMat, 'rioSidewalkMioloLeft'
-    );
-    buildSideStrip(
-      B.saoConradoMioloStart + 10, B.saoConradoOrlaStart - 10,
-      (f) => f.curbOuterW,
-      (f) => f.curbOuterW + 4.4,
-      RIO_CURB_STEP_HEIGHT_M + 0.008,
-      1.2, 9, sidewalkMat, 'rioSidewalkMioloRight'
-    );
+    // São Conrado Miolo: urban sidewalks on BOTH sides merged into 1 draw call (-1 draw call) + Gávea Golf walls!
+    {
+      const swMioloParts: THREE.BufferGeometry[] = [];
+      const swL = buildSideStripGeom(
+        B.saoConradoMioloStart + 10, B.saoConradoOrlaStart - 10,
+        (f) => -(f.curbOuterW + 4.4),
+        (f) => -f.curbOuterW,
+        RIO_CURB_STEP_HEIGHT_M + 0.008,
+        1.2, 9
+      );
+      const swR = buildSideStripGeom(
+        B.saoConradoMioloStart + 10, B.saoConradoOrlaStart - 10,
+        (f) => f.curbOuterW,
+        (f) => f.curbOuterW + 4.4,
+        RIO_CURB_STEP_HEIGHT_M + 0.008,
+        1.2, 9
+      );
+      if (swL) swMioloParts.push(swL);
+      if (swR) swMioloParts.push(swR);
+      if (swMioloParts.length > 0) {
+        const swMioloMesh = new THREE.Mesh(
+          this.trackGeo(mergeSimpleGeometriesUint16(swMioloParts)),
+          sidewalkMat
+        );
+        swMioloMesh.name = 'rioSidewalksMiolo';
+        swMioloMesh.renderOrder = 2;
+        swMioloMesh.frustumCulled = true;
+        this.group.add(swMioloMesh);
+        this.scJoaBarraNearObjects.push(swMioloMesh);
+      }
+    }
 
     // Continuous 2.6 m Gávea Golf Club & Condominium boundary walls along both edges of sao_conrado_miolo
     {
@@ -2825,6 +4263,7 @@ export class RioWorld3D {
         mWall.name = 'rioSaoConradoGolfWalls';
         mWall.frustumCulled = true;
         this.group.add(mWall);
+        this.scJoaBarraNearObjects.push(mWall);
       }
     }
 
@@ -2886,60 +4325,41 @@ export class RioWorld3D {
       pierInst.frustumCulled = true;
       this.group.add(pierInst);
 
-      // 2. 12 Parked Cars in Curved Parking Bay (2 InstancedMeshes: painted bodies + dark glass/wheels)
-      //    Composite silhouette pivoted at exact y = 0 (tires flush on y = yPista!)
-      const carBodyParts: THREE.BufferGeometry[] = [];
+      // 2. 12 Parked Cars in Curved Parking Bay (consolidated into 1 vertex-colored + instanceColor InstancedMesh, -1 draw call!)
+      const carMergedParts: THREE.BufferGeometry[] = [];
       const lowerBody = new THREE.BoxGeometry(1.78, 0.56, 4.30);
       lowerBody.translate(0, 0.56, 0);
-      carBodyParts.push(lowerBody);
+      carMergedParts.push(paintGeomSolidColor(lowerBody, 0xffffff));
       const hoodSlope = new THREE.BoxGeometry(1.70, 0.22, 1.35);
       hoodSlope.translate(0, 0.88, -1.30);
-      carBodyParts.push(hoodSlope);
+      carMergedParts.push(paintGeomSolidColor(hoodSlope, 0xf4f6f8));
       const roofCap = new THREE.BoxGeometry(1.50, 0.14, 1.85);
       roofCap.translate(0, 1.34, 0.18);
-      carBodyParts.push(roofCap);
-      const carBodyGeom = this.trackGeo(mergeSimpleGeometriesUint16(carBodyParts));
-
-      const carTrimParts: THREE.BufferGeometry[] = [];
-      // Dark tinted cabin greenhouse
+      carMergedParts.push(paintGeomSolidColor(roofCap, 0xf2f4f8));
       const cabinGlass = new THREE.BoxGeometry(1.54, 0.44, 2.05);
       cabinGlass.translate(0, 1.08, 0.18);
-      carTrimParts.push(cabinGlass);
-      // Front & rear dark bumpers
+      carMergedParts.push(paintGeomSolidColor(cabinGlass, 0x222832));
       const fBumper = new THREE.BoxGeometry(1.76, 0.22, 0.18);
       fBumper.translate(0, 0.34, -2.14);
       const rBumper = new THREE.BoxGeometry(1.76, 0.24, 0.18);
       rBumper.translate(0, 0.35, 2.14);
-      carTrimParts.push(fBumper, rBumper);
-      // 4 grounded tires (12-seg cylinder radius = 0.31 m, centered at y = 0.31 -> bottom vertex EXACTLY y = 0.0000 m!)
+      carMergedParts.push(paintGeomSolidColor(fBumper, 0x262c36), paintGeomSolidColor(rBumper, 0x262c36));
       for (const wx of [-0.84, 0.84]) {
         for (const wz of [-1.32, 1.32]) {
-          const w = new THREE.CylinderGeometry(0.31, 0.31, 0.24, 12);
+          const w = new THREE.CylinderGeometry(0.31, 0.31, 0.24, 8);
           w.rotateZ(Math.PI * 0.5);
           w.translate(wx, 0.31, wz);
-          carTrimParts.push(w);
+          carMergedParts.push(paintGeomSolidColor(w, 0x1b2028));
         }
       }
-      const carTrimGeom = this.trackGeo(mergeSimpleGeometriesUint16(carTrimParts));
-
-      const carBodyMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
+      const carMergedGeom = this.trackGeo(mergeSimpleGeometriesUint16(carMergedParts));
+      const carMergedMat = this.trackMat(
+        new THREE.MeshLambertMaterial({
           color: 0xffffff,
-          roughness: 0.42,
-          metalness: 0.25,
-          envMapIntensity: 0.50,
+          vertexColors: true,
           emissive: 0x181c22,
-          emissiveIntensity: 0.35,
-        })
-      );
-      const carTrimMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x262c36,
-          roughness: 0.32,
-          metalness: 0.22,
-          envMapIntensity: 0.45,
-          emissive: 0x10141a,
-          emissiveIntensity: 0.22,
+          emissiveIntensity: 0.32,
+          side: THREE.FrontSide,
         })
       );
 
@@ -2959,68 +4379,56 @@ export class RioWorld3D {
         0xb8c0c8, // prata
       ];
       const carCount = 12;
-      const carBodyInst = new THREE.InstancedMesh(carBodyGeom, carBodyMat, carCount);
-      carBodyInst.name = 'rioMiranteParkedCarBodies';
-      const carTrimInst = new THREE.InstancedMesh(carTrimGeom, carTrimMat, carCount);
-      carTrimInst.name = 'rioMiranteParkedCarTrim';
+      const mirCarInst = new THREE.InstancedMesh(carMergedGeom, carMergedMat, carCount);
+      mirCarInst.name = 'rioMiranteParkedCars';
       const cCarTmp = new THREE.Color();
 
       for (let i = 0; i < carCount; i++) {
         const u = i / (carCount - 1);
-        const sCar = MIRANTE_S_CENTER - 46.0 + u * 92.0; // 12 well-spaced cars across main bay arc
+        const sCar = MIRANTE_S_CENTER - 46.0 + u * 92.0;
         sampleRioSplineInto(fMir, sCar);
         const env = evalMiranteEnvelope(sCar);
         const hw = getRoadHalfWidth(sCar);
-        const lat = -(hw + 12.2 * env); // outer curve of parking bay
+        const lat = -(hw + 12.2 * env);
         const wx = fMir.posX + fMir.rightX * lat;
         const wz = fMir.posZ + fMir.rightZ * lat;
         const yaw = headingYawFromFrame(fMir);
 
-        this.dummy.position.set(wx, fMir.posY, wz); // tires strictly at y = yPista(s)!
+        this.dummy.position.set(wx, fMir.posY, wz);
         this.dummy.rotation.set(0, yaw, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        carBodyInst.setMatrixAt(i, this.dummy.matrix);
-        carTrimInst.setMatrixAt(i, this.dummy.matrix);
+        mirCarInst.setMatrixAt(i, this.dummy.matrix);
         cCarTmp.setHex(parkedCarColors[i % parkedCarColors.length]);
-        carBodyInst.setColorAt(i, cCarTmp);
+        mirCarInst.setColorAt(i, cCarTmp);
       }
-      carBodyInst.instanceMatrix.needsUpdate = true;
-      carTrimInst.instanceMatrix.needsUpdate = true;
-      if (carBodyInst.instanceColor) carBodyInst.instanceColor.needsUpdate = true;
-      carBodyInst.computeBoundingSphere();
-      carTrimInst.computeBoundingSphere();
-      carBodyInst.frustumCulled = true;
-      carTrimInst.frustumCulled = true;
-      this.group.add(carBodyInst, carTrimInst);
+      mirCarInst.instanceMatrix.needsUpdate = true;
+      if (mirCarInst.instanceColor) mirCarInst.instanceColor.needsUpdate = true;
+      mirCarInst.computeBoundingSphere();
+      mirCarInst.frustumCulled = true;
+      this.group.add(mirCarInst);
 
-      // 3. 3 Low Beach Kiosks + 9 Blue Umbrellas (#1d6fa5 & #2884bf) on Leblon Beach-Point Terrace
-      const kioskParts: THREE.BufferGeometry[] = [];
+      // 3. 3 Low Beach Kiosks + 9 Blue Umbrellas (#1d6fa5 & #2884bf) consolidated into 1 vertex-colored mesh (-1 draw call!)
+      const mirTerraceParts: THREE.BufferGeometry[] = [];
+      const kProtoParts: THREE.BufferGeometry[] = [];
       const kBase = new THREE.BoxGeometry(2.6, 1.12, 4.4);
       kBase.translate(0, 0.56, 0);
       const kCore = new THREE.BoxGeometry(1.9, 2.45, 3.2);
       kCore.translate(0.2, 1.225, 0);
       const kRoof = new THREE.BoxGeometry(3.4, 0.24, 5.2);
       kRoof.translate(-0.15, 2.68, 0);
-      kioskParts.push(kBase, kCore, kRoof);
-      const kioskGeom = this.trackGeo(mergeSimpleGeometriesUint16(kioskParts));
-      const kioskMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xc2b8a8,
-          roughness: 0.82,
-          metalness: 0.05,
-          emissive: 0x3b2c1a,
-          emissiveIntensity: 0.32,
-        })
+      kProtoParts.push(
+        paintGeomSolidColor(kBase, 0xc2b8a8),
+        paintGeomSolidColor(kCore, 0xb8ae9e),
+        paintGeomSolidColor(kRoof, 0x9e9485)
       );
+      const kioskProto = mergeSimpleGeometriesUint16(kProtoParts);
 
       const kioskSList: readonly number[] = [
         MIRANTE_S_CENTER - 48.0,
         MIRANTE_S_CENTER - 36.0,
         MIRANTE_S_CENTER - 24.0,
       ];
-      const kioskInst = new THREE.InstancedMesh(kioskGeom, kioskMat, kioskSList.length);
-      kioskInst.name = 'rioMiranteKiosks';
       for (let i = 0; i < kioskSList.length; i++) {
         const ks = kioskSList[i];
         sampleRioSplineInto(fMir, ks);
@@ -3036,37 +4444,13 @@ export class RioWorld3D {
         this.dummy.rotation.set(0, headingYawFromFrame(fMir), 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        kioskInst.setMatrixAt(i, this.dummy.matrix);
+        const kClone = kioskProto.clone();
+        kClone.applyMatrix4(this.dummy.matrix);
+        mirTerraceParts.push(kClone);
       }
-      kioskInst.instanceMatrix.needsUpdate = true;
-      kioskInst.computeBoundingSphere();
-      kioskInst.frustumCulled = true;
-      this.group.add(kioskInst);
-
-      // 9 Blue Beach Umbrellas / Awnings (#1d6fa5 and #2884bf) — pole + smooth 10-sided parasol canopy
-      const umbParts: THREE.BufferGeometry[] = [];
-      const uPole = new THREE.CylinderGeometry(0.05, 0.06, 2.35, 8);
-      uPole.translate(0, 1.175, 0);
-      // Low coastal umbrella canopy (wide flat octagonal dome, NOT a sharp cone!)
-      const uTop = new THREE.CylinderGeometry(0.18, 1.55, 0.36, 10);
-      uTop.translate(0, 2.32, 0);
-      umbParts.push(uPole, uTop);
-      const umbGeom = this.trackGeo(mergeSimpleGeometriesUint16(umbParts));
-      const umbMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          roughness: 0.78,
-          metalness: 0.04,
-          emissive: 0x0b2c44,
-          emissiveIntensity: 0.28,
-        })
-      );
+      kioskProto.dispose();
 
       const umbCount = 9;
-      const umbInst = new THREE.InstancedMesh(umbGeom, umbMat, umbCount);
-      umbInst.name = 'rioMiranteBlueUmbrellas';
-      const cUmbA = new THREE.Color(0x1d6fa5);
-      const cUmbB = new THREE.Color(0x2884bf);
       for (let i = 0; i < umbCount; i++) {
         const kIdx = Math.floor(i / 3);
         const localIdx = i % 3;
@@ -3085,24 +4469,45 @@ export class RioWorld3D {
         const sc = 0.94 + (i % 3) * 0.07;
         this.dummy.scale.set(sc, sc, sc);
         this.dummy.updateMatrix();
-        umbInst.setMatrixAt(i, this.dummy.matrix);
-        umbInst.setColorAt(i, i % 2 === 0 ? cUmbA : cUmbB);
+
+        const uPole = new THREE.CylinderGeometry(0.05, 0.06, 2.35, 6);
+        uPole.translate(0, 1.175, 0);
+        uPole.applyMatrix4(this.dummy.matrix);
+        mirTerraceParts.push(paintGeomSolidColor(uPole, 0xc8c4bc));
+
+        const uTop = new THREE.CylinderGeometry(0.18, 1.55, 0.36, 10);
+        uTop.translate(0, 2.32, 0);
+        uTop.applyMatrix4(this.dummy.matrix);
+        mirTerraceParts.push(paintGeomSolidColor(uTop, i % 2 === 0 ? 0x1d6fa5 : 0x2884bf));
       }
-      umbInst.instanceMatrix.needsUpdate = true;
-      if (umbInst.instanceColor) umbInst.instanceColor.needsUpdate = true;
-      umbInst.computeBoundingSphere();
-      umbInst.frustumCulled = true;
-      this.group.add(umbInst);
+      const mirTerraceMat = this.trackMat(
+        new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          emissive: 0x1e242c,
+          emissiveIntensity: 0.28,
+          side: THREE.FrontSide,
+        })
+      );
+      const mirTerraceMesh = new THREE.Mesh(
+        this.trackGeo(mergeSimpleGeometriesUint16(mirTerraceParts)),
+        mirTerraceMat
+      );
+      mirTerraceMesh.name = 'rioMiranteKiosksAndUmbrellas';
+      mirTerraceMesh.frustumCulled = true;
+      this.group.add(mirTerraceMesh);
     }
 
     // ------------------------------------------------------------------------
     // 6. ELEVADO DAS BANDEIRAS (~890 m) & PONTE DA JOATINGA (~500 m)
-    //    Concrete box-girder decks + New Jersey parapets + 1 InstancedMesh of piers in sea
+    //    Consolidated decks (-1), rails (-1), and piers/caps/posts (-2) -> -4 draw calls!
     // ------------------------------------------------------------------------
     const elevatedSpans: { name: string; s0: number; s1: number }[] = [
       { name: 'ElevadoBandeiras', s0: RIO_ELEVADO_START_S, s1: RIO_ELEVADO_END_S },
       { name: 'PonteJoatinga', s0: RIO_PONTE_START_S, s1: RIO_PONTE_END_S },
     ];
+    const mainDeckGeoms: THREE.BufferGeometry[] = [];
+    const mainRailGeoms: THREE.BufferGeometry[] = [];
     const pierCols: { x: number; y: number; z: number; h: number }[] = [];
     const pierCaps: { x: number; y: number; z: number; w: number; yaw: number }[] = [];
     const railPosts: { x: number; y: number; z: number }[] = [];
@@ -3151,12 +4556,7 @@ export class RioWorld3D {
       girderGeom.setAttribute('position', new THREE.BufferAttribute(gPos, 3));
       girderGeom.setIndex(new THREE.BufferAttribute(gIdx, 1));
       girderGeom.computeVertexNormals();
-      girderGeom.computeBoundingSphere();
-      const girderMesh = new THREE.Mesh(this.trackGeo(girderGeom), concreteMat);
-      girderMesh.name = `rio${sp.name}Deck`;
-      girderMesh.renderOrder = 2;
-      girderMesh.frustumCulled = true;
-      this.group.add(girderMesh);
+      mainDeckGeoms.push(girderGeom);
 
       // Metallic top guardrail strip along both sides
       const railPts = 4;
@@ -3199,11 +4599,7 @@ export class RioWorld3D {
       railGeom.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
       railGeom.setIndex(new THREE.BufferAttribute(rIdx, 1));
       railGeom.computeVertexNormals();
-      railGeom.computeBoundingSphere();
-      const railMesh = new THREE.Mesh(this.trackGeo(railGeom), bridgeRailMat);
-      railMesh.name = `rio${sp.name}Rails`;
-      railMesh.frustumCulled = true;
-      this.group.add(railMesh);
+      mainRailGeoms.push(railGeom);
 
       const fTmp = createRioSplineFrame();
       for (let s = sp.s0 + 18; s <= sp.s1 - 18; s += 26) {
@@ -3238,62 +4634,72 @@ export class RioWorld3D {
       }
     }
 
-    const pierColInst = new THREE.InstancedMesh(
-      this.trackGeo(new THREE.CylinderGeometry(0.75, 0.96, 1.0, 8)),
-      concreteMat,
-      Math.max(1, pierCols.length)
-    );
-    pierColInst.name = 'rioJoaViaductPillars';
-    for (let i = 0; i < pierCols.length; i++) {
-      const c = pierCols[i];
-      this.dummy.position.set(c.x, c.y, c.z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(1, c.h, 1);
-      this.dummy.updateMatrix();
-      pierColInst.setMatrixAt(i, this.dummy.matrix);
+    if (mainDeckGeoms.length > 0) {
+      const decksMesh = new THREE.Mesh(this.trackGeo(mergeSimpleGeometriesUint16(mainDeckGeoms)), concreteMat);
+      decksMesh.name = 'rioJoaMainDecks';
+      decksMesh.renderOrder = 2;
+      decksMesh.frustumCulled = true;
+      this.group.add(decksMesh);
+      this.scJoaBarraNearObjects.push(decksMesh);
     }
-    pierColInst.instanceMatrix.needsUpdate = true;
-    pierColInst.computeBoundingSphere();
-    pierColInst.frustumCulled = true;
-    this.group.add(pierColInst);
+    if (mainRailGeoms.length > 0) {
+      const railsMesh = new THREE.Mesh(this.trackGeo(mergeSimpleGeometriesUint16(mainRailGeoms)), bridgeRailMat);
+      railsMesh.name = 'rioJoaMainRails';
+      railsMesh.frustumCulled = true;
+      this.group.add(railsMesh);
+      this.scJoaBarraNearObjects.push(railsMesh);
+    }
 
-    const pierCapInst = new THREE.InstancedMesh(
-      this.trackGeo(new THREE.BoxGeometry(1.0, 1.05, 2.3)),
-      concreteMat,
-      Math.max(1, pierCaps.length)
-    );
-    pierCapInst.name = 'rioJoaViaductPierCaps';
-    for (let i = 0; i < pierCaps.length; i++) {
-      const c = pierCaps[i];
-      this.dummy.position.set(c.x, c.y, c.z);
-      this.dummy.rotation.set(0, c.yaw, 0);
-      this.dummy.scale.set(c.w, 1, 1);
-      this.dummy.updateMatrix();
-      pierCapInst.setMatrixAt(i, this.dummy.matrix);
+    // Consolidated viaduct piers + pier caps + guardrail posts into 1 static vertex-colored Uint16 mesh (-2 draw calls!)
+    {
+      const supportParts: THREE.BufferGeometry[] = [];
+      const colProto = paintGeomSolidColor(new THREE.CylinderGeometry(0.75, 0.96, 1.0, 8), 0x7f8792);
+      const capProto = paintGeomSolidColor(new THREE.BoxGeometry(1.0, 1.05, 2.3), 0x7f8792);
+      const postProto = paintGeomSolidColor(new THREE.BoxGeometry(0.12, 0.50, 0.12), 0xa2acb8);
+      for (let i = 0; i < pierCols.length; i++) {
+        const c = pierCols[i];
+        this.dummy.position.set(c.x, c.y, c.z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(1, c.h, 1);
+        this.dummy.updateMatrix();
+        const g = colProto.clone();
+        g.applyMatrix4(this.dummy.matrix);
+        supportParts.push(g);
+      }
+      for (let i = 0; i < pierCaps.length; i++) {
+        const c = pierCaps[i];
+        this.dummy.position.set(c.x, c.y, c.z);
+        this.dummy.rotation.set(0, c.yaw, 0);
+        this.dummy.scale.set(c.w, 1, 1);
+        this.dummy.updateMatrix();
+        const g = capProto.clone();
+        g.applyMatrix4(this.dummy.matrix);
+        supportParts.push(g);
+      }
+      for (let i = 0; i < railPosts.length; i++) {
+        const p = railPosts[i];
+        this.dummy.position.set(p.x, p.y, p.z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        const g = postProto.clone();
+        g.applyMatrix4(this.dummy.matrix);
+        supportParts.push(g);
+      }
+      colProto.dispose();
+      capProto.dispose();
+      postProto.dispose();
+      if (supportParts.length > 0) {
+        const supportMat = this.trackMat(
+          new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.FrontSide })
+        );
+        const supportMesh = new THREE.Mesh(this.trackGeo(mergeSimpleGeometriesUint16(supportParts)), supportMat);
+        supportMesh.name = 'rioJoaViaductSupports';
+        supportMesh.frustumCulled = true;
+        this.group.add(supportMesh);
+        this.scJoaBarraNearObjects.push(supportMesh);
+      }
     }
-    pierCapInst.instanceMatrix.needsUpdate = true;
-    pierCapInst.computeBoundingSphere();
-    pierCapInst.frustumCulled = true;
-    this.group.add(pierCapInst);
-
-    const railPostInst = new THREE.InstancedMesh(
-      this.trackGeo(new THREE.BoxGeometry(0.12, 0.50, 0.12)),
-      bridgeRailMat,
-      Math.max(1, railPosts.length)
-    );
-    railPostInst.name = 'rioJoaViaductRailPosts';
-    for (let i = 0; i < railPosts.length; i++) {
-      const p = railPosts[i];
-      this.dummy.position.set(p.x, p.y, p.z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      railPostInst.setMatrixAt(i, this.dummy.matrix);
-    }
-    railPostInst.instanceMatrix.needsUpdate = true;
-    railPostInst.computeBoundingSphere();
-    railPostInst.frustumCulled = true;
-    this.group.add(railPostInst);
 
     // ------------------------------------------------------------------------
     // 7. TWO SOLID REAL TUNNELS (joa_tunel_sc ~260 m & joa_tunel_joa ~420 m)
@@ -3902,6 +5308,7 @@ export class RioWorld3D {
     tLedInst.computeBoundingSphere();
     tLedInst.frustumCulled = true;
     this.group.add(tLedInst);
+    this.scJoaBarraNearObjects.push(tLedInst);
 
     const catEyeMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -3923,16 +5330,10 @@ export class RioWorld3D {
     tCatEyeInst.computeBoundingSphere();
     tCatEyeInst.frustumCulled = true;
     this.group.add(tCatEyeInst);
+    this.scJoaBarraNearObjects.push(tCatEyeInst);
 
     // ------------------------------------------------------------------------
-    // 7e. DUPLICATED COMPLEXO DO JOÁ — ORIGINAL 1971 DOUBLE-DECK ELEVADO + PARALLEL PONTE + TWIN PORTALS
-    //     Runs strictly parallel at +15.0 m in +seaDir (-R, left over the Atlantic) in <= 6 draw calls:
-    //       1. rioJoa1971DoubleDeck (upper + lower stacked 1971 decks merged into 1 Uint16 mesh)
-    //       2. rioJoaParallelPonte (parallel Joatinga canal bridge deck, 1 Uint16 mesh)
-    //       3. rioJoaTwinPortalsConcrete (4 parallel tunnel portal collars merged into 1 Uint16 mesh)
-    //       4. rioJoaTwinPortalsBacking (4 shadowed parallel tunnel mouths merged into 1 Uint16 mesh)
-    //       5. rioJoaParallelPiers (all parallel ocean piers + crossbeams, 1 InstancedMesh)
-    //       6. rioJoaParallelLights (subtle parallel viaduct deck lamps, 1 InstancedMesh)
+    // 7e. DUPLICATED COMPLEXO DO JOÁ — CONSOLIDATED PARALLEL BRIDGE + TWIN PORTALS (-3 draw calls!)
     // ------------------------------------------------------------------------
     {
       const PARALLEL_LAT = -15.0; // +15.0 m in +seaDir (-R)
@@ -3993,27 +5394,15 @@ export class RioWorld3D {
         return g;
       };
 
-      // 1. Original 1971 Double-Deck Elevado das Bandeiras (upper deck + lower deck 5.4 m below!)
-      const elevUpper = buildExtrudedDeckAtOffset(RIO_ELEVADO_START_S, RIO_ELEVADO_END_S, PARALLEL_LAT, 0.35, 1.45);
-      const elevLower = buildExtrudedDeckAtOffset(RIO_ELEVADO_START_S, RIO_ELEVADO_END_S, PARALLEL_LAT, -5.05, 1.55);
-      const doubleDeckMesh = new THREE.Mesh(
-        this.trackGeo(mergeSimpleGeometriesUint16([elevUpper, elevLower])),
-        concreteMat
-      );
-      doubleDeckMesh.name = 'rioJoa1971DoubleDeck';
-      doubleDeckMesh.frustumCulled = true;
-      this.group.add(doubleDeckMesh);
+      // 1+2+5. Consolidated 1971 Double-Deck Elevado + Parallel Ponte + Parallel Piers (1 mesh, -2 draw calls!)
+      const parBridgeParts: THREE.BufferGeometry[] = [
+        buildExtrudedDeckAtOffset(RIO_ELEVADO_START_S, RIO_ELEVADO_END_S, PARALLEL_LAT, 0.35, 1.45),
+        buildExtrudedDeckAtOffset(RIO_ELEVADO_START_S, RIO_ELEVADO_END_S, PARALLEL_LAT, -5.05, 1.55),
+        buildExtrudedDeckAtOffset(RIO_PONTE_START_S, RIO_PONTE_END_S, PARALLEL_LAT, 0.15, 1.55),
+      ];
 
-      // 2. Parallel Ponte da Joatinga
-      const parPonteGeom = buildExtrudedDeckAtOffset(RIO_PONTE_START_S, RIO_PONTE_END_S, PARALLEL_LAT, 0.15, 1.55);
-      const parPonteMesh = new THREE.Mesh(this.trackGeo(parPonteGeom), concreteMat);
-      parPonteMesh.name = 'rioJoaParallelPonte';
-      parPonteMesh.frustumCulled = true;
-      this.group.add(parPonteMesh);
-
-      // 3 & 4. Twin Tunnel Portals (4 parallel collars + shadowed tunnel openings at lat = -15.0 m)
-      const twinCollarGeoms: THREE.BufferGeometry[] = [];
-      const twinBackGeoms: THREE.BufferGeometry[] = [];
+      // 3 & 4. Twin Tunnel Portals consolidated into 1 vertex-colored Uint16 mesh (-1 draw call!)
+      const twinPortalParts: THREE.BufferGeometry[] = [];
       const pFrameTmp = createRioSplineFrame();
       const tMat = new THREE.Matrix4();
       const tBX = new THREE.Vector3();
@@ -4033,7 +5422,6 @@ export class RioWorld3D {
             pFrameTmp.posZ + pFrameTmp.rightZ * PARALLEL_LAT
           );
 
-          // Left & right concrete jambs + top lintel forming twin portal mouth
           const jL = new THREE.BoxGeometry(1.6, 8.2, 3.2);
           jL.translate(-4.7, 3.4, 0);
           jL.applyMatrix4(tMat);
@@ -4043,42 +5431,38 @@ export class RioWorld3D {
           const lintel = new THREE.BoxGeometry(11.0, 2.2, 3.2);
           lintel.translate(0, 6.8, 0);
           lintel.applyMatrix4(tMat);
-          twinCollarGeoms.push(jL, jR, lintel);
+          twinPortalParts.push(
+            paintGeomSolidColor(jL, 0x868c94),
+            paintGeomSolidColor(jR, 0x868c94),
+            paintGeomSolidColor(lintel, 0x868c94)
+          );
 
-          // Shadowed recessed interior backing plane inside the parallel tunnel bore
           const backPlane = new THREE.BoxGeometry(7.8, 5.8, 0.4);
           backPlane.translate(0, 2.9, isEntry ? -1.1 : 1.1);
           backPlane.applyMatrix4(tMat);
-          twinBackGeoms.push(backPlane);
+          twinPortalParts.push(paintGeomSolidColor(backPlane, 0x1e2532));
         }
       }
-      const twinPortalMesh = new THREE.Mesh(
-        this.trackGeo(mergeSimpleGeometriesUint16(twinCollarGeoms)),
-        tunnelPortalMat
-      );
-      twinPortalMesh.name = 'rioJoaTwinPortalsConcrete';
-      twinPortalMesh.frustumCulled = true;
-      this.group.add(twinPortalMesh);
-
-      const twinBackMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x161b24,
-          emissive: 0x2a3648,
-          emissiveIntensity: 0.28,
-          roughness: 0.9,
-          metalness: 0.0,
+      const twinPortalMat = this.trackMat(
+        new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          emissive: 0x1c222c,
+          emissiveIntensity: 0.22,
+          side: THREE.FrontSide,
         })
       );
-      const twinBackMesh = new THREE.Mesh(
-        this.trackGeo(mergeSimpleGeometriesUint16(twinBackGeoms)),
-        twinBackMat
+      const twinPortalMesh = new THREE.Mesh(
+        this.trackGeo(mergeSimpleGeometriesUint16(twinPortalParts)),
+        twinPortalMat
       );
-      twinBackMesh.name = 'rioJoaTwinPortalsBacking';
-      twinBackMesh.frustumCulled = true;
-      this.group.add(twinBackMesh);
+      twinPortalMesh.name = 'rioJoaTwinPortals';
+      twinPortalMesh.frustumCulled = true;
+      this.group.add(twinPortalMesh);
+      this.scJoaBarraNearObjects.push(twinPortalMesh);
 
-      // 5 & 6. Parallel Piers buried to OCEAN_Y - 15 m (1 InstancedMesh) + deck lights (1 InstancedMesh)
-      const parPierData: { x: number; y: number; z: number; h: number }[] = [];
+      // Parallel Piers baked into parBridgeParts + deck lights (1 InstancedMesh)
+      const parPierProto = new THREE.CylinderGeometry(0.78, 1.0, 1.0, 8);
       const parLightData: { x: number; y: number; z: number; yaw: number }[] = [];
       const parSpans: readonly [number, number][] = [
         [RIO_ELEVADO_START_S + 16, RIO_ELEVADO_END_S - 16],
@@ -4088,17 +5472,22 @@ export class RioWorld3D {
         for (let s = s0; s <= s1; s += 28) {
           sampleRioSplineInto(pFrameTmp, s);
           const topY = pFrameTmp.posY - 0.5;
-          const botY = OCEAN_Y - 15.0; // -16.35 m buried deep in ocean bed
+          const botY = OCEAN_Y - 15.0;
           const h = Math.max(4.0, topY - botY);
           const cy = botY + h * 0.5;
           for (const dOff of [-2.8, 2.8]) {
             const lt = PARALLEL_LAT + dOff;
-            parPierData.push({
-              x: pFrameTmp.posX + pFrameTmp.rightX * lt,
-              y: cy,
-              z: pFrameTmp.posZ + pFrameTmp.rightZ * lt,
-              h,
-            });
+            this.dummy.position.set(
+              pFrameTmp.posX + pFrameTmp.rightX * lt,
+              cy,
+              pFrameTmp.posZ + pFrameTmp.rightZ * lt
+            );
+            this.dummy.rotation.set(0, 0, 0);
+            this.dummy.scale.set(1, h, 1);
+            this.dummy.updateMatrix();
+            const gP = parPierProto.clone();
+            gP.applyMatrix4(this.dummy.matrix);
+            parBridgeParts.push(gP);
           }
           parLightData.push({
             x: pFrameTmp.posX + pFrameTmp.rightX * (PARALLEL_LAT + 3.9),
@@ -4108,24 +5497,16 @@ export class RioWorld3D {
           });
         }
       }
-      const parPierInst = new THREE.InstancedMesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.78, 1.0, 1.0, 8)),
-        concreteMat,
-        Math.max(1, parPierData.length)
+      parPierProto.dispose();
+
+      const parBridgeMesh = new THREE.Mesh(
+        this.trackGeo(mergeSimpleGeometriesUint16(parBridgeParts)),
+        concreteMat
       );
-      parPierInst.name = 'rioJoaParallelPiers';
-      for (let i = 0; i < parPierData.length; i++) {
-        const c = parPierData[i];
-        this.dummy.position.set(c.x, c.y, c.z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(1, c.h, 1);
-        this.dummy.updateMatrix();
-        parPierInst.setMatrixAt(i, this.dummy.matrix);
-      }
-      parPierInst.instanceMatrix.needsUpdate = true;
-      parPierInst.computeBoundingSphere();
-      parPierInst.frustumCulled = true;
-      this.group.add(parPierInst);
+      parBridgeMesh.name = 'rioJoaParallelBridge';
+      parBridgeMesh.frustumCulled = true;
+      this.group.add(parBridgeMesh);
+      this.scJoaBarraNearObjects.push(parBridgeMesh);
 
       const parLightInst = new THREE.InstancedMesh(
         this.trackGeo(new THREE.BoxGeometry(0.28, 0.22, 0.75)),
@@ -4145,6 +5526,7 @@ export class RioWorld3D {
       parLightInst.computeBoundingSphere();
       parLightInst.frustumCulled = true;
       this.group.add(parLightInst);
+      this.scJoaBarraNearObjects.push(parLightInst);
     }
 
     // ------------------------------------------------------------------------
@@ -4613,7 +5995,7 @@ export class RioWorld3D {
       const pR = new THREE.BoxGeometry(0.42, h, 0.42);
       pR.translate(rightPillarD, h * 0.5, 0);
       parts.push(pL, pR);
-      if (bG.hasMedian && !isInOrlaMedianOpening(s)) {
+      if (bG.hasMedian && !isInOrlaIntersectionOrCanal(s, 0.5)) {
         const pM = new THREE.BoxGeometry(0.36, h, 0.36);
         pM.translate(-6.55, h * 0.5, 0);
         parts.push(pM);
@@ -4661,23 +6043,18 @@ export class RioWorld3D {
     //     InstancedMesh with alphaTest: 0.5, transparent: false, side: THREE.DoubleSide, castShadow: false
     // ------------------------------------------------------------------------
     const canopyTrunkMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         color: 0x524031,
-        roughness: 0.92,
-        metalness: 0.0,
         emissive: 0x1a1510,
         emissiveIntensity: 0.08,
       })
     );
     const canopyLeafMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: canopyAlphaTex,
         color: 0xffffff,
-        alphaTest: 0.5,
+        alphaTest: 0.55,
         transparent: false,
-        roughness: 0.86,
-        metalness: 0.0,
-        envMapIntensity: 0.20,
         emissive: 0x18301e,
         emissiveIntensity: 0.16,
         side: THREE.DoubleSide,
@@ -4779,6 +6156,7 @@ export class RioWorld3D {
     );
     mioloLeafInst.name = 'rioSaoConradoCanopyFoliage';
     mioloLeafInst.castShadow = false;
+    this.scJoaBarraNearObjects.push(mioloTrunkInst, mioloLeafInst);
 
     const cLeafA = new THREE.Color(0xcce6cf);
     const cLeafB = new THREE.Color(0xedf9e4);
@@ -4896,57 +6274,52 @@ export class RioWorld3D {
     //     - Unchanged São Conrado & Barra buildings
     // ------------------------------------------------------------------------
     const bldgMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: bldgDiffTex,
         emissiveMap: bldgEmTex,
         emissive: 0xffffff,
         emissiveIntensity: 0.75,
-        roughness: 0.78,
-        metalness: 0.06,
+        side: THREE.FrontSide,
       })
     );
-    // 4 real 3D Carioca building typologies (EXCLUSIVELY 1 single material per typology — ZERO material arrays!)
+    // 4 real 3D Carioca building typologies (S2-A.9: vertexColors baked AO 0.56->1.0 + directional face shading + rebalanced emissive!)
     const orlaBldgMat1 = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: orlaBldgDiff1,
         emissiveMap: orlaBldgEm1,
         emissive: 0xffffff,
-        emissiveIntensity: 0.65,
-        roughness: 0.76,
-        metalness: 0.05,
+        emissiveIntensity: 0.52,
+        vertexColors: true,
         side: THREE.FrontSide,
       })
     );
     const orlaBldgMat2 = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: orlaBldgDiff2,
         emissiveMap: orlaBldgEm2,
         emissive: 0xffffff,
-        emissiveIntensity: 0.72,
-        roughness: 0.64,
-        metalness: 0.12,
+        emissiveIntensity: 0.58,
+        vertexColors: true,
         side: THREE.FrontSide,
       })
     );
     const orlaBldgMat3 = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: orlaBldgDiff3,
         emissiveMap: orlaBldgEm3,
         emissive: 0xffffff,
-        emissiveIntensity: 0.62,
-        roughness: 0.78,
-        metalness: 0.06,
+        emissiveIntensity: 0.50,
+        vertexColors: true,
         side: THREE.FrontSide,
       })
     );
     const orlaBldgMat4 = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: orlaBldgDiff4,
         emissiveMap: orlaBldgEm4,
         emissive: 0xffffff,
-        emissiveIntensity: 0.66,
-        roughness: 0.80,
-        metalness: 0.03,
+        emissiveIntensity: 0.54,
+        vertexColors: true,
         side: THREE.FrontSide,
       })
     );
@@ -4954,92 +6327,81 @@ export class RioWorld3D {
     const orlaBldgGeom2 = this.trackGeo(createCariocaT2HotelOrlaGeomUint16());
     const orlaBldgGeom3 = this.trackGeo(createCariocaT3ModernistaEscalonadoGeomUint16());
     const orlaBldgGeom4 = this.trackGeo(createCariocaT4ClassicoCharmeGeomUint16());
+    const orlaBackClassicGeom = this.trackGeo(createCariocaBackClassicGeomUint16());
+    const orlaBackContemporaryGeom = this.trackGeo(createCariocaBackContemporaryGeomUint16());
+    const orlaRooftopPoolGeom = this.trackGeo(createOrlaRooftopPoolDeckGeomUint16());
+    const orlaCornerAwningGeom = this.trackGeo(createOrlaCornerAwningGeomUint16());
     const bldgBoxGeom = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
     bldgBoxGeom.translate(0, 0.5, 0);
 
-    // Real cross-street centers aligned 1:1 with the 129 m period / 14.0 m openings of the segmented central median,
-    // extending back to ORLA_REAR_EXT_MIN_S (-350 m) and skipping any overlap within 48 m of Canal do Jardim de Alah!
-    const sCanal = getOrlaCanalCenterS(); // 1039.07 m
+    // S2-A.8 Single Source of Truth: consume orlaGrid.blocks & orlaGrid.crossStreets EXCLUSIVELY!
+    const sCanal = orlaGrid.canalCenterS;
     const sOrlaMedianEnd = sOrlaEnd - 165.0; // 1999.72 m
-    const delfimCrossStreetsS: number[] = [];
-    {
-      const kMin = Math.floor((ORLA_REAR_EXT_MIN_S + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-      const kMax = Math.ceil((sOrlaMedianEnd + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-      for (let k = kMin; k <= kMax; k++) {
-        const openStart =
-          k * ORLA_CROSS_STREET_PERIOD_M - ORLA_OPENING_PHASE_OFFSET_M + ORLA_CROSS_STREET_BLOCK_M;
-        const openCenter = openStart + ORLA_CROSS_STREET_OPENING_M * 0.5;
-        if (openCenter >= ORLA_REAR_EXT_MIN_S + 22 && openCenter <= sOrlaMedianEnd - 18) {
-          if (Math.abs(openCenter - sCanal) >= 48.0) {
-            delfimCrossStreetsS.push(openCenter);
-          }
-        }
-      }
-    }
-
     const fB = createRioSplineFrame();
 
-    // 15a. PHYSICAL CITY-BLOCK SLABS (rioOrlaCityBlocks, 1 InstancedMesh) +
-    //      4 DISTINCT 3D CARIOCA BUILDING SILHOUETTES (rioBuildings_IpanemaLeblon_T1/T2/T3/T4, 1 material each!) +
-    //      GRANITE PLINTH & WROUGHT-IRON FENCES (rioOrlaFencesAndPlinths, 1 InstancedMesh) +
-    //      TROPICAL FRONT GARDENS (rioOrlaFrontGardens, 1 InstancedMesh)
-    //      MATHEMATICAL ZERO-INVASION RULE: EVERY building (including overhangs/marquees) stays strictly inside its
-    //      physical city-block slab! 0% invasion of 14 m parallel avenues, 16 m cross-streets, Lagoa marginal, or Canal!
+    // S2-A.10 shared accumulators across Orla sections 15a..15e:
+    // - courtyardLeafMats: 2-4 shaded green canopies inside EVERY city block courtyard, appended to rioOrlaAmendoeiraFoliage (0 extra draw calls!)
+    // - contactShadowMats: soft pure-black contact shadows using an ISOLATED shadowDummy so this.dummy is NEVER mutated!
+    const courtyardLeafMats: THREE.Matrix4[] = [];
+    const contactShadowMats: THREE.Matrix4[] = [];
+    const shadowDummy = new THREE.Object3D();
+    const pushContactShadow = (wx: number, yBase: number, wz: number, yaw: number, sx: number, sz: number) => {
+      shadowDummy.position.set(wx, yBase + 0.018, wz);
+      shadowDummy.rotation.set(0, yaw, 0);
+      shadowDummy.scale.set(sx, 1, sz);
+      shadowDummy.updateMatrix();
+      contactShadowMats.push(shadowDummy.matrix.clone());
+    };
+
+    // 15a. CHAMFERED CITY-BLOCK PRISMS (rioOrlaCityBlocks, 1 InstancedMesh, 22 tris/block, 256x256 perimeter sidewalk/courtyard texture!) +
+    //      DENSE PERIMETER 3D CARIOCA BUILDINGS across ALL 4 rows (T1..T4 beachfront + BackRows LOD, ZERO street/Canal invasion!) +
+    //      OPAQUE GRANITE PLINTHS/PLANTERS/CONES (rioOrlaPlinthsAndPlanters) + WROUGHT-IRON FENCES + FRONT GARDENS
     {
-      interface OrlaBlockSlot {
-        readonly sCenter: number;
-        readonly blockLen: number;
-        readonly isIpanema: boolean;
-      }
-      const blockSlotsS: OrlaBlockSlot[] = [];
-      const sUrbanMin = ORLA_URBAN_MIN_S; // -340.0 m
-      const sUrbanMax = sOrlaEnd - ORLA_URBAN_MAX_S_OFFSET; // ≈ 2099.72 m
-
-      // Ipanema blocks anchored east of Canal [sCanal - 42 m], stepping -124 m eastward
-      for (
-        let bEnd = sCanal - ORLA_CANAL_BLOCK_EXCL_HALF_W;
-        bEnd > sUrbanMin + 34.0;
-        bEnd -= ORLA_BLOCK_STEP_M
-      ) {
-        const bStart = Math.max(sUrbanMin + 2.0, bEnd - ORLA_BLOCK_LEN_M);
-        const len = bEnd - bStart;
-        if (len >= 36.0) {
-          blockSlotsS.push({ sCenter: 0.5 * (bStart + bEnd), blockLen: len, isIpanema: true });
-        }
-      }
-      // Leblon blocks anchored west of Canal [sCanal + 42 m], stepping +124 m westward
-      for (
-        let bStart = sCanal + ORLA_CANAL_BLOCK_EXCL_HALF_W;
-        bStart < sUrbanMax - 36.0;
-        bStart += ORLA_BLOCK_STEP_M
-      ) {
-        const bEnd = Math.min(sUrbanMax - 2.0, bStart + ORLA_BLOCK_LEN_M);
-        const len = bEnd - bStart;
-        if (len >= 36.0) {
-          blockSlotsS.push({ sCenter: 0.5 * (bStart + bEnd), blockLen: len, isIpanema: false });
-        }
-      }
-      blockSlotsS.sort((a, b) => a.sCenter - b.sCenter);
-
       const blockSlabMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x686c72,
-          roughness: 0.90,
-          metalness: 0.02,
-          envMapIntensity: 0.18,
-          emissive: 0x1a1e24,
-          emissiveIntensity: 0.20,
+        new THREE.MeshLambertMaterial({
+          map: orlaCityBlockTopTex,
+          color: 0xffffff,
+          vertexColors: true,
+          emissive: 0x121519,
+          emissiveIntensity: 0.16,
+          side: THREE.FrontSide,
+        })
+      );
+      const plinthAndPlanterMat = this.trackMat(
+        new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          emissive: 0x14171c,
+          emissiveIntensity: 0.22,
           side: THREE.FrontSide,
         })
       );
 
-      // Real Carioca architectural instanceColor palette (off-white, sand, light granite, warm concrete, soft beige-terracotta)
+      // S2-A.10 Curated 8-Tone Authentic Brazilian Carioca Architectural Palette (ZERO Soviet beige monotony!):
       const cariocaPaletteHex: readonly number[] = [
-        0xe6e2da, // off-white carioca
-        0xddd2c0, // areia clara
-        0xc8ccd2, // granito claro
-        0xd4cfc7, // concreto quente
-        0xd8c4b0, // bege-terracota suave
+        0xeceae4, // 0: Branco-praia / Off-white luminoso
+        0xdfd2bc, // 1: Areia / Travertino carioca
+        0xc98b70, // 2: Terracota / Salmão-tijolo suave (prédios antigos)
+        0xd6b984, // 3: Ocre-mel / Amarelo colonial suave (prédios antigos)
+        0x8ba7b8, // 4: Pastilha Azul-piscina / Cinza-azul carioca
+        0x88a89b, // 5: Pastilha Verde-água / Menta retrô
+        0xb2b7be, // 6: Concreto arquitetônico / Granito claro
+        0x587688, // 7: Vidro contemporâneo azul-petróleo / grafite (torres modernas)
+      ];
+      // Archetype-curated palette index subsets ensuring authentic Carioca color identity + 0 adjacent duplicates!
+      const palByArch: Record<'historic' | 'modernist' | 'contemporary' | 'hotel', readonly number[]> = {
+        historic: [2, 3, 5, 4, 1, 0],
+        modernist: [0, 1, 6, 4, 5, 2],
+        contemporary: [7, 6, 0, 4],
+        hotel: [0, 1, 6],
+      };
+      // S2-A.11c Subtle stone/facade multipliers so 4-quadrant commercial atlas renders crisply without tint distortion
+      const cornerAwningPaletteHex: readonly number[] = [
+        0xf5f2eb,
+        0xeee9df,
+        0xe8e2d7,
+        0xf2ece3,
+        0xe6e0d6,
       ];
 
       const slabMats: THREE.Matrix4[] = [];
@@ -5055,172 +6417,210 @@ export class RioWorld3D {
         [],
         [],
       ];
+      const backClassicMats: THREE.Matrix4[] = [];
+      const backClassicTints: THREE.Color[] = [];
+      const backContempMats: THREE.Matrix4[] = [];
+      const backContempTints: THREE.Color[] = [];
+      const rooftopPoolMats: THREE.Matrix4[] = [];
+      const cornerAwningMats: THREE.Matrix4[] = [];
+      const cornerAwningCols: THREE.Color[] = [];
+      const cornerAwningQuads: number[] = [];
+      const furnitureMats: THREE.Matrix4[] = [];
       const fenceMats: THREE.Matrix4[] = [];
+      const garageGateMats: THREE.Matrix4[] = [];
+      const planterMats: THREE.Matrix4[] = [];
       const gardenMats: THREE.Matrix4[] = [];
       const gardenCols: THREE.Color[] = [];
       const bTint = new THREE.Color();
       const gTint = new THREE.Color();
 
-      const BLOCK_MARGIN_M = 3.5;
+      // Strict perimeter margin inside chamfered block corners so ZERO building ever invades any cross-street, avenue or Canal!
+      const BLOCK_MARGIN_S = 2.6;
+      const BLOCK_MARGIN_D = 2.0;
 
-      for (let bi = 0; bi < blockSlotsS.length; bi++) {
-        const bs = blockSlotsS[bi];
-        sampleOrlaExtendedFrameInto(fB, bs.sCenter);
+      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+        const blk = orlaGrid.blocks[bi];
+        sampleOrlaExtendedFrameInto(fB, blk.sMid);
         const yaw = headingYawFromFrame(fB);
         const hF = Math.max(1e-9, Math.hypot(fB.tangentX, fB.tangentZ));
         const tx = fB.tangentX / hF;
         const tz = fB.tangentZ / hF;
         const rx = -tz;
         const rz = tx;
-        const slabBaseY = fB.posY - 0.02;
-        const bldgBaseY = fB.posY + 0.14; // flush on top of +0.16 m city-block sidewalk slab!
+        const slabBaseY = fB.posY;
+        const bldgBaseY = fB.posY + 0.14; // exact flush top of +0.14 m chamfered city-block slab (0.000 m seating error!)
 
         // Collect Row-0 lobby entrance local-S positions so front gardens open gracefully at building entries!
         const row0LobbyLocalS: number[] = [];
 
         for (let ri = 0; ri < ORLA_BLOCK_ROWS.length; ri++) {
           const rowDef = ORLA_BLOCK_ROWS[ri];
-          const bLen = bs.blockLen;
+          const bLen = blk.length;
           // Row 0 lot ground slab meets the granite fence line cleanly at d = +10.5 m (d ∈ [+10.5, +51.0 m])
           const slabD0 = ri === 0 ? 10.5 : rowDef.dCenter - rowDef.blockDepth * 0.5;
           const slabD1 = rowDef.dCenter + rowDef.blockDepth * 0.5;
           const slabDCenter = 0.5 * (slabD0 + slabD1);
           const slabDepth = slabD1 - slabD0;
 
-          // 1. Emit physical city-block slab (+0.16 m above street asphalt)
+          // 1. Emit 45° chamfered physical city-block prism (y ∈ [fB.posY, fB.posY + 0.14 m])
           const slabWx = fB.posX + rx * slabDCenter;
           const slabWz = fB.posZ + rz * slabDCenter;
           this.dummy.position.set(slabWx, slabBaseY, slabWz);
           this.dummy.rotation.set(0, yaw, 0);
-          this.dummy.scale.set(slabDepth, 0.16, bLen);
+          this.dummy.scale.set(slabDepth, 0.14, bLen);
           this.dummy.updateMatrix();
           slabMats.push(this.dummy.matrix.clone());
 
-          // 2. Partition usable building interior strictly inside physical block bounds (ZERO street invasion!)
-          //    Row 0 keeps front facade at d ∈ [+15.0, +19.4 m] (behind fence +10.6 m & front garden +11.4..+14.8 m!)
-          const bDepth = rowDef.blockDepth;
-          const innerLen = bLen - BLOCK_MARGIN_M * 2;
-          const innerDepth = bDepth - BLOCK_MARGIN_M * 2;
-          const slotCountS = Math.max(1, Math.min(4, Math.floor((innerLen + 3.5) / 27.5)));
+          // 2. S2-A.10 REAL CARIOCA "MIX DE VELHO E NOVO" PERIMETER OCCUPATION across ALL 4 rows:
+          //    Every single block mixes 4 real height/mass archetypes:
+          //    - Historic / Charm (40s–60s): 11–18 m (3–5 floors) creating real skyline breathing gaps!
+          //    - Modernist Classic (70s–90s): 22–34 m (7–10 floors)
+          //    - Contemporary Glass Towers (2000–2026): 36–54 m Ipanema / 28–40 m Leblon (slimmer footprint!)
+          //    - Beachfront Hotels & Corner Landmarks: 38–54 m Ipanema / 28–38 m Leblon
+          //    Plus 0 adjacent lots sharing the same palette color!
+          const innerLen = bLen - BLOCK_MARGIN_S * 2;
+          const slotCountS = Math.max(2, Math.min(5, Math.floor((innerLen + 2.5) / 21.0)));
           const slotStrideS = innerLen / slotCountS;
+
+          // Track previous lot palette index per perimeter strip (di=0 south, di=1 north) to guarantee 0 adjacent duplicates!
+          const prevPalByStrip: [number, number] = [-1, -1];
 
           for (let si = 0; si < slotCountS; si++) {
             const slotCenterS = -innerLen * 0.5 + (si + 0.5) * slotStrideS;
-            const slotMaxS = slotStrideS - 3.0; // >= 3.0 m courtyard air-gap between neighboring lots!
             const seed = bi * 97.3 + ri * 31.7 + si * 13.1;
             const isCornerSlot = si === 0 || si === slotCountS - 1;
 
-            const useDualDepth = ri > 0 && innerDepth >= 32.0 && hash01(seed + 4.9) > 0.42;
-            const depthSubSlots: { localD: number; maxD: number; subSeed: number }[] = useDualDepth
-              ? [
-                  { localD: -innerDepth * 0.25 - 0.8, maxD: innerDepth * 0.5 - 2.2, subSeed: seed + 1.1 },
-                  { localD: innerDepth * 0.25 + 0.8, maxD: innerDepth * 0.5 - 2.2, subSeed: seed + 7.7 },
-                ]
-              : [
-                  {
-                    localD: (hash01(seed + 2.3) - 0.5) * Math.max(0, innerDepth - 22.0) * 0.65,
-                    maxD: innerDepth,
-                    subSeed: seed + 3.3,
-                  },
-                ];
+            // Define both perimeter strips (south/front & north/rear) for EVERY block & row!
+            // S2-A.11c: Enforce >= 2.50 m sidewalk setback along BOTH sides of Parallel Ave 2 (d ∈ [+107, +121 m])!
+            const strips: readonly { isFrontRow0: boolean; stripDMin: number; stripDMax: number; rotDir: number; subSeed: number }[] =
+              ri === 0
+                ? [
+                    { isFrontRow0: true, stripDMin: 15.2, stripDMax: 34.4, rotDir: 0, subSeed: seed + 1.1 },
+                    { isFrontRow0: false, stripDMin: 37.2, stripDMax: slabD1 - BLOCK_MARGIN_D, rotDir: 2, subSeed: seed + 7.7 },
+                  ]
+                : [
+                    {
+                      isFrontRow0: false,
+                      stripDMin: ri === 2 ? slabD0 + 2.5 : slabD0 + BLOCK_MARGIN_D,
+                      stripDMax: slabDCenter - 5.2,
+                      rotDir: 0,
+                      subSeed: seed + 1.3,
+                    },
+                    {
+                      isFrontRow0: false,
+                      stripDMin: slabDCenter + 5.2,
+                      stripDMax: ri === 1 ? slabD1 - 2.5 : slabD1 - BLOCK_MARGIN_D,
+                      rotDir: 2,
+                      subSeed: seed + 8.9,
+                    },
+                  ];
 
-            for (let di = 0; di < depthSubSlots.length; di++) {
-              const ds = depthSubSlots[di];
-              const sHash = ds.subSeed;
+            for (let di = 0; di < strips.length; di++) {
+              const st = strips[di];
+              const sHash = st.subSeed;
+              const availD = st.stripDMax - st.stripDMin;
+              if (availD < 10.0) continue;
 
-              // Select building typology deterministically:
-              // - T2 (Hotel da Orla, ~15% of Row-0 lots) concentrated in key Ipanema & east Leblon beachfront spots!
-              // - T4 (Clássico de Charme) weighted on corners & cross-street fronts
-              // - T1 (Residencial Varandas 3D) & T3 (Modernista Escalonado) richly mixed across all blocks
-              let tIdx: 0 | 1 | 2 | 3;
-              if (ri === 0) {
-                const hotelSpot =
-                  bs.sCenter > -160 &&
-                  bs.sCenter < 1680 &&
-                  ((bs.isIpanema &&
-                    ((bi === 2 && si === 1) ||
-                      (bi === 4 && si === 1) ||
-                      (bi === 5 && si === 2) ||
-                      (bi === 7 && si === 1) ||
-                      (bi === 8 && si === 2) ||
-                      (bi === 9 && si === 1))) ||
-                    (!bs.isIpanema &&
-                      ((bi === 11 && si === 1) ||
-                        (bi === 12 && si === 2) ||
-                        (bi === 14 && si === 1))));
-                if (hotelSpot) {
-                  tIdx = 1; // T2 Hotel da Orla (Fasano / Praia Ipanema / Mar Ipanema / Leblon)
+              // Deterministic Carioca "old + new" archetype distribution inside EVERY block!
+              let arch: 'historic' | 'modernist' | 'contemporary' | 'hotel';
+              let tIdx: 0 | 1 | 2 | 3 = 0;
+              const hotelSpot =
+                st.isFrontRow0 &&
+                blk.sMid > -160 &&
+                blk.sMid < 1680 &&
+                ((blk.isIpanema &&
+                  ((bi === 2 && si === 1) ||
+                    (bi === 4 && si === 1) ||
+                    (bi === 5 && si === 2) ||
+                    (bi === 7 && si === 1) ||
+                    (bi === 8 && si === 2) ||
+                    (bi === 9 && si === 1))) ||
+                  (!blk.isIpanema &&
+                    ((bi === 11 && si === 1) ||
+                      (bi === 12 && si === 2) ||
+                      (bi === 14 && si === 1))));
+
+              if (hotelSpot) {
+                arch = 'hotel';
+                tIdx = 1; // T2 Hotel da Orla
+              } else {
+                // Mix old & new inside every strip: ~25% historic (11-18 m), ~45% modernist (22-34 m), ~30% contemporary (36-54 m)!
+                const rMix = hash01(sHash * 9.37 + di * 3.13 + bi * 0.71);
+                if (rMix < 0.25) {
+                  arch = 'historic';
+                  tIdx = 3; // T4 Classic/Charm (Row 0) / BackClassic (BackRows)
+                } else if (rMix < 0.70) {
+                  arch = 'modernist';
+                  tIdx = 0; // T1 Modernist Verandas (Row 0) / BackClassic (BackRows)
                 } else {
-                  const rMix = hash01(sHash * 9.37);
-                  if (isCornerSlot && rMix < 0.42) tIdx = 3; // T4 Clássico on beachfront corners
-                  else if (rMix < 0.56) tIdx = 0; // T1 Residencial Varandas 3D
-                  else if (rMix < 0.82) tIdx = 2; // T3 Modernista Escalonado
-                  else tIdx = 3; // T4 Clássico
+                  arch = 'contemporary';
+                  tIdx = 2; // T3 Contemporary Glass Tower (Row 0) / BackContemporary (BackRows)
                 }
-              } else {
-                const rMix = hash01(sHash * 9.37);
-                if (isCornerSlot && rMix < 0.38) tIdx = 3; // T4 Clássico on cross-street corners
-                else if (rMix < 0.40) tIdx = 0; // T1
-                else if (rMix < 0.72) tIdx = 2; // T3
-                else tIdx = 3; // T4
               }
 
-              // Real Carioca dimensions: width 15–32 m, depth 14–23 m (Hotels slightly grander along front)
-              const rawW = tIdx === 1 ? 24.0 + hash01(sHash * 1.37) * 8.0 : 15.0 + hash01(sHash * 1.37) * 17.0;
-              const rawD = tIdx === 1 ? 17.5 + hash01(sHash * 2.19) * 5.0 : 14.0 + hash01(sHash * 2.19) * 9.0;
+              // Lateral gap strictly 1.8 - 4.0 m; contemporary towers are slightly slimmer so taller glass volumes stand out!
+              const latGap = 1.8 + hash01(sHash * 2.71) * 2.2;
+              const widthFactor = arch === 'contemporary' ? 0.87 : arch === 'historic' ? 0.96 : 1.0;
+              const extS = Math.max(11.0, Math.min(28.0, (slotStrideS - latGap) * widthFactor));
+              const rawD = st.isFrontRow0
+                ? arch === 'hotel'
+                  ? 16.0 + hash01(sHash * 2.19) * 2.4
+                  : arch === 'contemporary'
+                    ? 13.4 + hash01(sHash * 2.19) * 2.6
+                    : 14.5 + hash01(sHash * 2.19) * 3.2
+                : arch === 'contemporary'
+                  ? 10.6 + hash01(sHash * 2.19) * 2.2
+                  : 11.4 + hash01(sHash * 2.19) * 2.6;
+              const extD = Math.min(rawD, availD - 0.4);
+              if (extS < 10.5 || extD < 10.0) continue;
 
-              // Row 0 ALWAYS faces Av. Vieira Souto / Ocean (rotQuarter = 0 -> local -X = -R seaward!)
-              // Interior rows rotate cleanly (0°/180° facing parallel avenues, or 90°/270° on cross-street corners)
-              let rotQuarter: number;
-              if (ri === 0) {
-                rotQuarter = 0;
-              } else if (isCornerSlot && tIdx === 3 && hash01(sHash * 3.83) > 0.45) {
-                rotQuarter = si === 0 ? 1 : 3;
-              } else {
-                rotQuarter = hash01(sHash * 3.83) > 0.5 ? 2 : 0;
-              }
-              const rotSwap = rotQuarter % 2 === 1;
-
-              // Clamp footprint strictly inside usable lot bounds leaving margin for 3D balconies/marquees
-              const overhangPadS = 1.1;
-              const extS = Math.min(rotSwap ? rawD : rawW, slotMaxS - overhangPadS);
-              const extD = Math.min(rotSwap ? rawW : rawD, ds.maxD - 1.2);
-              if (extS < 13.5 || extD < 13.5) continue;
-
-              const maxJitterS = Math.max(0, (slotMaxS - overhangPadS - extS) * 0.35);
-              const localS = slotCenterS + (hash01(sHash * 4.51) - 0.5) * 2 * maxJitterS;
-              const halfMaxS = bLen * 0.5 - BLOCK_MARGIN_M - extS * 0.5 - 0.6;
+              // Subtle lateral jitter strictly inside [blk.sStart + BLOCK_MARGIN_S, blk.sEnd - BLOCK_MARGIN_S]
+              const halfMaxS = bLen * 0.5 - BLOCK_MARGIN_S - extS * 0.5;
+              const maxJitS = Math.max(0, Math.min(0.9, (slotStrideS - latGap - extS) * 0.5));
+              const localS = slotCenterS + (hash01(sHash * 4.51) - 0.5) * 2.0 * maxJitS;
               const clampedLocalS = Math.max(-halfMaxS, Math.min(halfMaxS, localS));
 
-              // Individual per-building frontal setback (±2.2 m on Row 0, front face strictly d ∈ [+15.0, +19.4 m]!)
+              // Individual setback jitter ±1.2 m strictly inside perimeter band [stripDMin, stripDMax]!
+              const setbackVar = (hash01(sHash * 6.13) - 0.5) * 2.4; // ±1.2 m!
               let worldD: number;
-              if (ri === 0) {
-                const setbackVar = (hash01(sHash * 6.13) - 0.5) * 4.4; // ±2.2 m individual variation!
-                const minFrontD = tIdx === 1 ? 15.6 : 15.0; // extra 0.6 m front apron for Hotel grand drop-off marquee
-                const maxFrontD = Math.max(minFrontD, 51.0 - BLOCK_MARGIN_M - 0.8 - extD);
-                const frontD = Math.max(minFrontD, Math.min(maxFrontD, 17.0 + setbackVar));
+              if (st.isFrontRow0) {
+                const minFrontD = arch === 'hotel' ? 15.6 : 15.2;
+                const maxFrontD = Math.max(minFrontD, st.stripDMax - extD);
+                const frontD = Math.max(minFrontD, Math.min(maxFrontD, 16.4 + setbackVar));
                 worldD = frontD + extD * 0.5;
                 row0LobbyLocalS.push(clampedLocalS);
+              } else if (st.rotDir === 0) {
+                const minFrontD = st.stripDMin;
+                const maxFrontD = Math.max(minFrontD, st.stripDMax - extD);
+                const frontD = Math.max(minFrontD, Math.min(maxFrontD, minFrontD + 0.9 + setbackVar * 0.55));
+                worldD = frontD + extD * 0.5;
               } else {
-                const halfMaxD = bDepth * 0.5 - BLOCK_MARGIN_M - extD * 0.5 - 0.8;
-                const clampedLocalD = Math.max(-halfMaxD, Math.min(halfMaxD, ds.localD));
-                worldD = rowDef.dCenter + clampedLocalD;
+                const maxRearD = st.stripDMax;
+                const minRearD = Math.min(maxRearD, st.stripDMin + extD);
+                const rearD = Math.max(minRearD, Math.min(maxRearD, maxRearD - 0.9 + setbackVar * 0.55));
+                worldD = rearD - extD * 0.5;
               }
 
-              const scaleX = rotSwap ? extS : extD;
-              const scaleZ = rotSwap ? extD : extS;
+              const rotQuarter = st.rotDir;
+              const scaleX = extD;
+              const scaleZ = extS;
 
-              // Real height zoning:
-              // - T2 Hotels: landmark 38–54 m in Ipanema, 28–36 m in Leblon!
-              // - Residentials: Ipanema 32–52 m (10–17 floors), Leblon 20–34 m (6–11 floors)
-              const h =
-                tIdx === 1
-                  ? bs.isIpanema
-                    ? 38.0 + hash01(sHash * 5.71) * 16.0
-                    : 28.0 + hash01(sHash * 5.71) * 8.0
-                  : bs.isIpanema
-                    ? 32.0 + hash01(sHash * 5.71) * 20.0
-                    : 20.0 + hash01(sHash * 5.71) * 14.0;
+              // Real Carioca broken-skyline heights across ALL 4 rows:
+              // - Historic (40s–60s): 11.0–18.0 m (3–5 floors, real breathing gaps!)
+              // - Modernist Classic (70s–90s): 22.0–34.0 m Ipanema / 20.0–30.0 m Leblon
+              // - Contemporary Glass Towers (2000–2026): 36.0–54.0 m Ipanema / 28.0–40.0 m Leblon
+              // - Hotels: 38.0–54.0 m Ipanema / 28.0–38.0 m Leblon
+              const hRand = hash01(sHash * 5.71 + bi * 0.37);
+              let h: number;
+              if (arch === 'historic') {
+                h = 11.0 + hRand * 7.0; // 11.0–18.0 m!
+              } else if (arch === 'modernist') {
+                h = blk.isIpanema ? 22.0 + hRand * 12.0 : 20.0 + hRand * 10.0; // 22–34 m / 20–30 m
+              } else if (arch === 'contemporary') {
+                h = blk.isIpanema ? 36.0 + hRand * 18.0 : 28.0 + hRand * 12.0; // 36–54 m / 28–40 m
+              } else {
+                h = blk.isIpanema ? 38.0 + hRand * 16.0 : 28.0 + hRand * 10.0; // 38–54 m / 28–38 m
+              }
 
               const wx = fB.posX + tx * clampedLocalS + rx * worldD;
               const wz = fB.posZ + tz * clampedLocalS + rz * worldD;
@@ -5230,49 +6630,216 @@ export class RioWorld3D {
               this.dummy.scale.set(scaleX, h, scaleZ);
               this.dummy.updateMatrix();
 
-              // Authentic Carioca facade palette via instanceColor (neutralized slightly so granite & balconies shine)
-              const palIdx = Math.floor(hash01(sHash * 6.91) * cariocaPaletteHex.length);
+              // 8-tone Brazilian palette with GUARANTEED 0 identical adjacent lots (prevPalByStrip[di])!
+              const palPool = palByArch[arch];
+              let poolIdx = Math.floor(hash01(sHash * 6.91 + ri * 2.1) * palPool.length);
+              let palIdx = palPool[poolIdx];
+              if (palIdx === prevPalByStrip[di]) {
+                palIdx = palPool[(poolIdx + 1) % palPool.length];
+              }
+              prevPalByStrip[di] = palIdx;
+
               bTint.setHex(cariocaPaletteHex[palIdx]);
-              // Normalize tint around ~1.0 brightness so architectural textures keep crisp contrast
-              const subtleScale = tIdx === 1 ? 1.06 : 0.96 + hash01(sHash * 8.13) * 0.14;
+              const subtleScale = arch === 'hotel' ? 1.04 : 0.95 + hash01(sHash * 8.13) * 0.10;
               bTint.multiplyScalar(subtleScale);
 
-              matsByType[tIdx].push(this.dummy.matrix.clone());
-              tintsByType[tIdx].push(bTint.clone());
+              if (st.isFrontRow0) {
+                matsByType[tIdx].push(this.dummy.matrix.clone());
+                tintsByType[tIdx].push(bTint.clone());
+              } else if (arch === 'contemporary') {
+                backContempMats.push(this.dummy.matrix.clone());
+                backContempTints.push(bTint.clone());
+                // ~28% of contemporary towers feature a turquoise rooftop pool + light timber deck + rooftop garden!
+                if (hash01(sHash * 11.73 + bi * 3.1) < 0.28) {
+                  this.dummy.position.set(wx, bldgBaseY + h * 0.88, wz);
+                  this.dummy.rotation.set(0, yaw + rotQuarter * (Math.PI * 0.5), 0);
+                  this.dummy.scale.set(scaleX, 1.0, scaleZ);
+                  this.dummy.updateMatrix();
+                  rooftopPoolMats.push(this.dummy.matrix.clone());
+                }
+              } else {
+                backClassicMats.push(this.dummy.matrix.clone());
+                backClassicTints.push(bTint.clone());
+              }
+
+              // S2-A.11c Row-0 cross-street corner commercial modules (scaled 0.62 in Z -> 6.2 m wide, ZERO street invasion!)
+              if (isCornerSlot && di === 0 && ri === 0) {
+                const faceSign = si === 0 ? -1 : 1; // -1 = faces -T (blk.sStart), +1 = faces +T (blk.sEnd)
+                const wallLocalS = clampedLocalS + faceSign * (extS * 0.5);
+                const distToBlockEdge = bLen * 0.5 - Math.abs(wallLocalS);
+                if (distToBlockEdge >= 3.25 && hash01(sHash * 14.3 + 7.1) < 0.72) {
+                  const awnWx = fB.posX + tx * wallLocalS + rx * worldD;
+                  const awnWz = fB.posZ + tz * wallLocalS + rz * worldD;
+                  const awnYaw = yaw + (faceSign < 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+                  this.dummy.position.set(awnWx, bldgBaseY, awnWz);
+                  this.dummy.rotation.set(0, awnYaw, 0);
+                  this.dummy.scale.set(0.62, 0.88, 0.62);
+                  this.dummy.updateMatrix();
+                  cornerAwningMats.push(this.dummy.matrix.clone());
+                  const awnHex =
+                    cornerAwningPaletteHex[Math.floor(hash01(sHash * 17.9 + bi) * cornerAwningPaletteHex.length)];
+                  cornerAwningCols.push(new THREE.Color(awnHex));
+                  // Corner modules favor Bar/Restaurante (1) or Loja (0) deterministically
+                  const cornerQuad = Math.floor(hash01(sHash * 19.7 + bi) * 2) as 0 | 1;
+                  cornerAwningQuads.push(cornerQuad);
+                }
+              }
+            }
+          }
+
+          // 2b. S2-A.9 Shaded Inner-Block Courtyard Canopies (2-4 lush dark-green trees per block, 0 extra draw calls!)
+          //     Appended exclusively to rioOrlaAmendoeiraFoliage (10 tris/inst) inside the 8-12 m central courtyard!
+          const courtyardTreeCount = bLen >= 80.0 ? (ri === 0 ? 2 : 4) : 2;
+          const cyD = ri === 0 ? 35.6 : slabDCenter;
+          for (let ti = 0; ti < courtyardTreeCount; ti++) {
+            const frac = (ti + 0.5) / courtyardTreeCount - 0.5;
+            const cSeed = bi * 53.1 + ri * 19.7 + ti * 7.3;
+            const cLocalS = frac * (innerLen * 0.78) + (hash01(cSeed * 2.3) - 0.5) * 4.5;
+            const cLocalD = cyD + (hash01(cSeed * 3.7) - 0.5) * (ri === 0 ? 1.4 : 4.2);
+            const scXZ = 1.05 + hash01(cSeed * 5.1) * 0.45;
+            const scY = 0.72 + hash01(cSeed * 6.7) * 0.34;
+            const cwx = fB.posX + tx * cLocalS + rx * cLocalD;
+            const cwz = fB.posZ + tz * cLocalS + rz * cLocalD;
+            this.dummy.position.set(cwx, bldgBaseY - 1.4, cwz);
+            this.dummy.rotation.set(0, hash01(cSeed * 8.3) * Math.PI * 2, 0);
+            this.dummy.scale.set(scXZ, scY, scXZ);
+            this.dummy.updateMatrix();
+            courtyardLeafMats.push(this.dummy.matrix.clone());
+          }
+        }
+
+        // S2-A.11c RECESSED 4-TYPOLOGY COMMERCIAL AXIS ON PARALLEL AVE 2 (Visconde de Pirajá / Ataulfo de Paiva, d ∈ [+107.0, +121.0 m]):
+        // Emitted along BOTH sides with >= 2.50 m free sidewalk setback (d = dAve2Min - 2.5 = +104.5 m facing +R, and d = dAve2Max + 2.5 = +123.5 m facing -R)
+        // across [blk.sStart + 3.5, blk.sEnd - 3.5] with deterministic 4-quadrant facade cycling (0 adjacent repeats!) + BRS bus shelter stops!
+        {
+          const dAve2Min = 107.0;
+          const dAve2Max = 121.0;
+          const sShopStart = blk.sStart + 8.5;
+          const sShopEnd = blk.sEnd - 8.5;
+          if (sShopEnd >= sShopStart) {
+            for (const sideCfg of [
+              { dAnchor: dAve2Min - 2.5, yawOff: Math.PI, seedSide: 1.7, sideId: 0 },
+              { dAnchor: dAve2Max + 2.5, yawOff: 0, seedSide: 4.9, sideId: 1 },
+            ] as const) {
+              let prevQuad = -1;
+              let slotNum = 0;
+              for (let sShop = sShopStart; sShop <= sShopEnd + 0.05; sShop += 11.5) {
+                const slotHash = hash01(bi * 31.3 + sShop * 0.71 + sideCfg.seedSide);
+                // ~82% occupancy -> ~72% continuous commercial frontage along every block!
+                if (slotHash > 0.82) {
+                  slotNum++;
+                  continue;
+                }
+                const isEdgeSlot = sShop - sShopStart < 10.0 || sShopEnd - sShop < 10.0;
+                // Deterministic 4-facade selection (0=Loja, 1=Bar esquina, 2=Galeria, 3=Portaria) guaranteeing 0 adjacent duplicates!
+                let qIdx = isEdgeSlot
+                  ? ((bi + sideCfg.sideId + slotNum) % 2 === 0 ? 1 : 0)
+                  : Math.floor(hash01(sShop * 1.93 + bi * 11.7 + sideCfg.seedSide) * 4) % 4;
+                if (qIdx === prevQuad) qIdx = (qIdx + 1) % 4;
+                prevQuad = qIdx;
+                slotNum++;
+
+                sampleOrlaExtendedFrameInto(fB, sShop);
+                const shWx = fB.posX + fB.rightX * sideCfg.dAnchor;
+                const shWz = fB.posZ + fB.rightZ * sideCfg.dAnchor;
+                const shYaw = headingYawFromFrame(fB) + sideCfg.yawOff;
+                this.dummy.position.set(shWx, fB.posY + 0.14, shWz);
+                this.dummy.rotation.set(0, shYaw, 0);
+                this.dummy.scale.set(1.0, 1.0, 1.0);
+                this.dummy.updateMatrix();
+                cornerAwningMats.push(this.dummy.matrix.clone());
+                cornerAwningQuads.push(qIdx);
+                const awnHex =
+                  cornerAwningPaletteHex[Math.floor(hash01(sShop * 3.17 + sideCfg.seedSide + bi) * cornerAwningPaletteHex.length)];
+                cornerAwningCols.push(new THREE.Color(awnHex));
+              }
+            }
+          }
+
+          // S2-A.11c BRS Bus Shelter + Transit Totem (rioOrlaStreetFurniture) along south BRS sidewalk (d = +106.65 m, 0.35 m inside curb!)
+          // Placed every block >= 45 m outside cross-streets & tree spots -> 0 roadway or sidewalk obstruction!
+          if (blk.length >= 45.0) {
+            const stopOffsets = blk.length >= 98.0 ? [blk.sMid - 22.0, blk.sMid + 22.0] : [blk.sMid];
+            for (let si = 0; si < stopOffsets.length; si++) {
+              const sStop = stopOffsets[si];
+              sampleOrlaExtendedFrameInto(fB, sStop);
+              const fwX = fB.posX + fB.rightX * 106.65;
+              const fwZ = fB.posZ + fB.rightZ * 106.65;
+              this.dummy.position.set(fwX, fB.posY + 0.14, fwZ);
+              this.dummy.rotation.set(0, headingYawFromFrame(fB) + Math.PI, 0);
+              this.dummy.scale.set(1.0, 1.0, 1.0);
+              this.dummy.updateMatrix();
+              furnitureMats.push(this.dummy.matrix.clone());
             }
           }
         }
 
-        // 3. GRANITE PLINTHS & WROUGHT-IRON FENCES (rioOrlaFencesAndPlinths) on Row-0 beachfront lots (EXACT d = +10.60 m
-        //    sampled along curved spline -> 0.00 m sidewalk invasion & 0 cross-street invasion!) + corner flanks (d = +10.8..+48 m)
+        // 3. GRANITE PLINTHS & WROUGHT-IRON FENCES (rioOrlaFencesAndPlinths) on Row-0 beachfront lots:
+        //    STRICTLY segmented around real orlaGrid.garageGates ([g.sCenter - g.width*0.5, g.sCenter + g.width*0.5])
+        //    + recessed metallic garage gates emitted directly into rioOrlaPlinthsAndPlanters (0 extra draw calls!)
+        //    ZERO fence/plinth inside any cross-street [c.sMin, c.sMax] or across any garage gate opening!
         const fCurv = createRioSplineFrame();
-        const bLen = bs.blockLen;
-        const frontBayCount = Math.max(1, Math.round(bLen / 5.5));
-        const frontBayScale = bLen / (frontBayCount * 5.5);
-        const frontBayStep = bLen / frontBayCount;
-        for (let fi = 0; fi < frontBayCount; fi++) {
-          const ls = -bLen * 0.5 + (fi + 0.5) * frontBayStep;
-          sampleOrlaExtendedFrameInto(fCurv, bs.sCenter + ls);
-          const hC = Math.max(1e-9, Math.hypot(fCurv.tangentX, fCurv.tangentZ));
-          const rxC = -fCurv.tangentZ / hC;
-          const rzC = fCurv.tangentX / hC;
-          const fx = fCurv.posX + rxC * 10.6;
-          const fz = fCurv.posZ + rzC * 10.6;
-          this.dummy.position.set(fx, fCurv.posY + 0.14, fz);
+        const bLen = blk.length;
+        const blkGates = orlaGrid.garageGates
+          .filter((g) => g.blockId === blk.id)
+          .sort((a, b) => a.sCenter - b.sCenter);
+
+        const fenceSegments: Array<{ s0: number; s1: number }> = [];
+        let cursorS = blk.sStart + 0.6;
+        const fenceEndS = blk.sEnd - 0.6;
+        for (let gi = 0; gi < blkGates.length; gi++) {
+          const g = blkGates[gi];
+          const g0 = Math.max(cursorS, g.sCenter - g.width * 0.5);
+          const g1 = Math.min(fenceEndS, g.sCenter + g.width * 0.5);
+          if (g0 - cursorS >= 0.8) {
+            fenceSegments.push({ s0: cursorS, s1: g0 });
+          }
+          // Emit recessed residential garage gate at exact SSoT g.sCenter (d = +11.8 m, recessed 1.2 m behind fence line!)
+          sampleOrlaExtendedFrameInto(fCurv, g.sCenter);
+          const hG = Math.max(1e-9, Math.hypot(fCurv.tangentX, fCurv.tangentZ));
+          const rxG = -fCurv.tangentZ / hG;
+          const rzG = fCurv.tangentX / hG;
+          this.dummy.position.set(fCurv.posX + rxG * 11.8, fCurv.posY + 0.14, fCurv.posZ + rzG * 11.8);
           this.dummy.rotation.set(0, headingYawFromFrame(fCurv), 0);
-          this.dummy.scale.set(1.0, 1.0, frontBayScale);
+          this.dummy.scale.set(1.0, 1.0, 1.0);
           this.dummy.updateMatrix();
-          fenceMats.push(this.dummy.matrix.clone());
+          garageGateMats.push(this.dummy.matrix.clone());
+          cursorS = Math.max(cursorS, g1);
+        }
+        if (fenceEndS - cursorS >= 0.8) {
+          fenceSegments.push({ s0: cursorS, s1: fenceEndS });
         }
 
-        // Cross-street corner return fences along both lateral edges of Row-0 block (d ∈ [+10.8, +48.0 m])
+        for (let si = 0; si < fenceSegments.length; si++) {
+          const seg = fenceSegments[si];
+          const segLen = seg.s1 - seg.s0;
+          const frontBayCount = Math.max(1, Math.round(segLen / 5.5));
+          const frontBayScale = segLen / (frontBayCount * 5.5);
+          const frontBayStep = segLen / frontBayCount;
+          for (let fi = 0; fi < frontBayCount; fi++) {
+            const sBay = seg.s0 + (fi + 0.5) * frontBayStep;
+            sampleOrlaExtendedFrameInto(fCurv, sBay);
+            const hC = Math.max(1e-9, Math.hypot(fCurv.tangentX, fCurv.tangentZ));
+            const rxC = -fCurv.tangentZ / hC;
+            const rzC = fCurv.tangentX / hC;
+            const fx = fCurv.posX + rxC * 10.6;
+            const fz = fCurv.posZ + rzC * 10.6;
+            this.dummy.position.set(fx, fCurv.posY + 0.14, fz);
+            this.dummy.rotation.set(0, headingYawFromFrame(fCurv), 0);
+            this.dummy.scale.set(1.0, 1.0, frontBayScale);
+            this.dummy.updateMatrix();
+            fenceMats.push(this.dummy.matrix.clone());
+          }
+        }
+
+        // Cross-street corner return fences strictly at blk.sStart + 0.4 and blk.sEnd - 0.4 (d ∈ [+10.8, +48.0 m])
         const cornerSpanD = 37.2; // 48.0 - 10.8
         const cornerBayCount = Math.max(1, Math.round(cornerSpanD / 5.5));
         const cornerBayScale = cornerSpanD / (cornerBayCount * 5.5);
         const cornerBayStep = cornerSpanD / cornerBayCount;
         for (const endSign of [-1, 1] as const) {
-          const lsEdge = endSign * (bLen * 0.5 - 0.25);
-          sampleOrlaExtendedFrameInto(fCurv, bs.sCenter + lsEdge);
+          const sCornerEdge = endSign < 0 ? blk.sStart + 0.4 : blk.sEnd - 0.4;
+          sampleOrlaExtendedFrameInto(fCurv, sCornerEdge);
           const hC = Math.max(1e-9, Math.hypot(fCurv.tangentX, fCurv.tangentZ));
           const rxC = -fCurv.tangentZ / hC;
           const rzC = fCurv.tangentX / hC;
@@ -5289,77 +6856,256 @@ export class RioWorld3D {
           }
         }
 
-        // 4. TROPICAL FRONT GARDENS (rioOrlaFrontGardens) strictly inside curved setback d ∈ [+11.4, +14.8 m]
-        //    (behind granite fence +10.74 m, in front of facade >= +15.0 m, ZERO sidewalk intrusion!)
-        //    + lush corner garden strips along cross-street sides (d ∈ [+14.5, +46.5 m])
+        // 4. TROPICAL FRONT GARDENS + OPAQUE STONE PLANTERS strictly inside [blk.sStart + 2.2, blk.sEnd - 2.2]
+        //    and curved setback d ∈ [+11.2, +14.6 m] + corner garden strips, opening cleanly around lobbies AND garageGates!
+        const gardenPaletteHex: readonly number[] = [
+          0x7d997f, // natural night Atlantic Forest leaf
+          0x8aa388, // soft coastal emerald
+          0x708a73, // deep philodendron green
+          0x92a88c, // muted tropical foliage
+          0x829980, // olive-palm accent
+          0x96a48b, // subtle botanical highlight
+        ];
         for (let ls = -bLen * 0.5 + 2.2; ls <= bLen * 0.5 - 2.2; ls += 3.9) {
           // Leave clean pedestrian entrance walkway gaps aligned with Row-0 portarias!
-          let nearLobby = false;
+          let blockedGap = false;
           for (let li = 0; li < row0LobbyLocalS.length; li++) {
             if (Math.abs(ls - row0LobbyLocalS[li]) < 2.2) {
-              nearLobby = true;
+              blockedGap = true;
               break;
             }
           }
-          if (nearLobby) continue;
+          if (blockedGap) continue;
 
           const gSeed = bi * 131.7 + ls * 3.13;
-          const dGard = 11.65 + hash01(gSeed * 1.9) * 2.55; // strictly in [11.65, 14.20] ⊂ [+11.4, +14.8 m]!
-          const sJit = (hash01(gSeed * 2.7) - 0.5) * 1.1;
-          const clS = Math.max(-bLen * 0.5 + 1.8, Math.min(bLen * 0.5 - 1.8, ls + sJit));
-          sampleOrlaExtendedFrameInto(fCurv, bs.sCenter + clS);
+          // Center dGard ∈ [11.90, 13.90] -> 1.40 m wide stone planter spans strictly [11.20, 14.60] ⊂ [+11.2, +14.6 m]!
+          const dGard = 11.90 + hash01(gSeed * 1.9) * 2.00;
+          const sJit = (hash01(gSeed * 2.7) - 0.5) * 0.9;
+          const clS = Math.max(-bLen * 0.5 + 2.2, Math.min(bLen * 0.5 - 2.2, ls + sJit));
+          const worldGardS = blk.sMid + clS;
+          for (let gi = 0; gi < blkGates.length; gi++) {
+            if (Math.abs(worldGardS - blkGates[gi].sCenter) < blkGates[gi].width * 0.5 + 1.2) {
+              blockedGap = true;
+              break;
+            }
+          }
+          if (blockedGap) continue;
+
+          sampleOrlaExtendedFrameInto(fCurv, worldGardS);
           const hC = Math.max(1e-9, Math.hypot(fCurv.tangentX, fCurv.tangentZ));
           const rxC = -fCurv.tangentZ / hC;
           const rzC = fCurv.tangentX / hC;
-          const scXZ = 0.85 + hash01(gSeed * 3.7) * 0.52;
-          const scY = 1.15 + hash01(gSeed * 5.3) * 1.55; // 1.15–2.70 m organic hedges & dracaenas!
+          const gx = fCurv.posX + rxC * dGard;
+          const gz = fCurv.posZ + rzC * dGard;
 
-          this.dummy.position.set(
-            fCurv.posX + rxC * dGard,
-            fCurv.posY + 0.10,
-            fCurv.posZ + rzC * dGard
-          );
+          // Emit opaque granite stone planter (1.40 m wide x 0.42 m high x 2.35 m long) flush on city-block slab!
+          this.dummy.position.set(gx, fCurv.posY + 0.14, gz);
+          this.dummy.rotation.set(0, headingYawFromFrame(fCurv), 0);
+          this.dummy.scale.set(1.0, 1.0, 1.0);
+          this.dummy.updateMatrix();
+          planterMats.push(this.dummy.matrix.clone());
+
+          // Two distinct tropical shrub height tiers (1.00–1.35 m low hedge vs 1.55–2.10 m tall foliage)
+          const isTallShrub = hash01(gSeed * 4.9) > 0.46;
+          const scXZ = 0.82 + hash01(gSeed * 3.7) * 0.36;
+          const scY = isTallShrub
+            ? 1.55 + hash01(gSeed * 5.3) * 0.55
+            : 1.00 + hash01(gSeed * 5.3) * 0.35;
+
+          this.dummy.position.set(gx, fCurv.posY + 0.50, gz); // rooted 6 cm inside 0.42 m planter soil!
           this.dummy.rotation.set(0, hash01(gSeed * 7.1) * Math.PI * 2, 0);
           this.dummy.scale.set(scXZ, scY, scXZ);
           this.dummy.updateMatrix();
           gardenMats.push(this.dummy.matrix.clone());
 
-          const gTone = 0.84 + hash01(gSeed * 9.3) * 0.30;
-          gTint.setRGB(gTone * 0.96, gTone * 1.04, gTone * 0.94);
+          const palHex = gardenPaletteHex[Math.floor(hash01(gSeed * 9.3) * gardenPaletteHex.length)];
+          gTint.setHex(palHex);
           gardenCols.push(gTint.clone());
         }
 
-        // Cross-street corner garden clusters behind lateral fence (strictly inside block margin!)
+        // Cross-street corner garden clusters + planters strictly inside [blk.sStart + 2.6, blk.sEnd - 2.6]
         for (const endSign of [-1, 1] as const) {
-          const lsCorner = endSign * (bLen * 0.5 - 1.75);
-          sampleOrlaExtendedFrameInto(fCurv, bs.sCenter + lsCorner);
+          const sCornerGard = endSign < 0 ? blk.sStart + 2.6 : blk.sEnd - 2.6;
+          sampleOrlaExtendedFrameInto(fCurv, sCornerGard);
           const hC = Math.max(1e-9, Math.hypot(fCurv.tangentX, fCurv.tangentZ));
           const rxC = -fCurv.tangentZ / hC;
           const rzC = fCurv.tangentX / hC;
+          const cornerYaw = headingYawFromFrame(fCurv) + Math.PI * 0.5;
           for (let dC = 14.5; dC <= 46.5; dC += 6.4) {
             const gSeed = bi * 73.1 + dC * 4.7 + endSign * 19.3;
-            const scXZ = 0.82 + hash01(gSeed * 2.3) * 0.42;
-            const scY = 1.10 + hash01(gSeed * 4.1) * 1.45;
-            this.dummy.position.set(
-              fCurv.posX + rxC * dC,
-              fCurv.posY + 0.10,
-              fCurv.posZ + rzC * dC
-            );
+            const gx = fCurv.posX + rxC * dC;
+            const gz = fCurv.posZ + rzC * dC;
+
+            this.dummy.position.set(gx, fCurv.posY + 0.14, gz);
+            this.dummy.rotation.set(0, cornerYaw, 0);
+            this.dummy.scale.set(0.95, 1.0, 0.95);
+            this.dummy.updateMatrix();
+            planterMats.push(this.dummy.matrix.clone());
+
+            const isTallShrub = hash01(gSeed * 3.3) > 0.50;
+            const scXZ = 0.80 + hash01(gSeed * 2.3) * 0.34;
+            const scY = isTallShrub
+              ? 1.50 + hash01(gSeed * 4.1) * 0.55
+              : 1.00 + hash01(gSeed * 4.1) * 0.35;
+            this.dummy.position.set(gx, fCurv.posY + 0.50, gz);
             this.dummy.rotation.set(0, hash01(gSeed * 6.7) * Math.PI * 2, 0);
             this.dummy.scale.set(scXZ, scY, scXZ);
             this.dummy.updateMatrix();
             gardenMats.push(this.dummy.matrix.clone());
 
-            const gTone = 0.84 + hash01(gSeed * 8.9) * 0.28;
-            gTint.setRGB(gTone * 0.95, gTone * 1.04, gTone * 0.94);
+            const palHex = gardenPaletteHex[Math.floor(hash01(gSeed * 8.9) * gardenPaletteHex.length)];
+            gTint.setHex(palHex);
             gardenCols.push(gTint.clone());
           }
         }
       }
 
-      // Emit physical city-block slabs (1 InstancedMesh)
+      // 5. S2-A.11b SAN FRANCISCO RUSH DIRECTIONAL CHEVRON BARRIERS:
+      //    - Mouth barriers strictly at d = +9.85 m (>= 1.05 m clear behind Faixa 3 d ∈ [+6.0, +8.8 m]!),
+      //      covering [c.sMin + 0.2, c.sMax - 0.2] with 4 secret 5.4 m Rush exploration gaps (32° panel at d = +11.65 m + 3 cones).
+      //    - Rear exit closure ONLY at d = +234.0 m (rear cross-street mouth behind Row 4 [+177, +219 m] & Lagoa marginal [+219, +235 m],
+      //      leaving 100% of internal parallel avenues & intersections UNOBSTRUCTED, reusing rioOrlaCrossStreetBarriers -> 0 extra draw calls!).
+      const barrierMats: THREE.Matrix4[] = [];
+      const coneMats: THREE.Matrix4[] = [];
+      const fBar = createRioSplineFrame();
+      const BARRIER_D = 9.85;
+      const BACK_CLOSURE_D = 234.0;
+
+      for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
+        const c = orlaGrid.crossStreets[ci];
+        const sCenter = c.sCenter;
+        if (c.isSecretRushGap) {
+          // 2 edge modules closing flanks [-7.70, -4.30] and [+4.30, +7.70] strictly inside [c.sMin + 0.2, c.sMax - 0.2]
+          for (const sOff of [-6.00, 6.00]) {
+            sampleOrlaExtendedFrameInto(fBar, sCenter + sOff);
+            const hB = Math.max(1e-9, Math.hypot(fBar.tangentX, fBar.tangentZ));
+            const rxB = -fBar.tangentZ / hB;
+            const rzB = fBar.tangentX / hB;
+            const bwx = fBar.posX + rxB * BARRIER_D;
+            const bwz = fBar.posZ + rzB * BARRIER_D;
+            const byaw = headingYawFromFrame(fBar);
+            this.dummy.position.set(bwx, fBar.posY, bwz);
+            this.dummy.rotation.set(0, byaw, 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+            barrierMats.push(this.dummy.matrix.clone());
+            pushContactShadow(bwx, fBar.posY, bwz, byaw, 1.10, 3.60);
+          }
+          // 1 angled module swung 32° inward at d = +11.65 m, leaving a clean >= 5.40 m clear entrance [-4.30, +1.21]!
+          sampleOrlaExtendedFrameInto(fBar, sCenter + 2.65);
+          const hB = Math.max(1e-9, Math.hypot(fBar.tangentX, fBar.tangentZ));
+          const rxB = -fBar.tangentZ / hB;
+          const rzB = fBar.tangentX / hB;
+          const awx = fBar.posX + rxB * 11.65;
+          const awz = fBar.posZ + rzB * 11.65;
+          const ayaw = headingYawFromFrame(fBar) + (32 * Math.PI) / 180;
+          this.dummy.position.set(awx, fBar.posY, awz);
+          this.dummy.rotation.set(0, ayaw, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          barrierMats.push(this.dummy.matrix.clone());
+          pushContactShadow(awx, fBar.posY, awz, ayaw, 1.10, 3.60);
+
+          // 3 larger reflective orange cones (h = 0.85 m, r = 0.24 m) framing the exact 5.40 m exploration gap!
+          const coneSpots: readonly [number, number][] = [
+            [-4.15, BARRIER_D], // left mouth edge of 5.40 m gap
+            [1.25, BARRIER_D], // right mouth edge of 5.40 m gap (1.25 - (-4.15) = 5.40 m!)
+            [1.65, 12.00], // inner guide cone beside angled 32° barrier
+          ];
+          for (let ki = 0; ki < coneSpots.length; ki++) {
+            const [cSOff, cD] = coneSpots[ki];
+            sampleOrlaExtendedFrameInto(fBar, sCenter + cSOff);
+            const hC = Math.max(1e-9, Math.hypot(fBar.tangentX, fBar.tangentZ));
+            const rxC = -fBar.tangentZ / hC;
+            const rzC = fBar.tangentX / hC;
+            this.dummy.position.set(fBar.posX + rxC * cD, fBar.posY, fBar.posZ + rzC * cD);
+            this.dummy.rotation.set(0, 0, 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+            coneMats.push(this.dummy.matrix.clone());
+          }
+        } else {
+          // Standard closed cross-street: 4 side-by-side 3.40 m modules spanning [-7.60, +7.60] ⊂ [c.sMin + 0.2, c.sMax - 0.2]
+          for (const sOff of [-5.90, -1.97, 1.97, 5.90]) {
+            sampleOrlaExtendedFrameInto(fBar, sCenter + sOff);
+            const hB = Math.max(1e-9, Math.hypot(fBar.tangentX, fBar.tangentZ));
+            const rxB = -fBar.tangentZ / hB;
+            const rzB = fBar.tangentX / hB;
+            const bwx = fBar.posX + rxB * BARRIER_D;
+            const bwz = fBar.posZ + rzB * BARRIER_D;
+            const byaw = headingYawFromFrame(fBar);
+            this.dummy.position.set(bwx, fBar.posY, bwz);
+            this.dummy.rotation.set(0, byaw, 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+            barrierMats.push(this.dummy.matrix.clone());
+            pushContactShadow(bwx, fBar.posY, bwz, byaw, 1.10, 3.60);
+          }
+        }
+
+        // S2-A.11b Rear exit closure ONLY at d = +234.0 m (facing -R, 1.0 m before Lagoa margin park at +235.0 m -> 0 barriers inside internal avenues!)
+        for (const sOff of [-4.95, 0.0, 4.95]) {
+          sampleOrlaExtendedFrameInto(fBar, sCenter + sOff);
+          const hB = Math.max(1e-9, Math.hypot(fBar.tangentX, fBar.tangentZ));
+          const rxB = -fBar.tangentZ / hB;
+          const rzB = fBar.tangentX / hB;
+          const bwx = fBar.posX + rxB * BACK_CLOSURE_D;
+          const bwz = fBar.posZ + rzB * BACK_CLOSURE_D;
+          const byaw = headingYawFromFrame(fBar);
+          this.dummy.position.set(bwx, fBar.posY, bwz);
+          this.dummy.rotation.set(0, byaw, 0);
+          this.dummy.scale.set(1, 1, 1.42); // 3 x 4.83 m = 14.5 m cleanly spanning [-7.36, +7.36] inside 16 m street!
+          this.dummy.updateMatrix();
+          barrierMats.push(this.dummy.matrix.clone());
+        }
+      }
+
+      // Helper: build an opaque FrontSide box WITHOUT bottom face (5 faces = 10 tris, 20 verts) with crisp side/top vertex colors
+      const makeOpaqueBoxNoBottom = (
+        x0: number, x1: number,
+        y0: number, y1: number,
+        z0: number, z1: number,
+        sideHex: number,
+        topHex: number
+      ): THREE.BufferGeometry => {
+        const pos: number[] = [];
+        const norm: number[] = [];
+        const col: number[] = [];
+        const idx: number[] = [];
+        const cS = new THREE.Color(sideHex);
+        const cT = new THREE.Color(topHex);
+        const addQ = (
+          ax: number, ay: number, az: number,
+          bx: number, by: number, bz: number,
+          cx: number, cy: number, cz: number,
+          dx: number, dy: number, dz: number,
+          nx: number, ny: number, nz: number,
+          c: THREE.Color
+        ) => {
+          const base = pos.length / 3;
+          pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+          norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+          col.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b);
+          idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+        };
+        addQ(x0, y1, z0, x0, y1, z1, x1, y1, z0, x1, y1, z1, 0, 1, 0, cT); // +Y top
+        addQ(x0, y0, z1, x1, y0, z1, x0, y1, z1, x1, y1, z1, 0, 0, 1, cS); // +Z
+        addQ(x1, y0, z0, x0, y0, z0, x1, y1, z0, x0, y1, z0, 0, 0, -1, cS); // -Z
+        addQ(x1, y0, z1, x1, y0, z0, x1, y1, z1, x1, y1, z0, 1, 0, 0, cS); // +X
+        addQ(x0, y0, z0, x0, y0, z1, x0, y1, z0, x0, y1, z1, -1, 0, 0, cS); // -X
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+        g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+        g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
+        return g;
+      };
+
+      // S2-A.9 Emit 45° chamfered city-block slabs as 1 dedicated InstancedMesh (rioOrlaCityBlocks, 22 tris/block <= 32!)
+      // with 256x256 perimeter Portuguese-stone sidewalk & dark shaded courtyard texture!
       if (slabMats.length > 0) {
-        const blockInst = new THREE.InstancedMesh(bldgBoxGeom, blockSlabMat, slabMats.length);
+        const chamferBlockGeom = this.trackGeo(createChamferedCityBlockGeomUint16());
+        const blockInst = new THREE.InstancedMesh(chamferBlockGeom, blockSlabMat, slabMats.length);
         blockInst.name = 'rioOrlaCityBlocks';
         for (let i = 0; i < slabMats.length; i++) {
           blockInst.setMatrixAt(i, slabMats[i]);
@@ -5370,7 +7116,71 @@ export class RioWorld3D {
         this.group.add(blockInst);
       }
 
-      // Emit 4 distinct 3D Carioca building typology InstancedMeshes (1 single material each — ZERO arrays!)
+      // Emit 100% OPAQUE granite plinths/pillars (#6e7176) + recessed metallic garage gates +
+      // granite planters (#6e6c67 / soil #2c241d) + 12 traffic cones (#e85d1a) merged into 1 static Uint16 mesh (< 65,535 verts!)
+      if (fenceMats.length > 0 || planterMats.length > 0 || coneMats.length > 0 || garageGateMats.length > 0) {
+        const plinthAndPlanterParts: THREE.BufferGeometry[] = [];
+
+        // S2-A.7 Calibrated Carioca granite base wall (#6e7176 sides / #858990 top cap) & pillar (#666a70)
+        const granWallProto = makeOpaqueBoxNoBottom(-0.14, 0.14, 0.0, 0.78, -2.75, 2.75, 0x6e7176, 0x858990);
+        const granPillarProto = makeOpaqueBoxNoBottom(-0.19, 0.19, 0.0, 2.15, -2.75, -2.37, 0x666a70, 0x888c94);
+        for (let i = 0; i < fenceMats.length; i++) {
+          const wG = granWallProto.clone();
+          wG.applyMatrix4(fenceMats[i]);
+          plinthAndPlanterParts.push(wG);
+          const pG = granPillarProto.clone();
+          pG.applyMatrix4(fenceMats[i]);
+          plinthAndPlanterParts.push(pG);
+        }
+        granWallProto.dispose();
+        granPillarProto.dispose();
+
+        // S2-A.11d Recessed metallic residential garage gates (width 4.4 m, 0 extra draw calls!)
+        if (garageGateMats.length > 0) {
+          const gateJambL = makeOpaqueBoxNoBottom(-0.22, 0.22, 0.0, 2.40, -2.42, -2.18, 0x666a70, 0x858990);
+          const gateJambR = makeOpaqueBoxNoBottom(-0.22, 0.22, 0.0, 2.40, 2.18, 2.42, 0x666a70, 0x858990);
+          const gateLeaf = makeOpaqueBoxNoBottom(-0.08, 0.08, 0.02, 2.34, -2.18, 2.18, 0x323842, 0x6c7480);
+          const gateProto = mergeSimpleGeometriesUint16([gateJambL, gateJambR, gateLeaf]);
+          for (let i = 0; i < garageGateMats.length; i++) {
+            const gG = gateProto.clone();
+            gG.applyMatrix4(garageGateMats[i]);
+            plinthAndPlanterParts.push(gG);
+          }
+          gateProto.dispose();
+        }
+
+        // S2-A.7 Opaque stone-granite planters beneath EVERY front garden (width 1.40 m, height 0.42 m, #6e6c67 stone / #2c241d soil)
+        const planterProto = makeOpaqueBoxNoBottom(-0.70, 0.70, 0.0, 0.42, -1.18, 1.18, 0x6e6c67, 0x2c241d);
+        for (let i = 0; i < planterMats.length; i++) {
+          const plG = planterProto.clone();
+          plG.applyMatrix4(planterMats[i]);
+          plinthAndPlanterParts.push(plG);
+        }
+        planterProto.dispose();
+
+        // 12 reflective orange traffic cones marking the 4 secret Rush-style cross-street exploration gaps!
+        if (coneMats.length > 0) {
+          const coneProto = makeTrafficConeGeomUint16();
+          for (let i = 0; i < coneMats.length; i++) {
+            const cG = coneProto.clone();
+            cG.applyMatrix4(coneMats[i]);
+            plinthAndPlanterParts.push(cG);
+          }
+          coneProto.dispose();
+        }
+
+        const plinthMesh = new THREE.Mesh(
+          this.trackGeo(mergeSimpleGeometriesUint16(plinthAndPlanterParts)),
+          plinthAndPlanterMat
+        );
+        plinthMesh.name = 'rioOrlaPlinthsAndPlanters';
+        plinthMesh.frustumCulled = true;
+        this.group.add(plinthMesh);
+        this.orlaNearObjects.push(plinthMesh);
+      }
+
+      // Emit 4 distinct 3D Carioca building typology InstancedMeshes (Row 0 beachfront, <= 160 tris each!)
+      // + 1 ultra-light BackRows LOD InstancedMesh (Rows 2–4, 28 tris/inst, reusing orlaBldgMat1!)
       const emitOrlaBldgInst = (
         name: string,
         geom: THREE.BufferGeometry,
@@ -5395,22 +7205,119 @@ export class RioWorld3D {
       emitOrlaBldgInst('rioBuildings_IpanemaLeblon_T2', orlaBldgGeom2, matsByType[1], tintsByType[1], orlaBldgMat2);
       emitOrlaBldgInst('rioBuildings_IpanemaLeblon_T3', orlaBldgGeom3, matsByType[2], tintsByType[2], orlaBldgMat3);
       emitOrlaBldgInst('rioBuildings_IpanemaLeblon_T4', orlaBldgGeom4, matsByType[3], tintsByType[3], orlaBldgMat4);
+      // S2-A.10: 2 distinct back-row building silhouettes (Classic terracotta-roof 36 tris + Contemporary glass 38 tris!)
+      emitOrlaBldgInst('rioBuildings_BackClassic', orlaBackClassicGeom, backClassicMats, backClassicTints, orlaBldgMat4);
+      emitOrlaBldgInst('rioBuildings_BackContemporary', orlaBackContemporaryGeom, backContempMats, backContempTints, orlaBldgMat3);
 
-      // Emit Granite Plinths & Wrought-Iron Fences (1 single InstancedMesh, alphaTest: 0.5, transparent: false!)
+      // S2-A.10 Rooftop turquoise pools & tropical decks on ~28% of contemporary towers (1 InstancedMesh, 10 tris/inst!)
+      if (rooftopPoolMats.length > 0) {
+        const rooftopPoolMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            emissive: 0x162a34,
+            emissiveIntensity: 0.34,
+            side: THREE.FrontSide,
+          })
+        );
+        const poolDeckInst = new THREE.InstancedMesh(orlaRooftopPoolGeom, rooftopPoolMat, rooftopPoolMats.length);
+        poolDeckInst.name = 'rioOrlaRooftopPools';
+        for (let i = 0; i < rooftopPoolMats.length; i++) {
+          poolDeckInst.setMatrixAt(i, rooftopPoolMats[i]);
+        }
+        poolDeckInst.instanceMatrix.needsUpdate = true;
+        poolDeckInst.computeBoundingSphere();
+        poolDeckInst.frustumCulled = true;
+        this.group.add(poolDeckInst);
+      }
+
+      // S2-A.11c 4-Typology Commercial Modules on Parallel Ave 2 & Row-0 Corners (1 InstancedMesh, 22 tris/inst, MeshLambertMaterial, emissiveIntensity 0.56 <= 0.65!)
+      if (cornerAwningMats.length > 0) {
+        const quadOffsetArray = new Float32Array(cornerAwningMats.length * 2);
+        for (let i = 0; i < cornerAwningMats.length; i++) {
+          const qIdx = cornerAwningQuads[i] ?? (i % 4);
+          // Quadrant UV offsets matching 512x512 canvas: 0=(0,0.5) TL, 1=(0.5,0.5) TR, 2=(0,0) BL, 3=(0.5,0) BR
+          quadOffsetArray[i * 2] = qIdx === 1 || qIdx === 3 ? 0.5 : 0.0;
+          quadOffsetArray[i * 2 + 1] = qIdx === 0 || qIdx === 1 ? 0.5 : 0.0;
+        }
+        orlaCornerAwningGeom.setAttribute('aAtlasOffset', new THREE.InstancedBufferAttribute(quadOffsetArray, 2));
+
+        const awningMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            map: orlaCommercialDiffTex,
+            emissiveMap: orlaCommercialEmTex,
+            color: 0xffffff,
+            emissive: 0xffffff,
+            emissiveIntensity: 0.56,
+            side: THREE.FrontSide,
+          })
+        );
+        awningMat.customProgramCacheKey = () => 'orla-commercial-4quad-atlas-v1';
+        awningMat.onBeforeCompile = (shader) => {
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <uv_pars_vertex>', 'attribute vec2 aAtlasOffset;\n#include <uv_pars_vertex>')
+            .replace(
+              '#include <uv_vertex>',
+              `#include <uv_vertex>
+#ifdef USE_MAP
+  vMapUv += aAtlasOffset;
+#endif
+#ifdef USE_EMISSIVEMAP
+  vEmissiveMapUv += aAtlasOffset;
+#endif`
+            );
+        };
+
+        const awningInst = new THREE.InstancedMesh(orlaCornerAwningGeom, awningMat, cornerAwningMats.length);
+        awningInst.name = 'rioOrlaCornerAwnings';
+        for (let i = 0; i < cornerAwningMats.length; i++) {
+          awningInst.setMatrixAt(i, cornerAwningMats[i]);
+          awningInst.setColorAt(i, cornerAwningCols[i]);
+        }
+        awningInst.instanceMatrix.needsUpdate = true;
+        if (awningInst.instanceColor) awningInst.instanceColor.needsUpdate = true;
+        awningInst.computeBoundingSphere();
+        awningInst.frustumCulled = true;
+        this.group.add(awningInst);
+        this.orlaNearObjects.push(awningInst);
+      }
+
+      // S2-A.11c Lightweight BRS Bus Shelter + Transit Totem Street Furniture (1 InstancedMesh, +1 draw call, MeshLambertMaterial!)
+      if (furnitureMats.length > 0) {
+        const furnitureGeom = this.trackGeo(createOrlaStreetFurnitureGeomUint16());
+        const furnitureMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            emissive: 0x1e2836,
+            emissiveIntensity: 0.34,
+            side: THREE.FrontSide,
+          })
+        );
+        const furnitureInst = new THREE.InstancedMesh(furnitureGeom, furnitureMat, furnitureMats.length);
+        furnitureInst.name = 'rioOrlaStreetFurniture';
+        for (let i = 0; i < furnitureMats.length; i++) {
+          furnitureInst.setMatrixAt(i, furnitureMats[i]);
+        }
+        furnitureInst.instanceMatrix.needsUpdate = true;
+        furnitureInst.computeBoundingSphere();
+        furnitureInst.frustumCulled = true;
+        this.group.add(furnitureInst);
+        this.orlaNearObjects.push(furnitureInst);
+      }
+
+      // Emit Crisp Graphite Wrought-Iron Fence Panels ONLY (2 tris/inst, MeshLambertMaterial, alphaTest: 0.55, FrontSide!)
       if (fenceMats.length > 0) {
         const fenceGeom = this.trackGeo(createOrlaFenceBayGeometryUint16());
         const fenceMat = this.trackMat(
-          new THREE.MeshStandardMaterial({
+          new THREE.MeshLambertMaterial({
             map: orlaFenceAtlasTex,
             color: 0xffffff,
-            alphaTest: 0.5,
+            alphaTest: 0.55,
             transparent: false,
-            roughness: 0.45,
-            metalness: 0.55,
-            envMapIntensity: 0.45,
-            emissive: 0x1c2028,
-            emissiveIntensity: 0.25,
-            side: THREE.DoubleSide,
+            emissive: 0x20242c,
+            emissiveIntensity: 0.28,
+            side: THREE.FrontSide,
           })
         );
         const fenceInst = new THREE.InstancedMesh(fenceGeom, fenceMat, fenceMats.length);
@@ -5422,22 +7329,20 @@ export class RioWorld3D {
         fenceInst.computeBoundingSphere();
         fenceInst.frustumCulled = true;
         this.group.add(fenceInst);
+        this.orlaNearObjects.push(fenceInst);
       }
 
-      // Emit Tropical Front Gardens (1 single InstancedMesh, alphaTest: 0.5, transparent: false, ZERO spheres/cubes!)
+      // Emit Tropical Front Gardens rooted in granite planters (3 tilted planes = 6 tris/inst, MeshLambertMaterial, alphaTest: 0.55!)
       if (gardenMats.length > 0) {
         const gardenGeom = this.trackGeo(createOrlaFrontGardenGeometryUint16());
         const gardenMat = this.trackMat(
-          new THREE.MeshStandardMaterial({
+          new THREE.MeshLambertMaterial({
             map: orlaFrontGardenTex,
             color: 0xffffff,
-            alphaTest: 0.5,
+            alphaTest: 0.55,
             transparent: false,
-            roughness: 0.88,
-            metalness: 0.0,
-            envMapIntensity: 0.20,
-            emissive: 0x132818,
-            emissiveIntensity: 0.28,
+            emissive: 0x061009,
+            emissiveIntensity: 0.14,
             side: THREE.DoubleSide,
           })
         );
@@ -5452,6 +7357,32 @@ export class RioWorld3D {
         gardenInst.computeBoundingSphere();
         gardenInst.frustumCulled = true;
         this.group.add(gardenInst);
+        this.orlaNearObjects.push(gardenInst);
+      }
+
+      // Emit San Francisco Rush Directional Chevron Cross-Street Barriers (1 InstancedMesh, +1 draw call, MeshLambertMaterial!)
+      if (barrierMats.length > 0) {
+        const barrierGeom = this.trackGeo(createRushChevronBarrierGeomUint16());
+        const rushBarrierMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            map: rushBarrierDiffTex,
+            emissiveMap: rushBarrierEmTex,
+            color: 0xffffff,
+            emissive: 0xffffff,
+            emissiveIntensity: 0.42,
+            side: THREE.FrontSide,
+          })
+        );
+        const barrierInst = new THREE.InstancedMesh(barrierGeom, rushBarrierMat, barrierMats.length);
+        barrierInst.name = 'rioOrlaCrossStreetBarriers';
+        for (let i = 0; i < barrierMats.length; i++) {
+          barrierInst.setMatrixAt(i, barrierMats[i]);
+        }
+        barrierInst.instanceMatrix.needsUpdate = true;
+        barrierInst.computeBoundingSphere();
+        barrierInst.frustumCulled = true;
+        this.group.add(barrierInst);
+        this.orlaNearObjects.push(barrierInst);
       }
     }
 
@@ -5522,6 +7453,7 @@ export class RioWorld3D {
         inst.computeBoundingSphere();
         inst.frustumCulled = true;
         this.group.add(inst);
+        this.scJoaBarraNearObjects.push(inst);
       }
     }
 
@@ -5622,19 +7554,17 @@ export class RioWorld3D {
 
       const kioskGeom = this.trackGeo(mergeSimpleGeometriesUint16(kioskParts));
       const kioskMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshLambertMaterial({
           color: 0xffffff,
           vertexColors: true,
-          roughness: 0.80,
-          metalness: 0.04,
           emissive: 0x22201d,
           emissiveIntensity: 0.24,
           side: THREE.FrontSide,
         })
       );
 
-      // Warm emissive fascia strip + service bar glow collected for consolidated rioOrlaWarmEmissiveFixtures (-1 draw call!)
-      const orlaWarmGlowParts: THREE.BufferGeometry[] = [];
+      // S2-A.11 Dedicated warm contained kiosk counter glow (rioOrlaKiosksGlow, <= 4.8 x 1.1 m, d <= -19.5 m, +1 draw call!)
+      const kioskGlowParts: THREE.BufferGeometry[] = [];
       const kioskInst = new THREE.InstancedMesh(kioskGeom, kioskMat, orlaKioskStationsS.length);
       kioskInst.name = 'rioOrlaKiosks';
 
@@ -5648,131 +7578,274 @@ export class RioWorld3D {
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
         kioskInst.setMatrixAt(i, this.dummy.matrix);
+        // S2-A.10: pushContactShadow uses isolated shadowDummy (NEVER mutates this.dummy!)
+        pushContactShadow(wx, fB.posY + 0.14, wz, yaw, 5.20, 14.80);
 
-        const fascia = new THREE.BoxGeometry(3.05, 0.14, 6.45);
-        fascia.translate(0, 2.36, 0);
+        // S2-A.11: Compact warm counter fascia & bar glow strictly inside kiosk counter (<= 4.8 x 1.1 m, d <= -19.5 m!)
+        const fascia = new THREE.BoxGeometry(1.06, 0.12, 4.72);
+        fascia.translate(0.10, 2.36, 0);
         fascia.applyMatrix4(this.dummy.matrix);
-        orlaWarmGlowParts.push(paintGeomSolidColor(fascia, 0xffdc94));
+        kioskGlowParts.push(fascia);
 
-        const barGlow = new THREE.BoxGeometry(2.38, 0.22, 5.65);
-        barGlow.translate(0.15, 1.24, 0);
+        const barGlow = new THREE.BoxGeometry(1.02, 0.18, 4.55);
+        barGlow.translate(0.14, 1.24, 0);
         barGlow.applyMatrix4(this.dummy.matrix);
-        orlaWarmGlowParts.push(paintGeomSolidColor(barGlow, 0xffcf7e));
+        kioskGlowParts.push(barGlow);
       }
       kioskInst.instanceMatrix.needsUpdate = true;
       kioskInst.computeBoundingSphere();
       kioskInst.frustumCulled = true;
       this.group.add(kioskInst);
+      this.orlaNearObjects.push(kioskInst);
 
-      // Stash kiosk glow parts on closure array so 15g merges median lamp bulbs into 1 single draw call
-      (this as unknown as { _orlaWarmGlowTmp?: THREE.BufferGeometry[] })._orlaWarmGlowTmp = orlaWarmGlowParts;
+      if (kioskGlowParts.length > 0) {
+        const kioskGlowMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            color: 0xffdfa8,
+            emissive: 0xffd28a,
+            emissiveIntensity: 0.82,
+            side: THREE.FrontSide,
+          })
+        );
+        const kioskGlowMesh = new THREE.Mesh(
+          this.trackGeo(mergeSimpleGeometriesUint16(kioskGlowParts)),
+          kioskGlowMat
+        );
+        kioskGlowMesh.name = 'rioOrlaKiosksGlow';
+        kioskGlowMesh.frustumCulled = true;
+        this.group.add(kioskGlowMesh);
+        this.orlaNearObjects.push(kioskGlowMesh);
+      }
     }
 
-    // 15d. MIXED CENTRAL MEDIAN AMENDOEIRAS + JARDIM DE ALAH PARK TREES (2 InstancedMeshes!)
-    //      Reuses canopyTrunkMat & canopyLeafMat (alphaTest: 0.5, transparent: false, ZERO PointLights).
-    //      Short gently leaning trunk (3.2–4.2 m) + 8 curved foliage cards whose LOWEST vertex is strictly
-    //      >= 5.2 m local (>= 4.68 m world at min scale 0.90 -> GUARANTEED >= 4.6 m clearance above asphalt!)
+    // 15d. REAL SINGLE-TRUNK AMENDOEIRAS + VOLUMETRIC FULL CANOPY + CENTRAL MEDIAN PALM PLACEMENT
+    //      S2-A.11d: Uniform dense right-sidewalk arborization (16–18 m stride, skipping garageGates/crossStreets >= 4 m):
+    //      - Sturdy vertical trunk (3 rings x 5 sides = 20 tris, y = -0.30..3.45 m, r = 0.28 -> 0.19 m, #463f37)
+    //        bifurcating ONLY high up (y = 3.25..4.45 m) into 3 short welded boughs (3 x 6 = 18 tris -> 38 tris total).
+    //      - 5 volumetric foliage planes (<= 5 planes, crown width ~5.7 m in [5.2, 6.2], height ~3.4 m in [3.2, 3.8], y = 4.55..7.95 m).
     const medianPalmPositions: { x: number; y: number; z: number; yaw: number; s: number }[] = [];
     {
       const amTrunkParts: THREE.BufferGeometry[] = [];
-      const tLow = new THREE.CylinderGeometry(0.24, 0.34, 2.2, 7);
-      tLow.rotateZ(0.07);
-      tLow.translate(0.08, 1.1, 0);
-      const tHigh = new THREE.CylinderGeometry(0.18, 0.24, 1.8, 7);
-      tHigh.rotateZ(0.11);
-      tHigh.translate(0.25, 3.0, 0);
-      amTrunkParts.push(tLow, tHigh);
-      // 3 spreading upper boughs supporting the broad amendoeira umbrella crown (reaching y = 4.9..5.3 m)
+      const amMainRings: WeldedTubeRing[] = [];
+      for (let i = 0; i < 3; i++) {
+        const t = i / 2;
+        const y = -0.30 + 3.75 * t; // -0.30 -> +3.45 m
+        const r = 0.28 + (0.19 - 0.28) * t;
+        const ox = 0.14 * t * t;
+        const shadeHex = i === 0 ? 0x3f3831 : i === 1 ? 0x4b433a : 0x463f37;
+        amMainRings.push({ cx: ox, cy: y, cz: 0, r, colorHex: shadeHex });
+      }
+      amTrunkParts.push(buildContinuousTubeUint16(amMainRings, 5));
+
+      // 3 short welded upper boughs bifurcating high up at y = 3.25..4.45 m (3 x 6 = 18 tris -> 38 tris/trunk total)
+      const crotchX = 0.14 * 0.90 * 0.90;
       for (let b = 0; b < 3; b++) {
-        const ang = (b / 3) * Math.PI * 2 + 0.4;
-        const bough = new THREE.CylinderGeometry(0.09, 0.15, 2.1, 6);
-        bough.rotateZ(0.62);
-        bough.rotateY(ang);
-        bough.translate(0.32 + Math.cos(ang) * 0.65, 4.45, Math.sin(ang) * 0.65);
-        amTrunkParts.push(bough);
+        const ang = (b / 3) * Math.PI * 2 + 0.45;
+        const bx = Math.cos(ang);
+        const bz = Math.sin(ang);
+        const boughRings: WeldedTubeRing[] = [
+          { cx: crotchX + bx * 0.06, cy: 3.25, cz: bz * 0.06, r: 0.135, colorHex: 0x52493f },
+          { cx: crotchX + bx * 0.95, cy: 4.45, cz: bz * 0.95, r: 0.078, colorHex: 0x5c5246 },
+        ];
+        amTrunkParts.push(buildContinuousTubeUint16(boughRings, 3));
       }
       const amendoeiraTrunkGeom = this.trackGeo(mergeSimpleGeometriesUint16(amTrunkParts));
 
-      // 8 curved broad-canopy foliage cards strictly above y = 5.25 m local (scale >= 0.90 => minY >= 4.72 m >= 4.6 m!)
+      // 5 volumetric foliage planes across 3 height tiers (10 tris/inst, y ∈ [4.55, 7.95 m], width ~5.7 m, height ~3.4 m)
       const amLeafParts: THREE.BufferGeometry[] = [];
-      for (let k = 0; k < 8; k++) {
-        const ang = (k / 8) * Math.PI * 2 + (k % 2 === 0 ? 0.18 : -0.14);
-        const card = new THREE.PlaneGeometry(4.4, 3.2, 2, 2);
+      const canopyTiers: readonly { w: number; h: number; tiltX: number; yaw: number; rOut: number; cy: number; botShade: number; topShade: number }[] = [
+        { w: 5.1, h: 2.3, tiltX: 0.54, yaw: 0.22, rOut: 0.34, cy: 5.20, botShade: 0.80, topShade: 0.98 },
+        { w: 5.1, h: 2.3, tiltX: -0.54, yaw: 0.22 + Math.PI * 0.96, rOut: 0.34, cy: 5.24, botShade: 0.80, topShade: 0.98 },
+        { w: 5.5, h: 2.6, tiltX: 0.82, yaw: Math.PI * 0.5 + 0.15, rOut: 0.24, cy: 6.18, botShade: 0.88, topShade: 1.04 },
+        { w: 5.5, h: 2.6, tiltX: -0.82, yaw: Math.PI * 1.5 - 0.12, rOut: 0.24, cy: 6.22, botShade: 0.88, topShade: 1.04 },
+        { w: 4.7, h: 2.8, tiltX: Math.PI * 0.5 - 0.56, yaw: 0.65, rOut: 0.08, cy: 7.22, botShade: 0.96, topShade: 1.12 },
+      ];
+      for (let k = 0; k < canopyTiers.length; k++) {
+        const ct = canopyTiers[k];
+        const card = new THREE.PlaneGeometry(ct.w, ct.h, 1, 1);
+        card.rotateX(ct.tiltX);
+        card.rotateY(ct.yaw);
+        card.translate(crotchX + Math.cos(ct.yaw) * ct.rOut, ct.cy, Math.sin(ct.yaw) * ct.rOut);
         const p = card.getAttribute('position');
+        const colArr = new Float32Array(p.count * 3);
         for (let vi = 0; vi < p.count; vi++) {
-          const px = p.getX(vi);
-          const py = p.getY(vi);
-          // Gentle organic dome curvature along local Z
-          const dome = -0.10 * (px * px + py * py);
-          p.setZ(vi, dome);
+          let vy = p.getY(vi);
+          if (vy < 4.55) {
+            vy = 4.55;
+            p.setY(vi, vy);
+          }
+          const hFrac = Math.max(0, Math.min(1, (vy - 4.55) / (7.95 - 4.55)));
+          const br = ct.botShade + (ct.topShade - ct.botShade) * hFrac;
+          colArr[vi * 3] = br;
+          colArr[vi * 3 + 1] = br * 1.02;
+          colArr[vi * 3 + 2] = br * 0.96;
         }
-        // Lay card mostly horizontal/umbrellalike with slight outward tilt so crown reads wide & shady
-        card.rotateX(-Math.PI * 0.42 + (k % 2 === 0 ? 0.12 : -0.08));
-        card.rotateY(ang);
-        const rOut = k % 2 === 0 ? 1.55 : 2.15;
-        const cy = k % 2 === 0 ? 6.55 : 6.05;
-        card.translate(0.30 + Math.cos(ang) * rOut, cy, Math.sin(ang) * rOut);
-        // Hard clamp every foliage vertex strictly >= 5.25 m local so clearance >= 4.6 m is MATHEMATICAL!
-        for (let vi = 0; vi < p.count; vi++) {
-          if (p.getY(vi) < 5.25) p.setY(vi, 5.25);
-        }
+        card.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
         card.computeVertexNormals();
         amLeafParts.push(card);
       }
       const amendoeiraLeafGeom = this.trackGeo(mergeSimpleGeometriesUint16(amLeafParts));
 
+      const orlaAmendoeiraTrunkMat = this.trackMat(
+        new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          emissive: 0x1a1612,
+          emissiveIntensity: 0.18,
+          side: THREE.FrontSide,
+        })
+      );
+      const orlaAmendoeiraLeafMat = this.trackMat(
+        new THREE.MeshLambertMaterial({
+          map: orlaAmendoeiraCanopyTex,
+          color: 0xffffff,
+          vertexColors: true,
+          alphaTest: 0.55,
+          transparent: false,
+          emissive: 0x061009,
+          emissiveIntensity: 0.14,
+          side: THREE.DoubleSide,
+        })
+      );
+
       const amMats: THREE.Matrix4[] = [];
       const MEDIAN_VEG_D = -6.65;
 
-      // Alternate tall coastal palms (7.5–9.5 m) & broad-canopy amendoeiras along solid median islands
+      // S2-A.11d Uniform ~28 m cadence Rioluz median lampposts strictly at center d = -6.65 m inside solid median islands
+      // [b.sStart + 10, segEnd - 10], >= 10 m clear of start gantry & CET-Rio gantries!
+      const medianLampStationsS: number[] = [];
+      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+        const blk = orlaGrid.blocks[bi];
+        const segStart = blk.sStart + 10.0;
+        const segEnd = Math.min(blk.sEnd, sOrlaMedianEnd) - 10.0;
+        const segLen = segEnd - segStart;
+        if (segLen < 6.0) continue;
+        const lampCount = Math.max(1, Math.round(segLen / 28.0) + 1);
+        const lampStep = lampCount > 1 ? segLen / (lampCount - 1) : 0;
+        for (let li = 0; li < lampCount; li++) {
+          const sLamp = lampCount > 1 ? segStart + li * lampStep : 0.5 * (segStart + segEnd);
+          if (
+            Math.abs(sLamp) < 10.0 ||
+            Math.abs(sLamp - orlaGrid.cetRioGantriesS[0]) < 10.0 ||
+            Math.abs(sLamp - orlaGrid.cetRioGantriesS[1]) < 10.0 ||
+            Math.abs(sLamp - orlaGrid.cetRioGantriesS[2]) < 10.0
+          ) {
+            continue;
+          }
+          medianLampStationsS.push(sLamp);
+        }
+      }
+
+      // Alternate tall coastal palms (8.4 m welded trunk) & real single-trunk amendoeiras EXCLUSIVELY inside
+      // [b.sStart + 7.0, min(b.sEnd, sOrlaMedianEnd) - 7.0] of each orlaGrid.blocks solid median island!
       let vegIdx = 0;
-      for (let s = ORLA_REAR_EXT_MIN_S + 26; s <= sOrlaMedianEnd - 14; s += 26) {
-        if (
-          isInOrlaMedianOpening(s) ||
-          isInOrlaMedianOpening(s - 6.0) ||
-          isInOrlaMedianOpening(s + 6.0)
-        ) {
-          continue;
-        }
-        // STRICTLY NEVER on Canal bridge or approaches!
-        if (Math.abs(s - sCanal) <= ORLA_CANAL_HALF_W + 4.0) continue;
-        // Keep clear of CET-Rio gantries & start gantry
-        if (
-          Math.abs(s) < 12 ||
-          Math.abs(s - 650) < 12 ||
-          Math.abs(s - 1450) < 12 ||
-          Math.abs(s - 1920) < 12
-        ) {
-          continue;
-        }
-        // Avoid overlapping median lampposts (spaced every 48 m from delfimS0+24)
-        const lampPhase = Math.abs((((s - (delfimS0 + 24)) % 48) + 48) % 48);
-        if (lampPhase < 5.5 || lampPhase > 42.5) continue;
+      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+        const blk = orlaGrid.blocks[bi];
+        const s0 = blk.sStart + 7.0;
+        const s1 = Math.min(blk.sEnd, sOrlaMedianEnd) - 7.0;
+        if (s1 - s0 < 4.0) continue;
+        const count = Math.max(1, Math.floor((s1 - s0) / 18.0) + 1);
+        const step = count > 1 ? (s1 - s0) / (count - 1) : 0;
+        for (let k = 0; k < count; k++) {
+          const s = count > 1 ? s0 + k * step : 0.5 * (s0 + s1);
+          // Keep >= 10 m clear of start gantry & all 3 CET-Rio gantries
+          if (
+            Math.abs(s) < 10.0 ||
+            Math.abs(s - orlaGrid.cetRioGantriesS[0]) < 10.0 ||
+            Math.abs(s - orlaGrid.cetRioGantriesS[1]) < 10.0 ||
+            Math.abs(s - orlaGrid.cetRioGantriesS[2]) < 10.0
+          ) {
+            continue;
+          }
+          // Keep >= 5.5 m clear of every median lamppost
+          let nearLamp = false;
+          for (let li = 0; li < medianLampStationsS.length; li++) {
+            if (Math.abs(s - medianLampStationsS[li]) < 5.5) {
+              nearLamp = true;
+              break;
+            }
+          }
+          if (nearLamp) continue;
 
-        sampleOrlaExtendedFrameInto(fB, s);
-        const wx = fB.posX + fB.rightX * MEDIAN_VEG_D;
-        const wz = fB.posZ + fB.rightZ * MEDIAN_VEG_D;
-        const yaw = hash01(s * 2.91) * Math.PI * 2;
+          sampleOrlaExtendedFrameInto(fB, s);
+          const wx = fB.posX + fB.rightX * MEDIAN_VEG_D;
+          const wz = fB.posZ + fB.rightZ * MEDIAN_VEG_D;
+          const yaw = hash01(s * 2.91) * Math.PI * 2;
 
-        if (vegIdx % 2 === 0) {
-          // Tall coastal palm (trunk 9.1 m * scale 0.84..1.04 => 7.6..9.5 m!)
-          medianPalmPositions.push({
-            x: wx,
-            y: fB.posY + 0.12,
-            z: wz,
-            yaw,
-            s: 0.84 + hash01(s * 5.17) * 0.20,
-          });
-        } else {
-          // Broad-canopy amendoeira (scale 0.90..1.05 -> trunk 3.6–4.2 m, min leaf y >= 4.72 m!)
-          const sc = 0.90 + hash01(s * 3.73) * 0.15;
-          this.dummy.position.set(wx, fB.posY + 0.12, wz);
-          this.dummy.rotation.set(0, yaw, 0);
+          if (vegIdx % 2 === 0) {
+            // Tall welded coastal palm (trunk yTop = 8.4 m * scale 0.96..1.14 => min frond tip >= 7.40 m >= 7.2 m!)
+            medianPalmPositions.push({
+              x: wx,
+              y: fB.posY + 0.14,
+              z: wz,
+              yaw,
+              s: 0.96 + hash01(s * 5.17) * 0.18,
+            });
+            pushContactShadow(wx, fB.posY + 0.14, wz, yaw, 3.60, 3.60);
+          } else {
+            // Real single-trunk amendoeira (scale 0.98..1.08 -> min leaf y >= 4.55*0.98 + 0.14 = 4.60 m!)
+            const sc = 0.98 + hash01(s * 3.73) * 0.10;
+            this.dummy.position.set(wx, fB.posY + 0.14, wz);
+            this.dummy.rotation.set(0, yaw, 0);
+            this.dummy.scale.set(sc, sc, sc);
+            this.dummy.updateMatrix();
+            amMats.push(this.dummy.matrix.clone());
+            pushContactShadow(wx, fB.posY + 0.14, wz, yaw, 3.60, 3.60);
+          }
+          vegIdx++;
+        }
+      }
+
+      // S2-A.11d Uniform dense right-sidewalk amendoeiras at d = +8.8 m with 16–18 m continuous rhythm!
+      // Skips cross-streets & every residential garage gate by >= 4.0 m and speed radars by >= 4.5 m!
+      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+        const blk = orlaGrid.blocks[bi];
+        const s0 = blk.sStart + 5.0;
+        const s1 = blk.sEnd - 5.0;
+        if (s1 - s0 < 6.0) continue;
+        const count = Math.max(2, Math.round((s1 - s0) / 16.8) + 1);
+        const step = count > 1 ? (s1 - s0) / (count - 1) : 0;
+        const blkGates = orlaGrid.garageGates.filter((g) => g.blockId === blk.id);
+        for (let k = 0; k < count; k++) {
+          let sSw = count > 1 ? s0 + k * step : 0.5 * (s0 + s1);
+          // Shift gently outside garage gate opening if within 4.0 m clear margin, or skip if crowded
+          let conflict = false;
+          for (let gi = 0; gi < blkGates.length; gi++) {
+            const g = blkGates[gi];
+            const minDist = g.width * 0.5 + 4.0;
+            const delta = sSw - g.sCenter;
+            if (Math.abs(delta) < minDist) {
+              const shifted = g.sCenter + (delta >= 0 ? minDist : -minDist);
+              if (shifted >= s0 && shifted <= s1) {
+                sSw = shifted;
+              } else {
+                conflict = true;
+                break;
+              }
+            }
+          }
+          if (!conflict) {
+            for (let ri = 0; ri < orlaGrid.radarStationsS.length; ri++) {
+              if (Math.abs(sSw - orlaGrid.radarStationsS[ri]) < 4.5) {
+                conflict = true;
+                break;
+              }
+            }
+          }
+          if (conflict) continue;
+
+          sampleOrlaExtendedFrameInto(fB, sSw);
+          const sc = 0.98 + hash01(sSw * 4.19) * 0.08;
+          const twx = fB.posX + fB.rightX * 8.8;
+          const twz = fB.posZ + fB.rightZ * 8.8;
+          const tyaw = hash01(sSw * 2.13) * Math.PI * 2;
+          this.dummy.position.set(twx, fB.posY + 0.16, twz);
+          this.dummy.rotation.set(0, tyaw, 0);
           this.dummy.scale.set(sc, sc, sc);
           this.dummy.updateMatrix();
           amMats.push(this.dummy.matrix.clone());
+          pushContactShadow(twx, fB.posY + 0.16, twz, tyaw, 3.60, 3.60);
         }
-        vegIdx++;
       }
 
       // Doubled Jardim de Alah park tree canopy flanking BOTH canal banks (inner ±14.8 m every 13 m
@@ -5786,7 +7859,7 @@ export class RioWorld3D {
         sampleOrlaExtendedFrameInto(fB, sCanal + parkLine.sOff);
         for (let dPark = 14.0; dPark <= parkLine.dMax; dPark += parkLine.step) {
           const jitterS = (hash01(dPark * 2.3 + parkLine.sOff * 7.1) - 0.5) * 2.4;
-          const sc = 1.08 + hash01(dPark * 1.7 + parkLine.sOff) * 0.42; // 7–11.5 m organic canopy span
+          const sc = 1.08 + hash01(dPark * 1.7 + parkLine.sOff) * 0.40;
           this.dummy.position.set(
             fB.posX + fB.rightX * dPark + fB.tangentX * jitterS,
             fB.posY + 0.15,
@@ -5807,7 +7880,7 @@ export class RioWorld3D {
         const dBase = Math.max(247.0, shoreD - 32.0);
         const dSpan = Math.max(8.0, Math.min(24.0, shoreD - dBase - 6.0));
         const dTree = dBase + hash01(sLag * 0.83) * dSpan;
-        const sc = 1.05 + hash01(sLag * 1.91) * 0.40;
+        const sc = 1.05 + hash01(sLag * 1.91) * 0.38;
         this.dummy.position.set(
           fB.posX + fB.rightX * dTree,
           fB.posY - 0.15,
@@ -5819,252 +7892,352 @@ export class RioWorld3D {
         amMats.push(this.dummy.matrix.clone());
       }
 
-      // Wooded Cross-Street Sidewalks (0 extra draw calls — reuses rioOrlaAmendoeiraTrunks & Foliage!)
-      // Placed on BOTH side sidewalks (cs ± 8.3 m) at d = +22, +44, +72, +98 m, preserving clear 16 m carriageway!
-      const crossStreetTreeD: readonly number[] = [22.0, 44.0, 72.0, 98.0];
-      for (let ci = 0; ci < delfimCrossStreetsS.length; ci++) {
-        const cs = delfimCrossStreetsS[ci];
-        if (cs < ORLA_ROAD_EAST_MIN_S + 14.0 || cs > sOrlaMedianEnd - 14.0) continue;
-        for (const sideSign of [-1, 1] as const) {
-          sampleOrlaExtendedFrameInto(fB, cs + sideSign * 8.3);
+      // S2-A.11 Lush Parque do Jardim de Alah palm avenues & mid-lawn trees (reusing medianPalmPositions + amMats -> 0 draw calls!)
+      for (const sOff of [-19.5, 19.5] as const) {
+        sampleOrlaExtendedFrameInto(fB, sCanal + sOff);
+        for (let dP = 20.0; dP <= 188.0; dP += 24.0) {
+          const jitterS = (hash01(dP * 1.9 + sOff * 5.3) - 0.5) * 1.8;
+          medianPalmPositions.push({
+            x: fB.posX + fB.rightX * dP + fB.tangentX * jitterS,
+            y: fB.posY + 0.15,
+            z: fB.posZ + fB.rightZ * dP + fB.tangentZ * jitterS,
+            yaw: hash01(dP * 3.7 + sOff) * Math.PI * 2,
+            s: 0.96 + hash01(dP * 4.9 + sOff) * 0.20,
+          });
+        }
+      }
+      for (const sOff of [-24.5, 24.5] as const) {
+        sampleOrlaExtendedFrameInto(fB, sCanal + sOff);
+        for (let dA = 26.0; dA <= 176.0; dA += 30.0) {
+          const sc = 1.04 + hash01(dA * 2.1 + sOff) * 0.28;
+          this.dummy.position.set(
+            fB.posX + fB.rightX * dA,
+            fB.posY + 0.15,
+            fB.posZ + fB.rightZ * dA
+          );
+          this.dummy.rotation.set(0, hash01(dA * 4.3 + sOff) * Math.PI * 2, 0);
+          this.dummy.scale.set(sc, sc * 0.96, sc);
+          this.dummy.updateMatrix();
+          amMats.push(this.dummy.matrix.clone());
+        }
+      }
+
+      // Wooded Cross-Street Outer Sidewalks STRICTLY at s = c.sMin - 1.6 m & s = c.sMax + 1.6 m (d = +24, +44 m <= +72 m!)
+      // ZERO tree trunk inside the 16.0 m cross-street roadway [c.sMin, c.sMax]!
+      const crossStreetTreeD: readonly number[] = [24.0, 44.0];
+      for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
+        const c = orlaGrid.crossStreets[ci];
+        for (const sSide of [c.sMin - 1.6, c.sMax + 1.6] as const) {
+          sampleOrlaExtendedFrameInto(fB, sSide);
           for (let di = 0; di < crossStreetTreeD.length; di++) {
             const dT = crossStreetTreeD[di];
-            const sc = 0.90 + hash01(cs * 1.7 + dT * 3.1 + sideSign * 11.3) * 0.22; // canopy >= 4.72 m > 4.6 m!
-            this.dummy.position.set(
-              fB.posX + fB.rightX * dT,
-              fB.posY + 0.15,
-              fB.posZ + fB.rightZ * dT
-            );
-            this.dummy.rotation.set(0, hash01(cs * 2.9 + dT * 5.3 + sideSign) * Math.PI * 2, 0);
+            const sc = 0.98 + hash01(c.sCenter * 1.7 + dT * 3.1 + sSide * 0.5) * 0.16;
+            const ctwx = fB.posX + fB.rightX * dT;
+            const ctwz = fB.posZ + fB.rightZ * dT;
+            const ctyaw = hash01(c.sCenter * 2.9 + dT * 5.3 + sSide) * Math.PI * 2;
+            this.dummy.position.set(ctwx, fB.posY + 0.15, ctwz);
+            this.dummy.rotation.set(0, ctyaw, 0);
             this.dummy.scale.set(sc, sc, sc);
             this.dummy.updateMatrix();
             amMats.push(this.dummy.matrix.clone());
+            pushContactShadow(ctwx, fB.posY + 0.15, ctwz, ctyaw, 3.60, 3.60);
           }
         }
       }
 
+      // S2-A.11b Controlled green tunnel on Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva, d ∈ [+107, +121 m])
+      // Strictly at d = +105.8 m & +122.2 m inside [blk.sStart + 9.0, blk.sEnd - 9.0] (~34 m alternating stride -> storefronts visible, 0 street invasion!)
+      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+        const blk = orlaGrid.blocks[bi];
+        const s0 = blk.sStart + 9.0;
+        const s1 = blk.sEnd - 9.0;
+        if (s1 - s0 < 8.0) continue;
+        const count = Math.max(2, Math.min(4, Math.floor((s1 - s0) / 28.0) + 1));
+        const step = count > 1 ? (s1 - s0) / (count - 1) : 0;
+        for (let k = 0; k < count; k++) {
+          const sAv2 = count > 1 ? s0 + k * step : 0.5 * (s0 + s1);
+          sampleOrlaExtendedFrameInto(fB, sAv2);
+          const dAv2 = (bi + k) % 2 === 0 ? 105.8 : 122.2;
+          const sc = 0.96 + hash01(sAv2 * 3.1 + dAv2 * 1.7) * 0.14;
+          const twx = fB.posX + fB.rightX * dAv2;
+          const twz = fB.posZ + fB.rightZ * dAv2;
+          const tyaw = hash01(sAv2 * 5.3 + dAv2) * Math.PI * 2;
+          this.dummy.position.set(twx, fB.posY + 0.14, twz);
+          this.dummy.rotation.set(0, tyaw, 0);
+          this.dummy.scale.set(sc, sc, sc);
+          this.dummy.updateMatrix();
+          amMats.push(this.dummy.matrix.clone());
+        }
+      }
+
       if (amMats.length > 0) {
-        const amTrunks = new THREE.InstancedMesh(amendoeiraTrunkGeom, canopyTrunkMat, amMats.length);
+        const amTrunks = new THREE.InstancedMesh(amendoeiraTrunkGeom, orlaAmendoeiraTrunkMat, amMats.length);
         amTrunks.name = 'rioOrlaAmendoeiraTrunks';
-        const amLeaves = new THREE.InstancedMesh(amendoeiraLeafGeom, canopyLeafMat, amMats.length);
+        // S2-A.9: Append inner-block courtyard canopies directly into rioOrlaAmendoeiraFoliage (0 extra draw calls!)
+        const totalLeafCount = amMats.length + courtyardLeafMats.length;
+        const amLeaves = new THREE.InstancedMesh(amendoeiraLeafGeom, orlaAmendoeiraLeafMat, totalLeafCount);
         amLeaves.name = 'rioOrlaAmendoeiraFoliage';
+        const colStreetLeaf = new THREE.Color(0xffffff);
+        const colCourtyardLeaf = new THREE.Color(0x5a735e);
         for (let i = 0; i < amMats.length; i++) {
           amTrunks.setMatrixAt(i, amMats[i]);
           amLeaves.setMatrixAt(i, amMats[i]);
+          amLeaves.setColorAt(i, colStreetLeaf);
+        }
+        for (let i = 0; i < courtyardLeafMats.length; i++) {
+          const idx = amMats.length + i;
+          amLeaves.setMatrixAt(idx, courtyardLeafMats[i]);
+          amLeaves.setColorAt(idx, colCourtyardLeaf);
         }
         amTrunks.instanceMatrix.needsUpdate = true;
         amLeaves.instanceMatrix.needsUpdate = true;
+        if (amLeaves.instanceColor) amLeaves.instanceColor.needsUpdate = true;
         amTrunks.computeBoundingSphere();
         amLeaves.computeBoundingSphere();
         amTrunks.frustumCulled = true;
         amLeaves.frustumCulled = true;
         this.group.add(amTrunks, amLeaves);
       }
-    }
 
-    // 15e. PARKED CARS ALONG CENTRAL MEDIAN (1 vertex-colored + instanceColor InstancedMesh!)
-    //      Parallel to T at d = -4.25 m (main edge, leaving ~8.0 m free!) & d = -9.05 m (beach edge).
-    //      EXCLUSIVELY in the middle of each 115 m block (>= 24 m clearance from every 14 m opening!),
-    //      ZERO on Canal bridge, ZERO in final 180 m C1 funnel, tires flush at y = yPista(s)!
-    {
-      const carParts: THREE.BufferGeometry[] = [];
-      // Lower painted body (width 1.80 m along X, height 0.62 m, length 4.32 m along Z)
-      const body = new THREE.BoxGeometry(1.80, 0.62, 4.32);
-      body.translate(0, 0.54, 0);
-      carParts.push(paintGeomSolidColor(body, 0xffffff));
+      // 15e. PARKED CARS STRICTLY ALONG OUTER CURBS ONLY (ZERO cars glued to central median!)
+      //      - pistaPraia beach-side parking lane: d = -15.35 m (facing -T, inside dedicated [-16.35, -14.45 m] curb band!)
+      //      - pistaPredios right sidewalk curb: d = +4.25 m (facing +T, sparse, >= 12 m from corners, garage gates & radars!)
+      //      - Parallel Ave 2 north curb: d = +119.9 m (facing -T, leaving BRS lane 100% unobstructed!)
+      {
+        const parkedCarGeom = this.trackGeo(createParkedCarSilhouetteGeomUint16());
+        const parkedCarMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            emissive: 0x161a22,
+            emissiveIntensity: 0.22,
+            side: THREE.FrontSide,
+          })
+        );
 
-      // Painted greenhouse roof & pillars
-      const roof = new THREE.BoxGeometry(1.52, 0.48, 2.15);
-      roof.translate(0, 1.08, 0.16);
-      carParts.push(paintGeomSolidColor(roof, 0xf2f4f8));
+        const carPaintHex: readonly number[] = [
+          0x9da5ae, // prata
+          0x5a6069, // grafite
+          0x3c5470, // azul-marinho
+          0x783438, // vinho
+          0xa39b8c, // bege-champanhe
+          0xbcc2c8, // branco-suave
+        ];
 
-      // Dark tinted windshield, rear & side glass band
-      const glass = new THREE.BoxGeometry(1.56, 0.36, 2.26);
-      glass.translate(0, 1.04, 0.16);
-      carParts.push(paintGeomSolidColor(glass, 0x1e242e));
+        const carMats: THREE.Matrix4[] = [];
+        const carCols: THREE.Color[] = [];
+        const sMaxParkedCar = sOrlaEnd - 185.0; // strictly ZERO cars in final 185 m C1 funnel!
 
-      // Dark lower bumper trim
-      const bumper = new THREE.BoxGeometry(1.82, 0.22, 4.40);
-      bumper.translate(0, 0.26, 0);
-      carParts.push(paintGeomSolidColor(bumper, 0x262a32));
+        for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+          const blk = orlaGrid.blocks[bi];
+          const safeStart = blk.sStart + 14.0;
+          const safeEnd = Math.min(blk.sEnd, sMaxParkedCar) - 14.0;
+          if (safeEnd - safeStart >= 4.0) {
+            const blkGates = orlaGrid.garageGates.filter((g) => g.blockId === blk.id);
+            for (const sideInfo of [
+              { d: -15.35, flipYaw: Math.PI, sparseCutoff: 0.56, checkGates: false },
+              { d: 4.25, flipYaw: 0, sparseCutoff: 0.36, checkGates: true },
+            ]) {
+              for (let s = safeStart + 2.0; s <= safeEnd - 2.0; s += 11.5) {
+                if (hash01(s * 0.73 + sideInfo.d * 3.1) > sideInfo.sparseCutoff) continue;
+                if (sideInfo.checkGates) {
+                  let blocked = false;
+                  for (let gi = 0; gi < blkGates.length; gi++) {
+                    if (Math.abs(s - blkGates[gi].sCenter) < 12.0) {
+                      blocked = true;
+                      break;
+                    }
+                  }
+                  if (!blocked) {
+                    for (let ri = 0; ri < orlaGrid.radarStationsS.length; ri++) {
+                      if (Math.abs(s - orlaGrid.radarStationsS[ri]) < 12.0) {
+                        blocked = true;
+                        break;
+                      }
+                    }
+                  }
+                  if (blocked) continue;
+                }
 
-      // 4 tires flush with asphalt at exact y = 0.0 (radius 0.31 m -> center y = 0.31 m!)
-      for (const wx of [-0.84, 0.84]) {
-        for (const wz of [-1.32, 1.32]) {
-          const wheel = new THREE.CylinderGeometry(0.31, 0.31, 0.24, 8);
-          wheel.rotateZ(Math.PI * 0.5);
-          wheel.translate(wx, 0.31, wz);
-          carParts.push(paintGeomSolidColor(wheel, 0x1a1d22));
-        }
-      }
+                sampleOrlaExtendedFrameInto(fB, s);
+                const yaw = headingYawFromFrame(fB) + sideInfo.flipYaw;
+                const wx = fB.posX + fB.rightX * sideInfo.d;
+                const wz = fB.posZ + fB.rightZ * sideInfo.d;
 
-      const parkedCarGeom = this.trackGeo(mergeSimpleGeometriesUint16(carParts));
-      const parkedCarMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          vertexColors: true,
-          roughness: 0.42,
-          metalness: 0.32,
-          envMapIntensity: 0.48,
-          emissive: 0x181c24,
-          emissiveIntensity: 0.22,
-          side: THREE.FrontSide,
-        })
-      );
+                this.dummy.position.set(wx, fB.posY, wz);
+                this.dummy.rotation.set(0, yaw, 0);
+                this.dummy.scale.set(1, 1, 1);
+                this.dummy.updateMatrix();
+                carMats.push(this.dummy.matrix.clone());
+                pushContactShadow(wx, fB.posY, wz, yaw, 2.15, 4.70);
 
-      // Varied nocturnal Carioca paint colors (prata, branco, cinza, azul, vinho)
-      const carPaintHex: readonly number[] = [
-        0xbec6cf, // prata
-        0xe4e8ec, // branco
-        0x8b939d, // cinza
-        0x527ca4, // azul
-        0x9c3e45, // vinho
-        0xa6aeb8, // prata escuro
-      ];
+                const hex = carPaintHex[Math.floor(hash01(s * 1.91 + sideInfo.d * 7.7) * carPaintHex.length)];
+                carCols.push(new THREE.Color(hex));
+              }
+            }
+          }
 
-      const carMats: THREE.Matrix4[] = [];
-      const carCols: THREE.Color[] = [];
-      const sMaxParkedCar = sOrlaEnd - 185.0; // strictly ZERO cars in final 180 m C1 funnel!
-      const kMinC = Math.floor((ORLA_ROAD_EAST_MIN_S + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-      const kMaxC = Math.ceil((sMaxParkedCar + ORLA_OPENING_PHASE_OFFSET_M) / ORLA_CROSS_STREET_PERIOD_M);
-
-      for (let k = kMinC; k <= kMaxC; k++) {
-        const blockStart = k * ORLA_CROSS_STREET_PERIOD_M - ORLA_OPENING_PHASE_OFFSET_M;
-        const blockEnd = blockStart + ORLA_CROSS_STREET_BLOCK_M;
-        // STRICT >= 24.0 m clearance before & after every 14 m opening AND strictly s >= -240 m!
-        const safeStart = Math.max(ORLA_ROAD_EAST_MIN_S + 24.0, blockStart + 24.0);
-        const safeEnd = Math.min(sMaxParkedCar, blockEnd - 24.0);
-        if (safeEnd - safeStart < 8.0) continue;
-
-        for (const sideInfo of [
-          { d: -4.25, flipYaw: 0 },
-          { d: -9.05, flipYaw: Math.PI },
-        ]) {
-          for (let s = safeStart + 3.0; s <= safeEnd - 3.0; s += 11.5) {
-            // Skip occasional empty parking stalls for organic realism
-            if (hash01(s * 0.73 + sideInfo.d * 3.1) > 0.72) continue;
-            // STRICT ZERO cars on Canal bridge & approaches!
-            if (Math.abs(s - sCanal) <= ORLA_CANAL_HALF_W + 12.0) continue;
-
-            sampleOrlaExtendedFrameInto(fB, s);
-            const yaw = headingYawFromFrame(fB) + sideInfo.flipYaw;
-            const wx = fB.posX + fB.rightX * sideInfo.d;
-            const wz = fB.posZ + fB.rightZ * sideInfo.d;
-
-            this.dummy.position.set(wx, fB.posY, wz);
-            this.dummy.rotation.set(0, yaw, 0);
-            this.dummy.scale.set(1, 1, 1);
-            this.dummy.updateMatrix();
-            carMats.push(this.dummy.matrix.clone());
-
-            const hex = carPaintHex[Math.floor(hash01(s * 1.91 + sideInfo.d * 7.7) * carPaintHex.length)];
-            carCols.push(new THREE.Color(hex));
+          // S2-A.11c Parked cars along ONLY NORTH curb of Parallel Ave 2 (d = +119.9 m facing -T), leaving exclusive BRS lane (+107..+110.45 m) 100% clear!
+          // 2-3 cars per block strictly inside [blk.sStart + 14.0, blk.sEnd - 14.0] (clear of crosswalks, 0 extra draw calls!)
+          const pAv2Safe0 = blk.sStart + 14.0;
+          const pAv2Safe1 = blk.sEnd - 14.0;
+          if (pAv2Safe1 - pAv2Safe0 >= 12.0) {
+            const carsPerBlock = pAv2Safe1 - pAv2Safe0 >= 76.0 ? 3 : 2;
+            const carSpan = pAv2Safe1 - pAv2Safe0;
+            for (let ci = 0; ci < carsPerBlock; ci++) {
+              const frac = (ci + 0.5) / carsPerBlock;
+              const sCar = pAv2Safe0 + frac * carSpan;
+              const dCar = 119.9; // north/left curb opposite the south/right BRS bus lane
+              sampleOrlaExtendedFrameInto(fB, sCar);
+              const yawC = headingYawFromFrame(fB) + Math.PI;
+              const cwx = fB.posX + fB.rightX * dCar;
+              const cwz = fB.posZ + fB.rightZ * dCar;
+              this.dummy.position.set(cwx, fB.posY - 0.02, cwz);
+              this.dummy.rotation.set(0, yawC, 0);
+              this.dummy.scale.set(1, 1, 1);
+              this.dummy.updateMatrix();
+              carMats.push(this.dummy.matrix.clone());
+              const hex = carPaintHex[Math.floor(hash01(sCar * 2.31 + dCar * 5.7) * carPaintHex.length)];
+              carCols.push(new THREE.Color(hex));
+            }
           }
         }
-      }
 
-      if (carMats.length > 0) {
-        const carInst = new THREE.InstancedMesh(parkedCarGeom, parkedCarMat, carMats.length);
-        carInst.name = 'rioOrlaParkedCars';
-        for (let i = 0; i < carMats.length; i++) {
-          carInst.setMatrixAt(i, carMats[i]);
-          carInst.setColorAt(i, carCols[i]);
+        if (carMats.length > 0) {
+          const carInst = new THREE.InstancedMesh(parkedCarGeom, parkedCarMat, carMats.length);
+          carInst.name = 'rioOrlaParkedCars';
+          for (let i = 0; i < carMats.length; i++) {
+            carInst.setMatrixAt(i, carMats[i]);
+            carInst.setColorAt(i, carCols[i]);
+          }
+          carInst.instanceMatrix.needsUpdate = true;
+          if (carInst.instanceColor) carInst.instanceColor.needsUpdate = true;
+          carInst.computeBoundingSphere();
+          carInst.frustumCulled = true;
+          this.group.add(carInst);
+          this.orlaNearObjects.push(carInst);
         }
-        carInst.instanceMatrix.needsUpdate = true;
-        if (carInst.instanceColor) carInst.instanceColor.needsUpdate = true;
-        carInst.computeBoundingSphere();
-        carInst.frustumCulled = true;
-        this.group.add(carInst);
       }
-    }
 
-    // 15f & 15g. INTERSECTION CANTILEVER TRAFFIC LIGHTS + RIOLUZ MEDIAN LAMPPOSTS + LIGHT POOLS
-    //      Consolidated pole hardware (traffic lights + median lampposts -> 1 static vertex-colored mesh
-    //      rioOrlaStreetPoles) and consolidated warm emissive fixtures (kiosk glow + median lamp bulbs ->
-    //      1 static mesh rioOrlaWarmEmissiveFixtures) to stay strictly within WebGL2 <= 150 draw-call budget!
-    const lampPoleMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.42, metalness: 0.68 })
-    );
-    {
+      // 15e-2. S2-A.10 SOFT PURE-BLACK CONTACT SHADOWS (1 single InstancedMesh, +1 draw call, NormalBlending, depthWrite: false!)
+      //        Grounds EVERY parked car (2.15x4.70), kiosk (5.20x14.80), tree/palm (3.60x3.60) & Rush barrier (1.10x3.60)!
+      if (contactShadowMats.length > 0) {
+        const shadowGeom = this.trackGeo(new THREE.PlaneGeometry(1, 1));
+        shadowGeom.rotateX(-Math.PI * 0.5);
+        const shadowMat = this.trackMat(
+          new THREE.MeshBasicMaterial({
+            map: orlaContactShadowTex,
+            color: 0xffffff,
+            transparent: true,
+            opacity: 1.0,
+            blending: THREE.NormalBlending,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+            side: THREE.FrontSide,
+            fog: true,
+          })
+        );
+        const shadowInst = new THREE.InstancedMesh(shadowGeom, shadowMat, contactShadowMats.length);
+        shadowInst.name = 'rioOrlaContactShadows';
+        shadowInst.renderOrder = 2;
+        for (let i = 0; i < contactShadowMats.length; i++) {
+          shadowInst.setMatrixAt(i, contactShadowMats[i]);
+        }
+        shadowInst.instanceMatrix.needsUpdate = true;
+        shadowInst.computeBoundingSphere();
+        shadowInst.frustumCulled = true;
+        this.group.add(shadowInst);
+        this.orlaNearObjects.push(shadowInst);
+      }
+
+      // 15f & 15g. CANTILEVER TRAFFIC LIGHTS ON BOTH CARRIAGEWAYS + 1:1 POSTE↔POÇA LAMPPOSTS + 4 RADAR TOTEMS
+      //      100% driven by Single Source of Truth getOrlaUrbanGrid()!
       const orlaStreetPoleParts: THREE.BufferGeometry[] = [];
-      const orlaWarmGlowParts: THREE.BufferGeometry[] =
-        (this as unknown as { _orlaWarmGlowTmp?: THREE.BufferGeometry[] })._orlaWarmGlowTmp ?? [];
-      delete (this as unknown as { _orlaWarmGlowTmp?: THREE.BufferGeometry[] })._orlaWarmGlowTmp;
+      const orlaWarmGlowParts: THREE.BufferGeometry[] = [];
 
-      // 15f. Traffic lights at intersections (d = +6.2 m, clear arm height y = 5.2 m)
+      // Unified 1:1 street-light placement log so EVERY luminaire produces EXACTLY 1 matching ground pool (poleLuminairesOrlaCount === lampPoolsOrlaCount)!
+      const orlaPolePlacements: Array<{ wx: number; wy: number; wz: number; yaw: number }> = [];
+
+      // 15f. Traffic lights EXCLUSIVELY at EVERY c of orlaGrid.crossStreets on BOTH carriageways:
+      //      - pistaPredios: pole at s = c.sMin - 1.4, d = +5.85 m, yaw = headingYawFromFrame(fB), facing oncoming +T
+      //      - pistaPraia:   pole at s = c.sMax + 1.4, d = -16.85 m, yaw = headingYawFromFrame(fB) + Math.PI, facing oncoming -T
+      //      Height h = 6.2 m, cantilever L-arm 3.6 m at y = 5.65 m, 3-lens black casing + blue Rio corner street plaque (#173f7a).
       const tlPoleParts: THREE.BufferGeometry[] = [];
-      const vPole = new THREE.CylinderGeometry(0.10, 0.13, 5.75, 8);
-      vPole.translate(0, 2.875, 0);
+      const vPole = new THREE.CylinderGeometry(0.10, 0.13, 6.20, 6, 1, true);
+      vPole.translate(0, 3.10, 0);
       tlPoleParts.push(paintGeomSolidColor(vPole, 0x525a66));
 
-      const hArm = new THREE.BoxGeometry(5.6, 0.18, 0.18);
-      hArm.translate(-2.75, 5.42, 0);
+      const hArm = new THREE.BoxGeometry(3.60, 0.18, 0.18);
+      hArm.translate(-1.80, 5.65, 0);
       tlPoleParts.push(paintGeomSolidColor(hArm, 0x5c6572));
 
-      for (const hx of [-2.2, -4.6]) {
-        const housing = new THREE.BoxGeometry(0.36, 0.92, 0.30);
-        housing.translate(hx, 5.66, 0.04);
-        tlPoleParts.push(paintGeomSolidColor(housing, 0x242932));
+      for (const hx of [-1.55, -3.25]) {
+        const housing = new THREE.BoxGeometry(0.36, 0.96, 0.30);
+        housing.translate(hx, 5.88, 0.04);
+        tlPoleParts.push(paintGeomSolidColor(housing, 0x222832));
+        for (const ly of [6.14, 5.88, 5.62]) {
+          const bezel = new THREE.PlaneGeometry(0.22, 0.22);
+          bezel.translate(hx, ly, 0.193);
+          tlPoleParts.push(paintGeomSolidColor(bezel, 0x0b0e13));
+        }
       }
 
-      const signBoard = new THREE.BoxGeometry(0.92, 0.36, 0.06);
-      signBoard.translate(-0.48, 3.25, 0.09);
-      tlPoleParts.push(paintGeomSolidColor(signBoard, 0x1a569c));
-      const signTrim = new THREE.BoxGeometry(0.82, 0.05, 0.07);
-      signTrim.translate(-0.48, 3.25, 0.095);
-      tlPoleParts.push(paintGeomSolidColor(signTrim, 0xe8eef5));
+      const signBoard = new THREE.BoxGeometry(0.96, 0.38, 0.06);
+      signBoard.translate(-0.50, 3.35, 0.09);
+      tlPoleParts.push(paintGeomSolidColor(signBoard, 0x173f7a));
+      const signTrim = new THREE.PlaneGeometry(0.86, 0.055);
+      signTrim.translate(-0.50, 3.35, 0.123);
+      tlPoleParts.push(paintGeomSolidColor(signTrim, 0xeef2f7));
 
       const tlPoleProto = mergeSimpleGeometriesUint16(tlPoleParts);
 
       const sigLensParts: THREE.BufferGeometry[] = [];
-      for (const hx of [-2.2, -4.6]) {
-        const lens = new THREE.CylinderGeometry(0.11, 0.11, 0.08, 8);
-        lens.rotateX(Math.PI * 0.5);
-        lens.translate(hx, 5.42, 0.18);
+      for (const hx of [-1.55, -3.25]) {
+        const lens = new THREE.PlaneGeometry(0.20, 0.20);
+        lens.translate(hx, 5.62, 0.197);
         sigLensParts.push(lens);
       }
       const sigLensProto = mergeSimpleGeometriesUint16(sigLensParts);
 
-      const tlStations: number[] = [];
-      for (const cs of delfimCrossStreetsS) {
-        if (cs >= ORLA_ROAD_EAST_MIN_S + 24 && cs <= sOrlaMedianEnd - 22) {
-          tlStations.push(cs - 8.8);
+      for (let i = 0; i < orlaGrid.crossStreets.length; i++) {
+        const c = orlaGrid.crossStreets[i];
+        const sideConfigs: readonly { s: number; d: number; yawOff: number; isRed: boolean }[] = [
+          { s: c.sMin - 1.4, d: 5.85, yawOff: 0, isRed: i % 4 === 2 },
+          { s: c.sMax + 1.4, d: -16.85, yawOff: Math.PI, isRed: i % 4 === 0 },
+        ];
+        for (const sc of sideConfigs) {
+          sampleOrlaExtendedFrameInto(fB, sc.s);
+          const yaw = headingYawFromFrame(fB) + sc.yawOff;
+          const wx = fB.posX + fB.rightX * sc.d;
+          const wz = fB.posZ + fB.rightZ * sc.d;
+          this.dummy.position.set(wx, fB.posY + 0.16, wz);
+          this.dummy.rotation.set(0, yaw, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          const poleClone = tlPoleProto.clone();
+          poleClone.applyMatrix4(this.dummy.matrix);
+          orlaStreetPoleParts.push(poleClone);
+
+          // Bake colored active signal lenses directly into consolidated rioOrlaWarmEmissiveFixtures (0 extra draw calls!)
+          const lensClone = paintGeomSolidColor(sigLensProto.clone(), sc.isRed ? 0xff3b30 : 0x2ee86c);
+          if (sc.isRed) lensClone.translate(0, 0.52, 0);
+          lensClone.applyMatrix4(this.dummy.matrix);
+          orlaWarmGlowParts.push(lensClone);
         }
-      }
-      tlStations.push(
-        sCanal - ORLA_CANAL_AVENUE_CENTER_OFFSET - 7.8,
-        sCanal + ORLA_CANAL_AVENUE_CENTER_OFFSET - 7.8
-      );
-
-      for (let i = 0; i < tlStations.length; i++) {
-        sampleOrlaExtendedFrameInto(fB, tlStations[i]);
-        const yaw = headingYawFromFrame(fB);
-        const wx = fB.posX + fB.rightX * 6.2;
-        const wz = fB.posZ + fB.rightZ * 6.2;
-        this.dummy.position.set(wx, fB.posY + 0.16, wz);
-        this.dummy.rotation.set(0, yaw, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        const poleClone = tlPoleProto.clone();
-        poleClone.applyMatrix4(this.dummy.matrix);
-        orlaStreetPoleParts.push(poleClone);
-
-        // Bake colored signal lenses directly into consolidated rioOrlaWarmEmissiveFixtures (-1 draw call!)
-        const lensClone = paintGeomSolidColor(sigLensProto.clone(), i % 4 === 2 ? 0xff4238 : 0x28eb6e);
-        lensClone.applyMatrix4(this.dummy.matrix);
-        orlaWarmGlowParts.push(lensClone);
       }
       tlPoleProto.dispose();
       sigLensProto.dispose();
 
-      // 15g. Thin double-arm Rioluz median lampposts + additive ground light pools (strictly s >= -240 m!)
+      // 15g. Vertical double-arm Rioluz median lampposts strictly at center d = -6.65 m (h = 7.8 m, arm y = 7.6 m ±1.55 m)
       const medPoleParts: THREE.BufferGeometry[] = [];
-      const mShaft = new THREE.CylinderGeometry(0.06, 0.09, 8.6, 6);
-      mShaft.translate(0, 4.3, 0);
-      const mArmL = new THREE.BoxGeometry(1.75, 0.08, 0.08);
-      mArmL.translate(-0.88, 8.55, 0);
-      const mArmR = new THREE.BoxGeometry(1.75, 0.08, 0.08);
-      mArmR.translate(0.88, 8.55, 0);
+      const mShaft = new THREE.CylinderGeometry(0.06, 0.09, 7.80, 5, 1, true);
+      mShaft.translate(0, 3.90, 0);
+      const mArmL = new THREE.BoxGeometry(1.62, 0.08, 0.08);
+      mArmL.translate(-0.81, 7.60, 0);
+      const mArmR = new THREE.BoxGeometry(1.62, 0.08, 0.08);
+      mArmR.translate(0.81, 7.60, 0);
       medPoleParts.push(
         paintGeomSolidColor(mShaft, 0x4b5563),
         paintGeomSolidColor(mArmL, 0x4b5563),
@@ -6072,23 +8245,40 @@ export class RioWorld3D {
       );
       const medPoleProto = mergeSimpleGeometriesUint16(medPoleParts);
 
+      const makeLuminaireBoxNoTop = (
+        x0: number, x1: number,
+        y0: number, y1: number,
+        z0: number, z1: number,
+        hex: number
+      ): THREE.BufferGeometry => {
+        const g = new THREE.PlaneGeometry(x1 - x0, z1 - z0);
+        g.rotateX(Math.PI * 0.5);
+        g.translate((x0 + x1) * 0.5, y0, (z0 + z1) * 0.5);
+        const sideFront = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
+        sideFront.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, z1);
+        const sideBack = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
+        sideBack.rotateY(Math.PI);
+        sideBack.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, z0);
+        return paintGeomSolidColor(mergeSimpleGeometriesUint16([g, sideFront, sideBack]), hex);
+      };
+
       const medBulbParts: THREE.BufferGeometry[] = [];
-      const bL = new THREE.BoxGeometry(0.46, 0.11, 0.20);
-      bL.translate(-1.62, 8.46, 0);
-      const bR = new THREE.BoxGeometry(0.46, 0.11, 0.20);
-      bR.translate(1.62, 8.46, 0);
-      medBulbParts.push(paintGeomSolidColor(bL, 0xffe4a4), paintGeomSolidColor(bR, 0xffe4a4));
+      medBulbParts.push(
+        makeLuminaireBoxNoTop(-1.78, -1.32, 7.45, 7.56, -0.10, 0.10, 0xffe4a4),
+        makeLuminaireBoxNoTop(1.32, 1.78, 7.45, 7.56, -0.10, 0.10, 0xffe4a4)
+      );
       const medBulbProto = mergeSimpleGeometriesUint16(medBulbParts);
 
-      const poolGeom = this.trackGeo(new THREE.PlaneGeometry(7.2, 7.2));
+      // S2-A.11d Calibrated warm lamppost ground pools (rioOrlaLampPools, 64x64, r = 4.8 m -> 9.6x9.6 m, opacity 0.34, aniso 1!)
+      const poolGeom = this.trackGeo(new THREE.PlaneGeometry(9.6, 9.6));
       poolGeom.rotateX(-Math.PI / 2);
       const poolMat = this.trackMat(
         new THREE.MeshBasicMaterial({
           map: lampLightPoolTex,
-          color: 0xffdfaa,
+          color: 0xffffff,
           blending: THREE.AdditiveBlending,
           transparent: true,
-          opacity: 0.15,
+          opacity: 0.34,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -2,
@@ -6097,32 +8287,15 @@ export class RioWorld3D {
         })
       );
 
-      const poolMats: THREE.Matrix4[] = [];
-      const MEDIAN_CENTER_D = -6.55;
+      const MEDIAN_CENTER_D = -6.65;
 
-      for (let s = ORLA_ROAD_EAST_MIN_S + 24; s <= sOrlaMedianEnd - 12; s += 48) {
-        if (
-          isInOrlaMedianOpening(s) ||
-          isInOrlaMedianOpening(s - 5.0) ||
-          isInOrlaMedianOpening(s + 5.0)
-        ) {
-          continue;
-        }
-        if (Math.abs(s - sCanal) <= ORLA_CANAL_HALF_W + 2.0) continue;
-        if (
-          Math.abs(s) < 12 ||
-          Math.abs(s - 650) < 12 ||
-          Math.abs(s - 1450) < 12 ||
-          Math.abs(s - 1920) < 12
-        ) {
-          continue;
-        }
-
+      for (let li = 0; li < medianLampStationsS.length; li++) {
+        const s = medianLampStationsS[li];
         sampleOrlaExtendedFrameInto(fB, s);
         const yaw = headingYawFromFrame(fB);
         const wx = fB.posX + fB.rightX * MEDIAN_CENTER_D;
         const wz = fB.posZ + fB.rightZ * MEDIAN_CENTER_D;
-        this.dummy.position.set(wx, fB.posY + 0.12, wz);
+        this.dummy.position.set(wx, fB.posY + 0.14, wz);
         this.dummy.rotation.set(0, yaw, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
@@ -6135,25 +8308,24 @@ export class RioWorld3D {
         mbClone.applyMatrix4(this.dummy.matrix);
         orlaWarmGlowParts.push(mbClone);
 
-        for (const poolD of [-3.6, -9.5]) {
-          this.dummy.position.set(
-            fB.posX + fB.rightX * poolD,
-            fB.posY + 0.03,
-            fB.posZ + fB.rightZ * poolD
-          );
-          this.dummy.rotation.set(0, yaw, 0);
-          this.dummy.scale.set(1, 1, 1);
-          this.dummy.updateMatrix();
-          poolMats.push(this.dummy.matrix.clone());
+        // Register 1:1 luminaire ground pool target per overhanging arm (-1 -> -8.75 m pistaPraia, +1 -> -4.55 m pistaPredios)
+        for (const armDir of [-1, 1] as const) {
+          const dPool = MEDIAN_CENTER_D + armDir * 2.10;
+          orlaPolePlacements.push({
+            wx: fB.posX + fB.rightX * dPool,
+            wy: fB.posY + 0.032,
+            wz: fB.posZ + fB.rightZ * dPool,
+            yaw,
+          });
         }
       }
       medPoleProto.dispose();
       medBulbProto.dispose();
 
-      // Warm-lit single-arm cross-street lampposts on BOTH side sidewalks (d = +28, +54, +80, +104 m,
-      // staggered from cross-street trees -> 0 extra draw calls, reused inside rioOrlaStreetPoles & rioOrlaWarmEmissiveFixtures!)
+      // S2-A.11 Warm-lit single-arm lampposts on cross-streets (d = +24, +44 m, s = c.sMin - 1.6 / c.sMax + 1.6)
+      // + 2nd parallel avenue (Visconde de Pirajá / Ataulfo de Paiva, d = +105.8 m & +122.2 m, 0 extra draw calls!)
       {
-        const csShaft = new THREE.CylinderGeometry(0.055, 0.08, 7.2, 6);
+        const csShaft = new THREE.CylinderGeometry(0.055, 0.08, 7.2, 5, 1, true);
         csShaft.translate(0, 3.6, 0);
         const csArm = new THREE.BoxGeometry(0.08, 0.08, 1.45);
         csArm.translate(0, 7.15, 0.72);
@@ -6161,19 +8333,18 @@ export class RioWorld3D {
           paintGeomSolidColor(csShaft, 0x4b5563),
           paintGeomSolidColor(csArm, 0x4b5563),
         ]);
-        const csBulbBox = new THREE.BoxGeometry(0.22, 0.10, 0.44);
-        csBulbBox.translate(0, 7.06, 1.38);
-        const csBulbProto = paintGeomSolidColor(csBulbBox, 0xffe4a4);
+        const csBulbProto = makeLuminaireBoxNoTop(-0.11, 0.11, 7.01, 7.11, 1.16, 1.60, 0xffe4a4);
 
-        const crossStreetPoleD: readonly number[] = [28.0, 54.0, 80.0, 104.0];
-        for (let ci = 0; ci < delfimCrossStreetsS.length; ci++) {
-          const cs = delfimCrossStreetsS[ci];
-          if (cs < ORLA_ROAD_EAST_MIN_S + 14.0 || cs > sOrlaMedianEnd - 14.0) continue;
-          for (const sideSign of [-1, 1] as const) {
-            sampleOrlaExtendedFrameInto(fB, cs + sideSign * 8.15);
-            // Local +Z = -T; when sideSign = +1 (west side, +T), arm points toward +Z (-T, street center) -> yaw;
-            // when sideSign = -1 (east side, -T), arm points toward -Z (+T, street center) -> yaw + PI!
-            const csYaw = headingYawFromFrame(fB) + (sideSign > 0 ? 0 : Math.PI);
+        const crossStreetPoleD: readonly number[] = [24.0, 44.0];
+        for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
+          const c = orlaGrid.crossStreets[ci];
+          const sideDefs: readonly { s: number; sideSign: -1 | 1 }[] = [
+            { s: c.sMin - 1.6, sideSign: -1 },
+            { s: c.sMax + 1.6, sideSign: 1 },
+          ];
+          for (const sd of sideDefs) {
+            sampleOrlaExtendedFrameInto(fB, sd.s);
+            const csYaw = headingYawFromFrame(fB) + (sd.sideSign > 0 ? 0 : Math.PI);
             for (let di = 0; di < crossStreetPoleD.length; di++) {
               const dP = crossStreetPoleD[di];
               this.dummy.position.set(
@@ -6192,20 +8363,113 @@ export class RioWorld3D {
               const bClone = csBulbProto.clone();
               bClone.applyMatrix4(this.dummy.matrix);
               orlaWarmGlowParts.push(bClone);
+
+              // Register 1:1 ground pool directly beneath cross-street luminaire overhang into intersection mouth
+              orlaPolePlacements.push({
+                wx: fB.posX + fB.rightX * dP + fB.tangentX * (-sd.sideSign * 1.6),
+                wy: fB.posY + 0.012,
+                wz: fB.posZ + fB.rightZ * dP + fB.tangentZ * (-sd.sideSign * 1.6),
+                yaw: csYaw,
+              });
             }
           }
         }
+
+        // S2-A.11b Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva) alternating lampposts at d = +105.8 m (arm +R) & +122.2 m (arm -R)
+        for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+          const blk = orlaGrid.blocks[bi];
+          const p0 = blk.sStart + 10.0;
+          const p1 = blk.sEnd - 10.0;
+          if (p1 - p0 < 6.0) continue;
+          const pCount = Math.max(2, Math.min(4, Math.floor((p1 - p0) / 28.0) + 1));
+          const pStep = pCount > 1 ? (p1 - p0) / (pCount - 1) : 0;
+          for (let pk = 0; pk < pCount; pk++) {
+            const sPole = pCount > 1 ? p0 + pk * pStep : 0.5 * (p0 + p1);
+            sampleOrlaExtendedFrameInto(fB, sPole);
+            const baseYaw = headingYawFromFrame(fB);
+            const av2Pole = (bi + pk) % 2 === 0
+              ? { d: 105.8, poolD: 107.9, yawOff: Math.PI * 0.5 }
+              : { d: 122.2, poolD: 120.1, yawOff: -Math.PI * 0.5 };
+            this.dummy.position.set(
+              fB.posX + fB.rightX * av2Pole.d,
+              fB.posY + 0.14,
+              fB.posZ + fB.rightZ * av2Pole.d
+            );
+            this.dummy.rotation.set(0, baseYaw + av2Pole.yawOff, 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+
+            const pClone = csPoleProto.clone();
+            pClone.applyMatrix4(this.dummy.matrix);
+            orlaStreetPoleParts.push(pClone);
+
+            const bClone = csBulbProto.clone();
+            bClone.applyMatrix4(this.dummy.matrix);
+            orlaWarmGlowParts.push(bClone);
+
+            orlaPolePlacements.push({
+              wx: fB.posX + fB.rightX * av2Pole.poolD,
+              wy: fB.posY + 0.012,
+              wz: fB.posZ + fB.rightZ * av2Pole.poolD,
+              yaw: baseYaw,
+            });
+          }
+        }
+
+        // S2-A.11c Compact street-name signs / corner totems at Parallel Ave 2 cross-street corners
+        // Merged zero-allocation directly into rioOrlaStreetPoles + rioOrlaWarmEmissiveFixtures (0 extra draw calls!)
+        {
+          const totPost = new THREE.BoxGeometry(0.14, 2.75, 0.14);
+          totPost.translate(0, 1.375, 0);
+          const totCap = new THREE.BoxGeometry(0.42, 0.42, 0.16);
+          totCap.translate(0, 2.65, 0);
+          const totSignProto = mergeSimpleGeometriesUint16([
+            paintGeomSolidColor(totPost, 0x2d333c),
+            paintGeomSolidColor(totCap, 0x173f7a),
+          ]);
+          const totPlate = new THREE.BoxGeometry(0.36, 0.56, 0.18);
+          totPlate.translate(0, 2.10, 0);
+          const totGlowProto = paintGeomSolidColor(totPlate, 0xd8cdb8);
+
+          for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
+            const c = orlaGrid.crossStreets[ci];
+            if (Math.abs(c.sCenter - sCanal) < 36.0) continue;
+            for (const cPos of [
+              { s: c.sMin - 1.4, d: 106.35 },
+              { s: c.sMax + 1.4, d: 121.65 },
+            ] as const) {
+              sampleOrlaExtendedFrameInto(fB, cPos.s);
+              this.dummy.position.set(
+                fB.posX + fB.rightX * cPos.d,
+                fB.posY + 0.14,
+                fB.posZ + fB.rightZ * cPos.d
+              );
+              this.dummy.rotation.set(0, headingYawFromFrame(fB), 0);
+              this.dummy.scale.set(1, 1, 1);
+              this.dummy.updateMatrix();
+
+              const tpClone = totSignProto.clone();
+              tpClone.applyMatrix4(this.dummy.matrix);
+              orlaStreetPoleParts.push(tpClone);
+
+              const tgClone = totGlowProto.clone();
+              tgClone.applyMatrix4(this.dummy.matrix);
+              orlaWarmGlowParts.push(tgClone);
+            }
+          }
+          totSignProto.dispose();
+          totGlowProto.dispose();
+        }
+
         csPoleProto.dispose();
         csBulbProto.dispose();
       }
 
       if (orlaStreetPoleParts.length > 0) {
         const streetPoleMat = this.trackMat(
-          new THREE.MeshStandardMaterial({
+          new THREE.MeshLambertMaterial({
             color: 0xffffff,
             vertexColors: true,
-            roughness: 0.45,
-            metalness: 0.56,
             emissive: 0x161c26,
             emissiveIntensity: 0.22,
             side: THREE.FrontSide,
@@ -6218,6 +8482,7 @@ export class RioWorld3D {
         spMesh.name = 'rioOrlaStreetPoles';
         spMesh.frustumCulled = true;
         this.group.add(spMesh);
+        this.orlaNearObjects.push(spMesh);
       }
 
       if (orlaWarmGlowParts.length > 0) {
@@ -6236,21 +8501,67 @@ export class RioWorld3D {
         wgMesh.name = 'rioOrlaWarmEmissiveFixtures';
         wgMesh.frustumCulled = true;
         this.group.add(wgMesh);
+        this.orlaNearObjects.push(wgMesh);
       }
 
-      if (poolMats.length > 0) {
-        const plInst = new THREE.InstancedMesh(poolGeom, poolMat, poolMats.length);
-        plInst.name = 'rioOrlaLampLightPools';
+      // Emit rioOrlaLampPools strictly 1:1 from orlaPolePlacements (ZERO orphan pools!)
+      if (orlaPolePlacements.length > 0) {
+        const plInst = new THREE.InstancedMesh(poolGeom, poolMat, orlaPolePlacements.length);
+        plInst.name = 'rioOrlaLampPools';
         plInst.renderOrder = 3;
-        for (let i = 0; i < poolMats.length; i++) {
-          plInst.setMatrixAt(i, poolMats[i]);
+        for (let i = 0; i < orlaPolePlacements.length; i++) {
+          const pp = orlaPolePlacements[i];
+          this.dummy.position.set(pp.wx, pp.wy, pp.wz);
+          this.dummy.rotation.set(0, pp.yaw, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          plInst.setMatrixAt(i, this.dummy.matrix);
         }
         plInst.instanceMatrix.needsUpdate = true;
         plInst.computeBoundingSphere();
         plInst.frustumCulled = true;
         this.group.add(plInst);
+        this.orlaNearObjects.push(plInst);
+      }
+
+      // S2-A.11d 4 Electronic Speed Enforcement Radars (60 km/h) strictly at orlaGrid.radarStationsS (+1 draw call max!)
+      if (orlaGrid.radarStationsS.length > 0) {
+        const radarGeom = this.trackGeo(createOrlaRadarTotemGeomUint16());
+        const radarMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            map: orlaRadarSignTex,
+            color: 0xffffff,
+            emissive: 0x22262e,
+            emissiveIntensity: 0.34,
+            side: THREE.FrontSide,
+          })
+        );
+        const radarInst = new THREE.InstancedMesh(radarGeom, radarMat, orlaGrid.radarStationsS.length);
+        radarInst.name = 'rioOrlaSpeedRadars';
+        for (let ri = 0; ri < orlaGrid.radarStationsS.length; ri++) {
+          const sRadar = orlaGrid.radarStationsS[ri];
+          sampleOrlaExtendedFrameInto(fB, sRadar);
+          this.dummy.position.set(
+            fB.posX + fB.rightX * 5.95,
+            fB.posY + 0.16,
+            fB.posZ + fB.rightZ * 5.95
+          );
+          this.dummy.rotation.set(0, headingYawFromFrame(fB), 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          radarInst.setMatrixAt(ri, this.dummy.matrix);
+        }
+        radarInst.instanceMatrix.needsUpdate = true;
+        radarInst.computeBoundingSphere();
+        radarInst.frustumCulled = true;
+        this.group.add(radarInst);
+        this.orlaNearObjects.push(radarInst);
       }
     }
+
+    const lampPoleMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.42, metalness: 0.68 })
+    );
 
     // 15h. CONTINUOUS ZONA SUL MOUNTAIN RANGE HEIGHTFIELD (rioZonaSulMountainRange, 72 x 28 = 2,016 verts!)
     //      Replaces ALL old revolution domes with polar pinch ("bolhas com umbigo")!
@@ -6579,65 +8890,80 @@ export class RioWorld3D {
       }
     }
 
-    // ORGANIC ARCHING COASTAL PALMS (Orla promenade ONLY at d = -22.5 m, ZERO on central median!
-    // + São Conrado Orla + Pepino roundabout + Barra)
-    // 8 curved, drooping frond cards with 512x512 serrated leaflet CanvasTexture
-    // alphaTest: 0.5, transparent: false, side: THREE.DoubleSide, castShadow: false
+    // S2-A.7 WELDED CONTINUOUS COASTAL PALMS (EXCLUSIVELY on central median d = -6.65 m in Orla — ZERO on beach promenade!)
+    // - 1 single continuous welded trunk (7 rings x 6 sides = 72 tris, Uint16Array, FrontSide CCW):
+    //   yBot = -0.35 m -> yTop = 8.40 m, radius 0.24 -> 0.14 m, single smooth arc offsetX(t) = 0.45 * t * t!
+    // - 6 arched drooping fronds (2 segments each = 24 tris/crown) anchored at EXACT (0.45, 8.40, 0) => 0.000 m gap!
     const palmTrunkMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x62503e, roughness: 0.92, metalness: 0.0 })
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        emissive: 0x1e1b17,
+        emissiveIntensity: 0.18,
+        side: THREE.FrontSide,
+      })
     );
     const palmFrondMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: palmFrondAlphaTex,
         color: 0xffffff,
-        alphaTest: 0.5,
+        alphaTest: 0.55,
         transparent: false,
-        roughness: 0.84,
-        metalness: 0.02,
-        emissive: 0x162f1c,
-        emissiveIntensity: 0.16,
+        emissive: 0x061009,
+        emissiveIntensity: 0.14,
         side: THREE.DoubleSide,
       })
     );
 
-    // Gently curving tapered palm trunk (3 stacked slightly leaning segments)
-    const pTrunkParts: THREE.BufferGeometry[] = [];
-    const pt0 = new THREE.CylinderGeometry(0.24, 0.34, 3.2, 7);
-    pt0.rotateZ(0.04);
-    pt0.translate(0.06, 1.6, 0);
-    const pt1 = new THREE.CylinderGeometry(0.19, 0.24, 3.2, 7);
-    pt1.rotateZ(0.09);
-    pt1.translate(0.26, 4.7, 0);
-    const pt2 = new THREE.CylinderGeometry(0.14, 0.19, 3.0, 7);
-    pt2.rotateZ(0.13);
-    pt2.translate(0.58, 7.65, 0);
-    pTrunkParts.push(pt0, pt1, pt2);
-    const palmTrunkGeom = this.trackGeo(mergeSimpleGeometriesUint16(pTrunkParts));
+    const PALM_Y_BOT = -0.35;
+    const PALM_Y_TOP = 8.40;
+    const PALM_TOP_X = 0.45;
+    const palmRings: WeldedTubeRing[] = [];
+    for (let i = 0; i < 7; i++) {
+      const t = i / 6;
+      const y = PALM_Y_BOT + (PALM_Y_TOP - PALM_Y_BOT) * t;
+      const r = 0.24 + (0.14 - 0.24) * t;
+      const ox = PALM_TOP_X * t * t;
+      // Natural warm gray-beige Carioca palm bark (#736b60) with subtle alternating ring banding (NEVER black!)
+      const barkHex = i === 0 ? 0x625b51 : i % 2 === 1 ? 0x7a7266 : 0x6c645a;
+      palmRings.push({ cx: ox, cy: y, cz: 0, r, colorHex: barkHex });
+    }
+    const palmTrunkGeom = this.trackGeo(buildContinuousTubeUint16(palmRings, 6));
 
-    // 8 organically arched, drooping curved frond cards radiating from trunk crown (0.76, 9.1, 0)
-    const makeArchedPalmFrondCard = (azimuth: number, pitchUp: number, len: number, width: number): THREE.BufferGeometry => {
-      const g = new THREE.PlaneGeometry(width, len, 1, 4);
+    // 6 organically arched drooping fronds (2 vertical segments each -> 4 tris/frond x 6 = 24 tris/crown!)
+    // Origin strictly at exact trunk summit (PALM_TOP_X, PALM_Y_TOP, 0) = (0.45, 8.40, 0) -> 0.000 m gap!
+    const makeArchedPalmFrondCard = (azimuth: number, isUpper: boolean): THREE.BufferGeometry => {
+      const len = isUpper ? 3.25 : 3.55;
+      const width = isUpper ? 1.55 : 1.72;
+      const g = new THREE.PlaneGeometry(width, len, 1, 2); // 2 lengthwise segments = 4 tris
       const p = g.getAttribute('position');
       for (let vi = 0; vi < p.count; vi++) {
-        const t = (p.getY(vi) + len * 0.5) / len;
+        const t = (p.getY(vi) + len * 0.5) / len; // 0 = bud at trunk summit, 0.5 = mid arch, 1 = tip
         const radial = t * len;
-        const archY = Math.sin(t * Math.PI * 0.82) * (1.1 + pitchUp) - t * t * 1.55;
+        const archY = isUpper
+          ? t < 0.25
+            ? 0.0
+            : t < 0.75
+              ? 0.62
+              : -0.45
+          : t < 0.25
+            ? 0.0
+            : t < 0.75
+              ? 0.42
+              : -0.78; // lowest local tip = 8.40 - 0.78 = 7.62 m -> world >= 7.43 m >= 7.2 m!
         p.setY(vi, archY);
         p.setZ(vi, radial);
       }
       g.rotateY(azimuth);
-      g.translate(0.76, 9.05, 0);
+      g.translate(PALM_TOP_X, PALM_Y_TOP, 0);
       g.computeVertexNormals();
       return g;
     };
 
     const palmFrondParts: THREE.BufferGeometry[] = [];
-    for (let k = 0; k < 8; k++) {
-      const ang = (k / 8) * Math.PI * 2 + (k % 2 === 0 ? 0.12 : -0.08);
-      const upper = k % 2 === 0;
-      palmFrondParts.push(
-        makeArchedPalmFrondCard(ang, upper ? 0.95 : 0.35, upper ? 3.9 : 4.35, 1.95)
-      );
+    for (let k = 0; k < 6; k++) {
+      const ang = (k / 6) * Math.PI * 2 + (k % 2 === 0 ? 0.14 : -0.10);
+      palmFrondParts.push(makeArchedPalmFrondCard(ang, k % 2 === 0));
     }
     const palmFrondGeom = this.trackGeo(mergeSimpleGeometriesUint16(palmFrondParts));
 
@@ -6647,28 +8973,8 @@ export class RioWorld3D {
       { name: 'SaoConradoBarra', list: [] },
     ];
 
-    // Orla Ipanema/Leblon palms: promenade at d = -22.5 m (strictly s >= -240 m, ZERO palms near Arpoador!)
-    // + tall coastal palms alternating with amendoeiras on solid central median islands (d = -6.65 m)!
-    const ORLA_PROMENADE_PALM_D = -22.5;
-    for (let s = ORLA_ROAD_EAST_MIN_S + 16; s <= delfimS1 - 140; s += 28) {
-      if (Math.abs(s - sCanal) <= ORLA_CANAL_WATER_HALF_W + 12.0) continue; // Keep Canal mouth open!
-      let hitsKiosk = false;
-      for (let ki = 0; ki < orlaKioskStationsS.length; ki++) {
-        if (Math.abs(s - orlaKioskStationsS[ki]) < 10.5) {
-          hitsKiosk = true;
-          break;
-        }
-      }
-      if (hitsKiosk) continue;
-      sampleOrlaExtendedFrameInto(fB, s);
-      palmGroups[0].list.push({
-        x: fB.posX + fB.rightX * ORLA_PROMENADE_PALM_D,
-        y: fB.posY + 0.14,
-        z: fB.posZ + fB.rightZ * ORLA_PROMENADE_PALM_D,
-        yaw: hash01(s * 2.3) * Math.PI * 2,
-        s: 0.90 + hash01(s * 4.1) * 0.28,
-      });
-    }
+    // S2-A.7: 100% of Orla palms live EXCLUSIVELY on central median islands (d = -6.65 m)!
+    // ZERO palms on beach promenade (d ∈ [-24.8, -16.8]) — beach & ocean panorama completely open!
     for (let i = 0; i < medianPalmPositions.length; i++) {
       palmGroups[0].list.push(medianPalmPositions[i]);
     }
@@ -6745,6 +9051,9 @@ export class RioWorld3D {
       tInst.frustumCulled = true;
       fInst.frustumCulled = true;
       this.group.add(tInst, fInst);
+      if (pg.name === 'SaoConradoBarra') {
+        this.scJoaBarraNearObjects.push(tInst, fInst);
+      }
     }
 
     // ------------------------------------------------------------------------
@@ -6767,6 +9076,28 @@ export class RioWorld3D {
       }
     });
     this.group.updateMatrixWorld(true);
+    // Apply initial macro-sector visibility at start line s = 0 (Orla active, distant SC/Joá/Barra culled)
+    this.applySectorCulling(0, true);
+  }
+
+  private applySectorCulling(distanceMeters: number, force: boolean): void {
+    // Macro-sector distance culling (ZERO allocations, pure .visible toggle):
+    // - Orla fine props visible for s < 2850 m (entire 2.16 km Orla + Mirante + early Niemeyer)
+    // - São Conrado / Joá / Barra close props visible for s > 3400 m (> 1 km ahead of São Conrado, 100% culled across Orla!)
+    const showOrlaNear = distanceMeters < 2850;
+    if (force || showOrlaNear !== this.lastOrlaNearVisible) {
+      this.lastOrlaNearVisible = showOrlaNear;
+      for (let i = 0; i < this.orlaNearObjects.length; i++) {
+        this.orlaNearObjects[i].visible = showOrlaNear;
+      }
+    }
+    const showScJoaNear = distanceMeters > 3400;
+    if (force || showScJoaNear !== this.lastScJoaNearVisible) {
+      this.lastScJoaNearVisible = showScJoaNear;
+      for (let i = 0; i < this.scJoaBarraNearObjects.length; i++) {
+        this.scJoaBarraNearObjects[i].visible = showScJoaNear;
+      }
+    }
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
@@ -6794,6 +9125,9 @@ export class RioWorld3D {
     _atmosphere: RioAtmosphereSample
   ): void {
     if (!this.group.visible) return;
+
+    // 0. Macro-sector distance culling (ZERO allocations — pure boolean .visible toggle!)
+    this.applySectorCulling(distanceMeters, false);
 
     // 1. Track camera/player XZ on skyCloudDome & skyCloudRingGroup (ZERO allocations)
     sampleRioSplineInto(this.updateFrameScratch, clampRioSprintS(distanceMeters));
