@@ -2595,10 +2595,10 @@ function buildOrlaIpanemaLeblonCrossSection(
       );
   };
 
-  // S2-A.13a Living Nocturnal Beach Sand ('rio_beach_sand_v2'):
-  // - Authentic nocturnal sand base (#323740 + lunar ambient floor vec3(0.14, 0.19, 0.27)) + 2-scale ALU micro-grain (±8%, 0 extra taps)
-  // - Live animated swash wave advance/retreat + drying wetMask (roughness 0.90 -> 0.14) + grazing Fresnel + organic swashFoam
-  // - Continuous warm-white floodlight illumination (vec3(0.96, 0.90, 0.78)) — ZERO black waterline ribbon, ZERO zebra bands!
+  // S2-A.13c Organic Value-Noise FBM Nocturnal Beach Sand ('rio_beach_sand_v3'):
+  // - 3-octave 2D value-noise FBM (mediump) kills 100% of sinusoidal zipper teeth & giant dark wet tongues!
+  // - Bounded organic shoreline contour (<= ±0.75 m), continuous lacy swash foam, subtle sand micro-grain
+  // - Continuous warm-white floodlight illumination — ZERO black waterline ribbon, ZERO zebra bands!
   const sandMat = new THREE.MeshStandardMaterial({
     map: sandTex,
     color: 0xffffff,
@@ -2611,7 +2611,7 @@ function buildOrlaIpanemaLeblonCrossSection(
     side: THREE.FrontSide,
     fog: true,
   });
-  sandMat.customProgramCacheKey = () => 'rio_beach_sand_v2_a13b';
+  sandMat.customProgramCacheKey = () => 'rio_beach_sand_v3_a13c';
   sandMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
     shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
@@ -2645,6 +2645,27 @@ function buildOrlaIpanemaLeblonCrossSection(
         ${getWorldLightSampleGLSL()}
         ${getHeightFogGLSL()}
 
+        mediump float rioBeachHash21(highp vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(float(p.x * p.y));
+        }
+        mediump float rioBeachVNoise(highp vec2 p) {
+          highp vec2 i = floor(p);
+          mediump vec2 f = vec2(fract(p));
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(rioBeachHash21(i), rioBeachHash21(i + vec2(1.0, 0.0)), f.x),
+            mix(rioBeachHash21(i + vec2(0.0, 1.0)), rioBeachHash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        mediump float rioBeachFbm3(highp vec2 p) {
+          return rioBeachVNoise(p) * 0.55
+            + rioBeachVNoise(p * 2.07 + vec2(13.1, 7.3)) * 0.30
+            + rioBeachVNoise(p * 4.19 + vec2(27.4, 19.8)) * 0.15;
+        }
+
         void rioEvalBeachSwash(
           highp vec2 wp,
           highp float profU,
@@ -2654,42 +2675,49 @@ function buildOrlaIpanemaLeblonCrossSection(
           out mediump float outSubmerged,
           out mediump float outGrain
         ) {
-          highp vec2 wpM = mod(wp, 628.3185307);
+          highp vec2 pW = wp;
           highp float rawDist = profU * 44.0;
           highp float shoreDist = 30.0 - rawDist;
 
-          // S2-A.13b Organic non-linear coastline warp + propagating wave tongues (kills straight ruler waterline!)
-          highp float sCoast = wpM.x * 0.015 + wpM.y * 0.007;
-          highp float coastWarp =
-            sin(sCoast * 0.9) * 2.2 +
-            sin(sCoast * 2.3 + 1.4) * 1.1 +
-            sin(sCoast * 5.1) * 0.45;
-          highp float waveOsc = sin(sCoast * 1.1 - timeS * 0.95);
-          highp float waveOsc2 = sin(sCoast * 2.4 + timeS * 0.62 + 1.9);
-          highp float washFront = 2.6 + coastWarp + waveOsc * 1.65 + waveOsc2 * 0.45;
-          highp float swashEdge = shoreDist - washFront;
-          mediump float swashWave = clamp(0.5 + 0.5 * float(waveOsc), 0.0, 1.0);
+          // S2-A.13c Bounded organic FBM coastline contour (<= ±0.72 m -> ZERO giant dark tongues!)
+          mediump float macroNoise = rioBeachFbm3(pW * 0.014);
+          mediump float medNoise = rioBeachFbm3(pW * 0.048 + vec2(4.2, -3.1));
+          mediump float coastWarp = (macroNoise - 0.5) * 1.05 + (medNoise - 0.5) * 0.42;
 
-          // Wet sand zone dries slowly behind max swash reach
-          highp float wetReach = 5.4 + coastWarp + 1.35 * float(swashWave);
-          outWetMask = 1.0 - smoothstep(-0.6, max(2.2, float(wetReach)), float(shoreDist));
-          outSubmerged = smoothstep(0.8, -2.4, float(shoreDist - coastWarp * 0.65));
+          // Smooth continuous oceanic wave phase modulated organically by FBM (zero periodic zipper!)
+          highp float wavePhase = float(macroNoise) * 3.8 + float(medNoise) * 1.4 - timeS * 0.78;
+          mediump float waveOsc = sin(float(wavePhase));
+          mediump float waveOsc2 = sin(float(wavePhase) * 1.62 + float(medNoise) * 2.4 + 1.1);
+          mediump float swashWave = clamp(0.5 + 0.5 * waveOsc, 0.0, 1.0);
 
-          // Organic lacy foam tongues along advancing & receding wash front (no straight white bar)
-          mediump float foamBreak =
-            0.52 + 0.48 * sin(float(wpM.x) * 0.42 + float(wpM.y) * 0.34 + float(timeS) * 0.55)
-                        * cos(float(wpM.x) * 0.96 - float(wpM.y) * 0.78 - float(timeS) * 0.32);
-          mediump float crestWidth = 0.52 + 0.28 * foamBreak;
-          mediump float crest = exp(-pow(float(swashEdge) / crestWidth, 2.0));
-          mediump float trail = exp(-pow((float(swashEdge) + 1.35) / 0.95, 2.0)) * 0.34 * foamBreak;
-          mediump float secondaryLace = exp(-pow((float(shoreDist - (coastWarp + 0.9 + waveOsc2 * 1.1))) / 0.65, 2.0)) * 0.30;
-          mediump float foamMask = smoothstep(-2.6, 0.2, float(shoreDist - coastWarp * 0.55));
-          outSwashFoam = clamp((crest + trail + secondaryLace) * foamMask * clamp(foamBreak + 0.22, 0.0, 1.0) * (0.45 + 0.55 * swashWave), 0.0, 0.92);
+          mediump float washFront = 1.65 + coastWarp + waveOsc * 0.95 + waveOsc2 * 0.24;
+          mediump float swashEdge = float(shoreDist) - washFront;
 
-          // 2-scale continuous procedural ALU sand ripples + micro-grain (±8%, zero extra texture taps)
-          mediump float ripple = sin(float(wpM.x) * 2.6 + float(wpM.y) * 1.3 + sin(float(wpM.y) * 0.55) * 1.4);
-          mediump float fineGrain = sin(float(wpM.x) * 17.3 + float(wpM.y) * 11.7) * cos(float(wpM.x) * 13.1 - float(wpM.y) * 19.4);
-          outGrain = 1.0 + (ripple * 0.045 + fineGrain * 0.035);
+          // Natural narrow-to-medium wet sand band drying smoothly landward (never giant dark blotch)
+          mediump float wetReach = 3.85 + coastWarp + 0.95 * swashWave;
+          outWetMask = 1.0 - smoothstep(-0.4, max(1.8, wetReach), float(shoreDist));
+          outSubmerged = smoothstep(0.65, -2.2, float(shoreDist) - coastWarp * 0.55);
+
+          // Continuous lacy FBM swash foam (NO sin*cos grid, NO 3.2 m zipper teeth!)
+          mediump float foamLace = rioBeachFbm3(pW * 0.16 + vec2(timeS * 0.09, -timeS * 0.06));
+          mediump float foamDetail = rioBeachFbm3(pW * 0.44 - vec2(timeS * 0.05, timeS * 0.11));
+          mediump float foamBreak = smoothstep(0.24, 0.76, foamLace * 0.65 + foamDetail * 0.35);
+
+          mediump float crestWidth = 0.42 + 0.24 * foamLace;
+          mediump float crest = exp(-pow(swashEdge / crestWidth, 2.0));
+          mediump float trail = exp(-pow((swashEdge + 1.05) / 0.85, 2.0)) * 0.32 * foamBreak;
+          mediump float backWash = exp(-pow((float(shoreDist) - (coastWarp + 0.55 + waveOsc2 * 0.65)) / 0.58, 2.0)) * 0.24 * foamBreak;
+          mediump float foamMask = smoothstep(-2.2, 0.15, float(shoreDist) - coastWarp * 0.45);
+          outSwashFoam = clamp(
+            (crest * (0.58 + 0.42 * foamBreak) + trail + backWash) * foamMask * (0.48 + 0.52 * swashWave),
+            0.0,
+            0.88
+          );
+
+          // Organic 2-scale FBM wind-blown sand micro-grain (±7%, zero periodic stripes)
+          mediump float sandDune = rioBeachVNoise(pW * 0.38) - 0.5;
+          mediump float sandFine = rioBeachVNoise(pW * 2.85) - 0.5;
+          outGrain = 1.0 + sandDune * 0.08 + sandFine * 0.06;
         }`
       )
       .replace(
@@ -2702,14 +2730,14 @@ function buildOrlaIpanemaLeblonCrossSection(
           mediump float microGrain;
           rioEvalBeachSwash(vRioWorldPos.xz, vSandProfileU, uTime, wetMask, swashFoam, submerged, microGrain);
 
-          // Nocturnal sand palette (linear equivalent of #323740..#585c60 with subtle dry-to-wet darkening — NEVER solid black!)
-          mediump vec3 nocturnalDry = mix(diffuseColor.rgb * 0.62, vec3(0.115, 0.122, 0.132), 0.42) * microGrain;
-          mediump vec3 wetSand = nocturnalDry * 0.54;
+          // Nocturnal sand palette (linear equivalent of #363b44..#5a5e64 with realistic wet darkening — NEVER black tongue!)
+          mediump vec3 nocturnalDry = mix(diffuseColor.rgb * 0.64, vec3(0.118, 0.125, 0.135), 0.40) * microGrain;
+          mediump vec3 wetSand = nocturnalDry * 0.62;
           mediump vec3 sandCol = mix(nocturnalDry, wetSand, wetMask);
           // Smooth submerged underwater blend (matches nocturnal Atlantic depth with zero hard black ribbon)
-          sandCol = mix(sandCol, vec3(0.020, 0.048, 0.082), submerged * 0.72);
+          sandCol = mix(sandCol, vec3(0.022, 0.052, 0.088), submerged * 0.68);
           // Organic silvery-white swash foam crest
-          diffuseColor.rgb = mix(sandCol, vec3(0.56, 0.64, 0.72), swashFoam * 0.82);
+          diffuseColor.rgb = mix(sandCol, vec3(0.58, 0.66, 0.74), swashFoam * 0.80);
         }`
       )
       .replace(
@@ -3926,19 +3954,19 @@ function buildOrlaIpanemaLeblonCrossSection(
     }
 
     // 3d. CANAL DO JARDIM DE ALAH STRUCTURES:
-    // - Low concrete bridge parapets (height = 0.95 m, #b8b4aa) on both outer roadway bridge edges!
-    sampleOrlaExtendedFrameInto(fM0, sWater0 - 1.5);
-    sampleOrlaExtendedFrameInto(fM1, sWater1 + 1.5);
+    // - Low clean concrete bridge parapets (height = 0.72 m, #8e8a82) on both outer roadway bridge edges (zero protruding blue blocks!)
+    sampleOrlaExtendedFrameInto(fM0, sWater0 - 1.2);
+    sampleOrlaExtendedFrameInto(fM1, sWater1 + 1.2);
     pushColorExtrudedBoxStrip(
-      acc, fM0, fM1, 5.25, 5.75, 5.25, 5.75, 0.0, 0.95, 0.0, 0.95,
+      acc, fM0, fM1, 5.25, 5.70, 5.25, 5.70, 0.0, 0.72, 0.0, 0.72,
       colParapet.r, colParapet.g, colParapet.b, true, true
     );
     pushColorExtrudedBoxStrip(
-      acc, fM0, fM1, -19.80, -19.30, -19.80, -19.30, 0.0, 0.95, 0.0, 0.95,
+      acc, fM0, fM1, -19.75, -19.30, -19.75, -19.30, 0.0, 0.72, 0.0, 0.72,
       colParapet.r, colParapet.g, colParapet.b, true, true
     );
 
-    // - Concrete quay walls lining BOTH banks of the 22 m canal water channel (d ∈ [-72, shoreD(sCanal)])
+    // - Concrete quay walls lining BOTH inland banks of the 22 m canal water channel (d ∈ [+5.75, shoreD(sCanal)])
     //   opening seamlessly into Lagoa Rodrigo de Freitas with ZERO dark north cap!
     const canalShoreD = getOrlaLagoaSouthShoreD(sCanal);
     const quayBanks: readonly [number, number][] = [
@@ -3954,48 +3982,48 @@ function buildOrlaIpanemaLeblonCrossSection(
         acc, fM0, fM1, 5.75, canalShoreD, 5.75, canalShoreD, yBotRel, 0.22, yBotRel, 0.22,
         colQuay.r, colQuay.g, colQuay.b, true, true
       );
-      // Seaward quay wall (-72 to -19.80 m)
+      // Short bridge-to-beach transition quay wall (-24.0 to -19.75 m, handing off cleanly to the two narrow side molhes!)
       pushColorExtrudedBoxStrip(
-        acc, fM0, fM1, -72.0, -19.80, -72.0, -19.80, yBotRel, 0.14, yBotRel, 0.14,
+        acc, fM0, fM1, -24.0, -19.75, -24.0, -19.75, yBotRel, 0.14, yBotRel, 0.14,
         colQuay.r, colQuay.g, colQuay.b, true, true
       );
     }
 
-    // - S2-A.13b Sculpted Carioca stone/concrete Canal molhes (d ∈ [-64, -24 m]) — wet stone base (#1c2128) +
-    //   illuminated concrete pier walls (#464a52 / #626872) + light parapet guardrail (kills flat black block invading sea!)
-    const colJettyWet = new THREE.Color(0x1c2128);
-    const colJettyUpper = new THREE.Color(0x525760);
-    const colJettyCoping = new THREE.Color(0x747a84);
+    // - S2-A.13c TWO NARROW OPEN CARIOCA GRANITE/CONCRETE SIDE MOLHES (d ∈ [-62, -24 m], 2.2 m wide each)
+    //   leaving the entire 22.0 m central Canal channel [sWater0..sWater1] 100% OPEN flowing into the Atlantic!
+    const colJettyGranite = new THREE.Color(0x282d35);
+    const colJettyConcrete = new THREE.Color(0x5b6069);
+    const colJettyCoping = new THREE.Color(0x7c828c);
     const jettyBanks: readonly { s0: number; s1: number; outerSign: number }[] = [
-      { s0: sWater0 - 3.2, s1: sWater0, outerSign: -1 },
-      { s0: sWater1, s1: sWater1 + 3.2, outerSign: 1 },
+      { s0: sWater0 - 2.2, s1: sWater0, outerSign: -1 },
+      { s0: sWater1, s1: sWater1 + 2.2, outerSign: 1 },
     ];
     for (const jb of jettyBanks) {
-      // Lower wet coastal rock/concrete foundation near waterline (y = oceanY - 1.6 .. oceanY + 0.52 m)
-      sampleOrlaExtendedFrameInto(fM0, jb.s0 - 0.45);
-      sampleOrlaExtendedFrameInto(fM1, jb.s1 + 0.45);
-      const yWetBot = oceanY - 1.6 - fM0.posY;
-      const yWetTop = oceanY + 0.52 - fM0.posY;
+      // Lower wet Carioca granite rock armouring near waterline (y = oceanY - 1.5 .. oceanY + 0.48 m)
+      sampleOrlaExtendedFrameInto(fM0, jb.s0 - 0.35);
+      sampleOrlaExtendedFrameInto(fM1, jb.s1 + 0.35);
+      const yWetBot = oceanY - 1.5 - fM0.posY;
+      const yWetTop = oceanY + 0.48 - fM0.posY;
       pushColorExtrudedBoxStrip(
-        acc, fM0, fM1, -65.5, -24.0, -65.5, -24.0, yWetBot, yWetTop, yWetBot, yWetTop,
-        colJettyWet.r, colJettyWet.g, colJettyWet.b, true, true
+        acc, fM0, fM1, -62.5, -24.0, -62.5, -24.0, yWetBot, yWetTop, yWetBot, yWetTop,
+        colJettyGranite.r, colJettyGranite.g, colJettyGranite.b, true, true
       );
-      // Upper Carioca concrete walkway/molhe deck (#525760, y = oceanY + 0.52 .. oceanY + 1.55 m)
+      // Slim concrete walkway pier deck (#5b6069, y = oceanY + 0.48 .. oceanY + 1.28 m)
       sampleOrlaExtendedFrameInto(fM0, jb.s0);
       sampleOrlaExtendedFrameInto(fM1, jb.s1);
-      const yDeckTop = oceanY + 1.55 - fM0.posY;
+      const yDeckTop = oceanY + 1.28 - fM0.posY;
       pushColorExtrudedBoxStrip(
-        acc, fM0, fM1, -64.0, -24.0, -64.0, -24.0, yWetTop, yDeckTop, yWetTop, yDeckTop,
-        colJettyUpper.r, colJettyUpper.g, colJettyUpper.b, true, true
+        acc, fM0, fM1, -61.8, -24.0, -61.8, -24.0, yWetTop, yDeckTop, yWetTop, yDeckTop,
+        colJettyConcrete.r, colJettyConcrete.g, colJettyConcrete.b, true, true
       );
-      // Light coastal coping & low guardrail wall along canal-side rim (y = oceanY + 1.55 .. oceanY + 2.25 m)
-      const railS0 = jb.outerSign < 0 ? jb.s1 - 0.34 : jb.s0;
-      const railS1 = jb.outerSign < 0 ? jb.s1 : jb.s0 + 0.34;
+      // Low coastal coping curb along canal-side rim (y = oceanY + 1.28 .. oceanY + 1.72 m)
+      const railS0 = jb.outerSign < 0 ? jb.s1 - 0.28 : jb.s0;
+      const railS1 = jb.outerSign < 0 ? jb.s1 : jb.s0 + 0.28;
       sampleOrlaExtendedFrameInto(fM0, railS0);
       sampleOrlaExtendedFrameInto(fM1, railS1);
-      const yRailTop = oceanY + 2.25 - fM0.posY;
+      const yRailTop = oceanY + 1.72 - fM0.posY;
       pushColorExtrudedBoxStrip(
-        acc, fM0, fM1, -63.5, -24.0, -63.5, -24.0, yDeckTop, yRailTop, yDeckTop, yRailTop,
+        acc, fM0, fM1, -61.4, -24.0, -61.4, -24.0, yDeckTop, yRailTop, yDeckTop, yRailTop,
         colJettyCoping.r, colJettyCoping.g, colJettyCoping.b, true, true
       );
     }
@@ -4320,15 +4348,20 @@ function buildOrlaIpanemaLeblonCrossSection(
       // Beach shoreline swash foam is now rendered directly per-fragment inside rio_beach_sand_v2 (zero static floating ribbon!)
     }
 
-    // White surf foam breaking around the Canal do Jardim de Alah mouth & stone jetties (<= 2.7 m wide)
-    sampleOrlaExtendedFrameInto(fTmp0, sWater0 - 8.5);
-    sampleOrlaExtendedFrameInto(fTmp1, sWater1 + 8.5);
-    const canalFoamY0 = oceanY + 0.06 - fTmp0.posY;
-    const canalFoamY1 = oceanY + 0.06 - fTmp1.posY;
-    pushUpQuad(
-      foamAcc, fTmp0, fTmp1, -61.5, -58.8, -61.5, -58.8,
-      canalFoamY0, canalFoamY0, canalFoamY1, canalFoamY1, 0, 1, 0, 2.2
-    );
+    // Subtle surf foam breaking ONLY around the seaward tips of the TWO side jetties (leaving the 22 m Canal mouth 100% OPEN!)
+    for (const [fS0, fS1] of [
+      [sWater0 - 4.2, sWater0 + 0.2],
+      [sWater1 - 0.2, sWater1 + 4.2],
+    ] as const) {
+      sampleOrlaExtendedFrameInto(fTmp0, fS0);
+      sampleOrlaExtendedFrameInto(fTmp1, fS1);
+      const jFoamY0 = oceanY + 0.06 - fTmp0.posY;
+      const jFoamY1 = oceanY + 0.06 - fTmp1.posY;
+      pushUpQuad(
+        foamAcc, fTmp0, fTmp1, -64.0, -61.8, -64.0, -61.8,
+        jFoamY0, jFoamY0, jFoamY1, jFoamY1, 0, 1, 0, 0.8
+      );
+    }
 
     // Exact 4.5 m wide white surf foam contour hugging the real y === oceanY seaward waterline of Pedra do Arpoador!
     // Solved directly via binary search on evalArpoadorHeight(s, d) so ZERO foam strips float in open sea!
