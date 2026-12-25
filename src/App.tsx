@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -38,8 +38,10 @@ import {
   savePlayableVehicleId,
 } from './game/playableCars';
 import {
+  type InspectCameraPreset,
   WeatherOverrideMode,
   cycleWeatherOverrideMode,
+  getActiveRioRenderer,
   isValidWeatherOverrideMode,
 } from './game/renderer3d';
 import { runSaveMigrationV3 } from './game/saveMigration';
@@ -831,6 +833,18 @@ export default function App() {
     lastX: 0,
     lastY: 0,
   });
+  const [inspectModeActive, setInspectModeActive] = useState(false);
+  const [inspectSteerDeg, setInspectSteerDeg] = useState<-28 | 0 | 28>(0);
+  const [inspectBrake, setInspectBrake] = useState(false);
+  const [inspectNitro, setInspectNitro] = useState(false);
+  const [inspectPreset, setInspectPreset] = useState<InspectCameraPreset>('general');
+  const inspectOrbitRef = useRef<{
+    pointers: Map<number, { x: number; y: number }>;
+    prevPinchDist: number | null;
+  }>({
+    pointers: new Map(),
+    prevPinchDist: null,
+  });
   const [selectedVehicleId, setSelectedVehicleId] = useState<PlayableVehicleId>(INITIAL_VEHICLE_ID);
   const selectedVehicleIdRef = useRef<PlayableVehicleId>(selectedVehicleId);
   selectedVehicleIdRef.current = selectedVehicleId;
@@ -1323,13 +1337,138 @@ export default function App() {
     engineRef.current?.audio.unlock();
   }, []);
 
+  const exitInspectMode = useCallback(() => {
+    getActiveRioRenderer()?.setInspectMode(false);
+    setInspectModeActive(false);
+    setInspectSteerDeg(0);
+    setInspectBrake(false);
+    setInspectNitro(false);
+    setInspectPreset('general');
+    inspectOrbitRef.current.pointers.clear();
+    inspectOrbitRef.current.prevPinchDist = null;
+  }, []);
+
+  const handleToggleInspectMode = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng || eng.getPhase() !== 'playing') return;
+    if (inspectModeActive) {
+      exitInspectMode();
+      return;
+    }
+    if (eng.isFreeCamActive()) {
+      const stillFree = eng.toggleFreeCam();
+      setFreeCamActive(stillFree);
+      freeCamLookDragRef.current.pointerId = null;
+    }
+    const renderer = getActiveRioRenderer();
+    if (!renderer) return;
+    renderer.setInspectMode(true);
+    setInspectModeActive(true);
+    setInspectSteerDeg(0);
+    setInspectBrake(false);
+    setInspectNitro(false);
+    setInspectPreset('general');
+  }, [exitInspectMode, inspectModeActive]);
+
+  const handleInspectSteer = useCallback((deg: -28 | 0 | 28) => {
+    const rad = deg === -28 ? 0.4887 : deg === 28 ? -0.4887 : 0;
+    setInspectSteerDeg(deg);
+    getActiveRioRenderer()?.setInspectAuditOverrides({ steerRad: rad });
+  }, []);
+
+  const handleInspectToggleBrake = useCallback(() => {
+    setInspectBrake((prev) => {
+      const next = !prev;
+      getActiveRioRenderer()?.setInspectAuditOverrides({ brake: next });
+      return next;
+    });
+  }, []);
+
+  const handleInspectToggleNitro = useCallback(() => {
+    setInspectNitro((prev) => {
+      const next = !prev;
+      getActiveRioRenderer()?.setInspectAuditOverrides({ nitro: next });
+      return next;
+    });
+  }, []);
+
+  const handleInspectPreset = useCallback((preset: InspectCameraPreset) => {
+    setInspectPreset(preset);
+    getActiveRioRenderer()?.setInspectPreset(preset);
+  }, []);
+
+  const handleInspectZoomStep = useCallback((deltaM: number) => {
+    getActiveRioRenderer()?.zoomInspectCamera(deltaM);
+  }, []);
+
+  const handleInspectSurfaceDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const renderer = getActiveRioRenderer();
+    if (!renderer || !renderer.isInspectModeActive()) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events
+    }
+    const orb = inspectOrbitRef.current;
+    orb.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (orb.pointers.size === 2) {
+      const pts = Array.from(orb.pointers.values());
+      orb.prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    }
+  }, []);
+
+  const handleInspectSurfaceMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const orb = inspectOrbitRef.current;
+    const prevPos = orb.pointers.get(e.pointerId);
+    if (!prevPos) return;
+    e.preventDefault();
+    const renderer = getActiveRioRenderer();
+    if (!renderer || !renderer.isInspectModeActive()) return;
+
+    if (orb.pointers.size === 1) {
+      const dx = e.clientX - prevPos.x;
+      const dy = e.clientY - prevPos.y;
+      prevPos.x = e.clientX;
+      prevPos.y = e.clientY;
+      renderer.orbitInspectCamera(-dx * 0.007, dy * 0.005);
+    } else if (orb.pointers.size >= 2) {
+      prevPos.x = e.clientX;
+      prevPos.y = e.clientY;
+      const pts = Array.from(orb.pointers.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (orb.prevPinchDist !== null) {
+        renderer.zoomInspectCamera(-(dist - orb.prevPinchDist) * 0.018);
+      }
+      orb.prevPinchDist = dist;
+    }
+  }, []);
+
+  const handleInspectSurfaceEnd = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const orb = inspectOrbitRef.current;
+    orb.pointers.delete(e.pointerId);
+    if (orb.pointers.size < 2) {
+      orb.prevPinchDist = null;
+    }
+  }, []);
+
+  const handleInspectSurfaceWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
+    const renderer = getActiveRioRenderer();
+    if (!renderer || !renderer.isInspectModeActive()) return;
+    e.preventDefault();
+    renderer.zoomInspectCamera(e.deltaY * 0.004);
+  }, []);
+
   const handleToggleFreeCam = useCallback(() => {
     const eng = engineRef.current;
     if (!eng || eng.getPhase() !== 'playing') return;
+    if (inspectModeActive) {
+      exitInspectMode();
+    }
     const next = eng.toggleFreeCam();
     setFreeCamActive(next);
     freeCamLookDragRef.current.pointerId = null;
-  }, []);
+  }, [exitInspectMode, inspectModeActive]);
 
   const handleToggleFreeCamSpeed = useCallback(() => {
     const eng = engineRef.current;
@@ -1650,7 +1789,10 @@ export default function App() {
       setFreeCamActive(false);
       freeCamLookDragRef.current.pointerId = null;
     }
-  }, [hud.phase, inActiveRun]);
+    if (hud.phase !== 'playing' && inspectModeActive) {
+      exitInspectMode();
+    }
+  }, [exitInspectMode, hud.phase, inActiveRun, inspectModeActive]);
 
   return (
     <main
@@ -1761,7 +1903,23 @@ export default function App() {
             />
           )}
 
-          {/* Discreet Top-Right Free Inspection Camera Controls */}
+          {/* 360° Orbital Car Inspection Drag & Zoom Surface */}
+          {hud.phase === 'playing' && inspectModeActive && (
+            <div
+              data-testid="inspect-orbit-surface"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={handleInspectSurfaceDown}
+              onPointerMove={handleInspectSurfaceMove}
+              onPointerUp={handleInspectSurfaceEnd}
+              onPointerCancel={handleInspectSurfaceEnd}
+              onLostPointerCapture={handleInspectSurfaceEnd}
+              onWheel={handleInspectSurfaceWheel}
+              style={NO_NATIVE_TOUCH_STYLE}
+              className="fixed inset-0 z-[15] cursor-grab active:cursor-grabbing"
+            />
+          )}
+
+          {/* Discreet Top-Right Free Inspection Camera & 360° Orbital Controls */}
           {hud.phase === 'playing' && (
             <div
               style={{
@@ -1787,6 +1945,20 @@ export default function App() {
               )}
               <button
                 type="button"
+                data-testid="inspect-toggle-button"
+                onClick={handleToggleInspectMode}
+                style={NO_NATIVE_TOUCH_STYLE}
+                className={`cursor-pointer flex h-[28px] items-center gap-1 rounded-md border px-2.5 font-arcade text-[10px] font-black uppercase tracking-wider backdrop-blur-sm transform-gpu transition-[transform,opacity] duration-75 active:scale-95 ${
+                  inspectModeActive
+                    ? 'border-cyan-300 bg-cyan-600/85 text-white shadow-[0_0_12px_rgba(34,211,238,0.45)]'
+                    : 'border-white/25 bg-slate-950/70 text-slate-200 opacity-85 hover:opacity-100'
+                }`}
+              >
+                <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{inspectModeActive ? 'SAIR 360°' : '360°'}</span>
+              </button>
+              <button
+                type="button"
                 data-testid="freecam-toggle-button"
                 onClick={handleToggleFreeCam}
                 style={NO_NATIVE_TOUCH_STYLE}
@@ -1802,6 +1974,114 @@ export default function App() {
             </div>
           )}
 
+          {/* Compact Bottom Audit Controls for 360° Inspection Mode */}
+          {hud.phase === 'playing' && inspectModeActive && (
+            <div
+              data-testid="inspect-audit-bar"
+              style={NO_NATIVE_TOUCH_STYLE}
+              className="pointer-events-auto fixed bottom-2 left-1/2 -translate-x-1/2 z-[36] flex w-max max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-[#0B0F14]/92 px-2.5 py-1 shadow-lg backdrop-blur-sm"
+            >
+              <div className="flex items-center gap-1">
+                <span className="font-arcade text-[8.5px] font-bold uppercase tracking-wider text-slate-400">
+                  RODA
+                </span>
+                {([-28, 0, 28] as const).map((deg) => (
+                  <button
+                    key={deg}
+                    type="button"
+                    data-testid={`inspect-steer-${deg}`}
+                    onClick={() => handleInspectSteer(deg)}
+                    className={`cursor-pointer rounded border px-2 py-1 font-arcade text-[9.5px] font-bold tracking-wider transition-colors active:scale-95 ${
+                      inspectSteerDeg === deg
+                        ? 'border-cyan-300 bg-cyan-500/35 text-white'
+                        : 'border-white/15 bg-slate-900/85 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {deg === -28 ? 'ESQ -28°' : deg === 28 ? 'DIR +28°' : 'RETA 0°'}
+                  </button>
+                ))}
+              </div>
+
+              <span aria-hidden="true" className="hidden sm:inline-block h-4 w-px bg-white/15" />
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="inspect-brake-toggle"
+                  onClick={handleInspectToggleBrake}
+                  aria-pressed={inspectBrake}
+                  className={`cursor-pointer rounded border px-2 py-1 font-arcade text-[9.5px] font-bold tracking-wider transition-colors active:scale-95 ${
+                    inspectBrake
+                      ? 'border-rose-400 bg-rose-600/55 text-white'
+                      : 'border-white/15 bg-slate-900/85 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  FREIO
+                </button>
+                <button
+                  type="button"
+                  data-testid="inspect-nitro-toggle"
+                  onClick={handleInspectToggleNitro}
+                  aria-pressed={inspectNitro}
+                  className={`cursor-pointer rounded border px-2 py-1 font-arcade text-[9.5px] font-bold tracking-wider transition-colors active:scale-95 ${
+                    inspectNitro
+                      ? 'border-cyan-300 bg-cyan-500/50 text-white'
+                      : 'border-white/15 bg-slate-900/85 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  NITRO
+                </button>
+              </div>
+
+              <span aria-hidden="true" className="hidden sm:inline-block h-4 w-px bg-white/15" />
+
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'wheel', label: 'RODA' },
+                    { id: 'rear', label: 'TRASEIRA' },
+                    { id: 'general', label: 'GERAL' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={`inspect-preset-${p.id}`}
+                    onClick={() => handleInspectPreset(p.id)}
+                    className={`cursor-pointer rounded border px-2 py-1 font-arcade text-[9.5px] font-bold tracking-wider transition-colors active:scale-95 ${
+                      inspectPreset === p.id
+                        ? 'border-amber-300 bg-amber-500/35 text-amber-100'
+                        : 'border-white/15 bg-slate-900/85 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <span aria-hidden="true" className="hidden sm:inline-block h-4 w-px bg-white/15" />
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="inspect-zoom-out"
+                  onClick={() => handleInspectZoomStep(0.7)}
+                  className="cursor-pointer rounded border border-white/15 bg-slate-900/85 px-2 py-1 font-arcade text-[9.5px] font-bold text-slate-300 hover:text-white active:scale-95"
+                >
+                  ZOOM -
+                </button>
+                <button
+                  type="button"
+                  data-testid="inspect-zoom-in"
+                  onClick={() => handleInspectZoomStep(-0.7)}
+                  className="cursor-pointer rounded border border-white/15 bg-slate-900/85 px-2 py-1 font-arcade text-[9.5px] font-bold text-slate-300 hover:text-white active:scale-95"
+                >
+                  ZOOM +
+                </button>
+              </div>
+            </div>
+          )}
+
           <RadioOnAirToast
             trackTitle={radioState.currentTitle}
             trackChangeSeq={radioState.trackChangeSeq}
@@ -1810,8 +2090,8 @@ export default function App() {
           />
         </div>
 
-        {/* Ergonomic Landscape Bottom Touch Deck (kept active in Free Cam even with gamepad) */}
-        {inActiveRun && (!gamepadActive || freeCamActive) && (
+        {/* Ergonomic Landscape Bottom Touch Deck (kept active in Free Cam; hidden during 360° Inspect Mode) */}
+        {inActiveRun && !inspectModeActive && (!gamepadActive || freeCamActive) && (
           <ErgonomicTouchDeck
             hud={hud}
             vibrationEnabled={vibrationEnabled}

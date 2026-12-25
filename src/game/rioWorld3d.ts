@@ -39,10 +39,245 @@ import {
   evalMiranteEnvelope,
   getOrlaCanalCenterS,
   getOrlaLagoaSouthShoreD,
+  getOrlaMedianLampStationsS,
   getOrlaUrbanGrid,
   isInOrlaIntersectionOrCanal,
+  rioLiveShaderUniforms,
   sampleOrlaExtendedFrameInto,
 } from './rioTerrain3d';
+import { RIO_SCENE_CONFIG, formatGlslVec3 } from './rioSceneConfig';
+import {
+  RIO_LIGHT_CONFIG,
+  applyGlobalRoadStudioShader,
+  applyGlobalSurfaceLightShader,
+  applyRioHeightFogShader,
+  bakeWorldLightMap,
+  clearWorldLights,
+  getHeightFogGLSL,
+  getWorldLightSampleGLSL,
+  registerWorldLight,
+  rioGlobalLightUniforms,
+} from './rioLightingSystem';
+
+function applyOrlaInteriorMappingShader(
+  mat: THREE.MeshLambertMaterial,
+  cols: number,
+  floors: number
+): THREE.MeshLambertMaterial {
+  const cStr = cols.toFixed(1);
+  const fStr = floors.toFixed(1);
+  mat.fog = true;
+  mat.customProgramCacheKey = () => `rio_orla_interior_mapping_v2_${cols}_${floors}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uHeightFogColor = rioGlobalLightUniforms.uHeightFogColor;
+    shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
+    shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
+    shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vFacadeUv;
+        varying highp vec3 vRioWorldPos;
+        varying vec3 vRioWorldNormal;`
+      )
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvFacadeUv = uv;')
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        {
+          highp vec4 rioWPos = vec4(transformed, 1.0);
+          vec3 rioWNorm = objectNormal;
+          #ifdef USE_INSTANCING
+            rioWPos = instanceMatrix * rioWPos;
+            rioWNorm = mat3(instanceMatrix) * rioWNorm;
+          #endif
+          rioWPos = modelMatrix * rioWPos;
+          vRioWorldPos = rioWPos.xyz;
+          vRioWorldNormal = normalize(mat3(modelMatrix) * rioWNorm);
+        }`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vFacadeUv;
+        varying highp vec3 vRioWorldPos;
+        varying vec3 vRioWorldNormal;
+        ${getHeightFogGLSL()}`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          float storyMask = smoothstep(0.195, 0.215, vFacadeUv.y) * smoothstep(0.848, 0.825, vFacadeUv.y);
+          float wallMask = 1.0 - smoothstep(0.25, 0.45, abs(vRioWorldNormal.y));
+          float lum = dot(totalEmissiveRadiance, vec3(0.299, 0.587, 0.114));
+          float paneMask = storyMask * wallMask * smoothstep(0.20, 0.38, lum);
+          if (paneMask > 0.01) {
+            float fyNorm = clamp((vFacadeUv.y - 0.203) / 0.641, 0.0, 0.999);
+            vec2 roomUV = vec2(fract(vFacadeUv.x * ${cStr}), fract(fyNorm * ${fStr}));
+            vec2 p2 = roomUV * 2.0 - 1.0;
+
+            vec3 N = normalize(vRioWorldNormal);
+            vec3 U = vec3(0.0, 1.0, 0.0);
+            vec3 T = normalize(cross(U, N) + vec3(1e-4, 0.0, 0.0));
+            vec3 B = cross(N, T);
+            vec3 V = normalize(vRioWorldPos - cameraPosition);
+
+            vec3 ray = vec3(dot(V, T), dot(V, B), max(0.20, -dot(V, N)));
+            vec3 wallSigns = step(vec3(0.0), ray.xyz) * 2.0 - 1.0;
+            float tx = (wallSigns.x - p2.x) / (ray.x + sign(ray.x + 1e-5) * 1e-4);
+            float ty = (wallSigns.y - p2.y) / (ray.y + sign(ray.y + 1e-5) * 1e-4);
+            float tz = 0.78 / ray.z;
+            float tHit = min(tz, min(tx, ty));
+            vec3 hitP = vec3(p2, 0.0) + ray * tHit;
+
+            float isBack = step(tz - 0.002, tHit);
+            float isCeil = (1.0 - isBack) * step(0.86, hitP.y);
+            float isFloor = (1.0 - isBack) * step(hitP.y, -0.86);
+
+            float ceilSpot = exp(-4.8 * dot(hitP.xz - vec2(0.0, 0.36), hitP.xz - vec2(0.0, 0.36)));
+            float backArt = smoothstep(0.45, 0.25, abs(hitP.x)) * smoothstep(0.45, 0.25, abs(hitP.y - 0.12)) * 0.14;
+            float wallGrad = 0.56 + 0.42 * smoothstep(-0.95, 0.75, hitP.y) - backArt;
+            float roomShade = mix(wallGrad, 0.36, isFloor);
+            roomShade = mix(roomShade, 0.85 + 0.65 * ceilSpot, isCeil);
+            roomShade = mix(roomShade, (0.64 + 0.38 * smoothstep(-0.6, 0.8, hitP.y)) * (0.85 + 0.30 * ceilSpot), isBack);
+
+            float curtain = 1.0 - 0.28 * smoothstep(0.76, 0.98, abs(p2.x));
+            float finalInterior = clamp(roomShade * curtain, 0.32, 1.38);
+
+            totalEmissiveRadiance *= mix(1.0, finalInterior, paneMask);
+            diffuseColor.rgb *= mix(1.0, 0.75 + 0.35 * finalInterior, paneMask);
+          }
+        }`
+      )
+      .replace(
+        '#include <fog_fragment>',
+        `#include <fog_fragment>
+        {
+          mediump float hFog = rioEvalHeightFogFactor(vRioWorldPos);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, hFog);
+        }`
+      );
+  };
+  return mat;
+}
+
+function applyOrlaWindFoliageShader(
+  mat: THREE.MeshLambertMaterial,
+  mode: 'amendoeira' | 'palm'
+): THREE.MeshLambertMaterial {
+  mat.fog = true;
+  mat.customProgramCacheKey = () => `rio_orla_wind_foliage_v3_${mode}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = rioLiveShaderUniforms.uTime;
+    shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
+    shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
+    shader.uniforms.uWorldLightInvSize = rioGlobalLightUniforms.uWorldLightInvSize;
+    shader.uniforms.uHeightFogColor = rioGlobalLightUniforms.uHeightFogColor;
+    shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
+    shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
+    shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
+
+    const swayBlock =
+      mode === 'amendoeira'
+        ? `
+          float swayW = smoothstep(4.50, 6.75, position.y);
+          vec4 wavesIn = vec4(
+            float(uTime) * 0.24 + treePhase,
+            float(uTime) * 0.43 + treePhase * 1.7 + position.x * 0.05,
+            float(uTime) * 0.19 - position.z * 0.04 + treePhase * 0.6,
+            float(uTime) * 0.36 + position.y * 0.06
+          );
+          vec4 waves = rioSmoothTriangleWave(wavesIn) * 2.0 - 1.0;
+          transformed.x += (waves.x * 0.062 + waves.y * 0.028) * swayW;
+          transformed.z += (waves.z * 0.048 - waves.y * 0.024) * swayW;
+          transformed.y += abs(waves.w) * 0.018 * swayW;
+        `
+        : `
+          float tipDist = length(position.xz - vec2(0.45, 0.0));
+          float swayW = smoothstep(0.38, 3.25, tipDist);
+          vec4 wavesIn = vec4(
+            float(uTime) * 0.26 + treePhase + tipDist * 0.09,
+            float(uTime) * 0.48 + treePhase * 1.4 - position.x * 0.05,
+            float(uTime) * 0.22 + treePhase * 0.8 + position.z * 0.05,
+            float(uTime) * 0.38 - tipDist * 0.07
+          );
+          vec4 waves = rioSmoothTriangleWave(wavesIn) * 2.0 - 1.0;
+          transformed.x += (waves.x * 0.105 + waves.y * 0.042) * swayW;
+          transformed.z += (waves.z * 0.068 - waves.y * 0.036) * swayW;
+          transformed.y -= (waves.x * 0.040 + waves.w * 0.022) * swayW;
+        `;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform highp float uTime;
+        varying highp vec3 vRioWorldPos;
+        vec4 rioSmoothCurve(vec4 x) {
+          return x * x * (3.0 - 2.0 * x);
+        }
+        vec4 rioTriangleWave(vec4 x) {
+          return abs(fract(x + 0.5) * 2.0 - 1.0);
+        }
+        vec4 rioSmoothTriangleWave(vec4 x) {
+          return rioSmoothCurve(rioTriangleWave(x));
+        }`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        {
+          highp vec4 anchorW = vec4(0.0, 0.0, 0.0, 1.0);
+          #ifdef USE_INSTANCING
+            anchorW = instanceMatrix * anchorW;
+          #endif
+          anchorW = modelMatrix * anchorW;
+          float treePhase = float(anchorW.x) * 0.021 + float(anchorW.z) * 0.027;
+          ${swayBlock}
+        }`
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        {
+          highp vec4 rioWPos = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            rioWPos = instanceMatrix * rioWPos;
+          #endif
+          rioWPos = modelMatrix * rioWPos;
+          vRioWorldPos = rioWPos.xyz;
+        }`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying highp vec3 vRioWorldPos;
+        ${getWorldLightSampleGLSL()}
+        ${getHeightFogGLSL()}`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        {
+          mediump vec3 wSpill = rioSampleWorldLightColor(vRioWorldPos.xz) * diffuseColor.rgb * 1.45;
+          reflectedLight.directDiffuse += wSpill / (1.0 + wSpill * 0.35);
+        }`
+      )
+      .replace(
+        '#include <fog_fragment>',
+        `#include <fog_fragment>
+        {
+          mediump float hFog = rioEvalHeightFogFactor(vRioWorldPos);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, hFog);
+        }`
+      );
+  };
+  return mat;
+}
 
 // ============================================================================
 // RIO GEODESIC COASTAL SPRINT — 3D WORLD SCENE (IPANEMA -> NIEMEYER -> SÃO CONRADO -> JOÁ -> BARRA)
@@ -78,7 +313,7 @@ export const RIO_BRIDGE_START_S = RIO_ELEVADO_START_S;
 export const RIO_BRIDGE_END_S = RIO_PONTE_END_S;
 
 const OCEAN_Y = -1.35;
-const WORLD_CHUNK_COUNT = 6;
+const WORLD_CHUNK_COUNT = 1;
 const WORLD_STEP_M = 4.0;
 const ASPHALT_UV_REPEAT_M = 12.0;
 const CURB_UV_REPEAT_M = 5.0;
@@ -157,7 +392,9 @@ function finalizeTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = aniso;
+  tex.minFilter = THREE.LinearMipmapNearestFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(2, Math.max(1, aniso));
   if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -239,51 +476,60 @@ function createNocturnalOceanTextures(
   repeatX: number,
   repeatY: number
 ): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
-  const { canvas: cCol, ctx: ctxC } = makeCanvas(128, 128);
-  const { canvas: cBmp, ctx: ctxB } = makeCanvas(128, 128);
+  const sz = 128;
+  const { canvas: cCol, ctx: ctxC } = makeCanvas(sz, sz);
+  const { canvas: cBmp, ctx: ctxB } = makeCanvas(sz, sz);
   ctxC.fillStyle = '#dce8f6';
-  ctxC.fillRect(0, 0, 128, 128);
+  ctxC.fillRect(0, 0, sz, sz);
   ctxB.fillStyle = '#808080';
-  ctxB.fillRect(0, 0, 128, 128);
+  ctxB.fillRect(0, 0, sz, sz);
 
-  for (let y = 0; y < 128; y++) {
-    for (let x = 0; x < 128; x++) {
-      const a = Math.sin((x / 128) * Math.PI * 6 + Math.cos((y / 128) * Math.PI * 4) * 1.4);
-      const b = Math.sin((y / 128) * Math.PI * 10 + (x / 128) * Math.PI * 4);
-      const w = a * 0.55 + b * 0.45;
-      const lum = Math.max(0, Math.min(255, Math.floor(128 + w * 92)));
+  // Isotropic tileable nocturnal sea surface micro-ripples (0 periodic zebra bands / herringbone seams)
+  const cellVal = (ix: number, iy: number, period: number, seed: number): number => {
+    const wx = ((ix % period) + period) % period;
+    const wy = ((iy % period) + period) % period;
+    return hash01(wx * 19.31 + wy * 37.73 + seed);
+  };
+  const smoothNoiseP = (u: number, v: number, period: number, seed: number): number => {
+    const fx = u * period;
+    const fy = v * period;
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx);
+    const sy = ty * ty * (3 - 2 * ty);
+    const a = cellVal(x0, y0, period, seed);
+    const b = cellVal(x0 + 1, y0, period, seed);
+    const c = cellVal(x0, y0 + 1, period, seed);
+    const d = cellVal(x0 + 1, y0 + 1, period, seed);
+    const ab = a + (b - a) * sx;
+    const cd = c + (d - c) * sx;
+    return ab + (cd - ab) * sy;
+  };
+
+  for (let y = 0; y < sz; y++) {
+    const v = y / sz;
+    for (let x = 0; x < sz; x++) {
+      const u = x / sz;
+      const n1 = smoothNoiseP(u, v, 8, 3.1);
+      const n2 = smoothNoiseP(u, v, 16, 11.7);
+      const n3 = smoothNoiseP(u, v, 32, 29.3);
+      const h = (n1 * 0.52 + n2 * 0.32 + n3 * 0.16) - 0.5;
+      const lum = Math.max(96, Math.min(160, Math.floor(128 + h * 46)));
       ctxB.fillStyle = `rgb(${lum},${lum},${lum})`;
       ctxB.fillRect(x, y, 1, 1);
-      if (w > 0.48) {
-        ctxC.fillStyle = 'rgba(255,255,255,0.28)';
+      if (h > 0.14) {
+        ctxC.fillStyle = 'rgba(232,242,255,0.10)';
         ctxC.fillRect(x, y, 1, 1);
       }
     }
   }
-  return {
-    map: finalizeTexture(cCol, repeatX, repeatY, aniso, true),
-    bumpMap: finalizeTexture(cBmp, repeatX, repeatY, aniso, false),
-  };
-}
-
-function createSkyCloudTexture(aniso: number): THREE.CanvasTexture {
-  const { canvas, ctx } = makeCanvas(256, 128);
-  ctx.clearRect(0, 0, 256, 128);
-  for (let i = 0; i < 42; i++) {
-    const cx = hash01(i * 3.17) * 256;
-    const cy = 22 + hash01(i * 5.41) * 76;
-    const rx = 24 + hash01(i * 7.13) * 44;
-    const ry = 8 + hash01(i * 9.07) * 16;
-    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
-    grad.addColorStop(0, 'rgba(180,205,240,0.42)');
-    grad.addColorStop(0.55, 'rgba(120,150,200,0.18)');
-    grad.addColorStop(1, 'rgba(80,110,160,0.0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  return finalizeTexture(canvas, 3, 1, aniso, true);
+  const map = finalizeTexture(cCol, repeatX, repeatY, Math.min(2, aniso), true);
+  const bumpMap = finalizeTexture(cBmp, repeatX, repeatY, Math.min(2, aniso), false);
+  map.minFilter = THREE.LinearMipmapNearestFilter;
+  bumpMap.minFilter = THREE.LinearMipmapNearestFilter;
+  return { map, bumpMap };
 }
 
 function createNocturnalBuildingFacadeTextures(aniso: number): {
@@ -2358,109 +2604,6 @@ function createOrganicCanopyTexture(aniso: number): THREE.CanvasTexture {
   return tex;
 }
 
-function createOrganicPalmFrondTexture(_aniso: number): THREE.CanvasTexture {
-  // S2-A.11: 256x256 natural nocturnal Atlantic Forest palm frond (#1a3622 shadow, #26492e mid, #345e3b rim, aniso: 1)
-  const { canvas, ctx } = makeCanvas(256, 256);
-  ctx.clearRect(0, 0, 256, 256);
-  ctx.scale(0.5, 0.5);
-
-  // Central tapered rachis running vertically from base (y=504) to tip (y=26)
-  ctx.strokeStyle = '#29442a';
-  ctx.lineWidth = 11;
-  ctx.beginPath();
-  ctx.moveTo(256, 504);
-  ctx.lineTo(256, 26);
-  ctx.stroke();
-
-  const pairs = 28;
-  for (let i = 0; i < pairs; i++) {
-    const t = i / (pairs - 1); // 0 = base, 1 = tip
-    const y = 482 - t * 444;
-    const envelope = Math.sin(Math.pow(t, 0.72) * Math.PI);
-    const bladeLen = 46 + envelope * 195;
-    const bladeW = 7.5 + envelope * 5.2;
-    const droop = 16 + t * 32;
-
-    for (const side of [-1, 1] as const) {
-      const shade = i % 3 === 0 ? '#26492e' : i % 3 === 1 ? '#345e3b' : '#1a3622';
-      ctx.fillStyle = shade;
-      ctx.beginPath();
-      ctx.moveTo(256, y + 3);
-      ctx.lineTo(256 + side * bladeLen * 0.55, y - droop * 0.35 - bladeW);
-      ctx.lineTo(256 + side * bladeLen, y - droop);
-      ctx.lineTo(256 + side * bladeLen * 0.55, y - droop * 0.35 + bladeW);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 1;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/**
- * S2-A.11: 256x256 SRGBColorSpace natural nocturnal Atlantic Forest amendoeira canopy texture (aniso: 1, alphaTest: 0.55).
- * Calibrated deep forest greens (#1a3622 shadow, #26492e mid, #345e3b rim) — ZERO neon/lime-green glow!
- */
-function createOrlaAmendoeiraCanopyTexture(): THREE.CanvasTexture {
-  const { canvas, ctx } = makeCanvas(256, 256);
-  ctx.clearRect(0, 0, 256, 256);
-  ctx.scale(0.5, 0.5);
-
-  const deep = ['#162e1d', '#1a3622', '#1e3d26'];
-  const mid = ['#22432a', '#26492e', '#2b5233'];
-  const lit = ['#305837', '#345e3b', '#2d5435'];
-  const lobes: readonly [number, number, number][] = [
-    [256, 252, 178],
-    [168, 224, 128],
-    [346, 230, 128],
-    [210, 166, 118],
-    [306, 170, 118],
-    [256, 320, 134],
-  ];
-
-  for (let c = 0; c < lobes.length; c++) {
-    const [cx, cy, maxR] = lobes[c];
-    for (let i = 0; i < 64; i++) {
-      const seed = c * 137 + i * 7.73;
-      const ang = hash01(seed * 1.9) * Math.PI * 2;
-      const rad = Math.pow(hash01(seed * 3.1), 0.62) * maxR;
-      const lx = cx + Math.cos(ang) * rad;
-      const ly = cy + Math.sin(ang) * rad;
-      if (lx < 22 || lx > 490 || ly < 22 || ly > 490) continue;
-      const rx = 22 + hash01(seed * 5.3) * 18;
-      const ry = 13 + hash01(seed * 7.1) * 11;
-      const rot = ang + (hash01(seed * 9.7) - 0.5) * 1.1;
-      const pal = ly < 210 ? lit : ly < 305 ? mid : deep;
-      ctx.fillStyle = pal[Math.floor(hash01(seed * 11.3) * pal.length)];
-      ctx.beginPath();
-      ctx.ellipse(lx, ly, rx, ry, rot, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  // Crisp outer broad amendoeira leaf perimeter
-  for (let i = 0; i < 96; i++) {
-    const ang = (i / 96) * Math.PI * 2 + (hash01(i * 4.3) - 0.5) * 0.14;
-    const rad = 166 + (hash01(i * 6.9) - 0.5) * 44;
-    const lx = 256 + Math.cos(ang) * rad;
-    const ly = 252 + Math.sin(ang) * rad * 0.92;
-    if (lx < 16 || lx > 496 || ly < 16 || ly > 496) continue;
-    ctx.fillStyle = (i % 3 === 0 ? lit : mid)[i % 3];
-    ctx.beginPath();
-    ctx.ellipse(lx, ly, 18 + (i % 8), 10 + (i % 5), ang + 0.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 1;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /**
  * S2-A.7: San Francisco Rush N64 style directional chevron barrier textures (256x256 map + 256x256 emissiveMap):
  * - Top 78% (canvasY ∈ [0, 200], v ∈ [0.22, 1.0]): high-contrast amber-yellow chevrons (#f2b629) on matte black (#16181d)
@@ -2847,74 +2990,57 @@ function makeTrafficConeGeomUint16(): THREE.BufferGeometry {
   return mergeSimpleGeometriesUint16(parts);
 }
 
-function createCetRioGreenSignTexture(
-  line1: string,
-  line2: string,
-  isWarning: boolean,
+function createCetRioSignsAtlasTexture(
+  specs: readonly { line1: string; line2: string; isWarning: boolean }[],
   aniso: number
 ): THREE.CanvasTexture {
-  // Authentic CET-Rio 1024x256 overhead highway gantry sign (#0b6639 reflective highway green + crisp white border)
   const w = 1024;
-  const h = 256;
+  const rowH = 256;
+  const h = rowH * specs.length;
   const { canvas, ctx } = makeCanvas(w, h);
-  ctx.fillStyle = '#0b6639';
-  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < specs.length; i++) {
+    const sp = specs[i];
+    const yOff = i * rowH;
+    ctx.save();
+    ctx.translate(0, yOff);
+    ctx.fillStyle = '#0b6639';
+    ctx.fillRect(0, 0, w, rowH);
 
-  // Subtle retroreflective highway sheeting gradient
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
-  grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.0)');
-  grad.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
+    const grad = ctx.createLinearGradient(0, 0, 0, rowH);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+    grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.0)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, rowH);
 
-  // Crisp rounded white highway border (10 px)
-  ctx.strokeStyle = '#f8fafc';
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.roundRect(16, 16, w - 32, h - 32, 16);
-  ctx.stroke();
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.roundRect(16, 16, w - 32, rowH - 32, 16);
+    ctx.stroke();
 
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (sp.line2.length > 0) {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = sp.isWarning ? '800 54px Inter, Arial, sans-serif' : '800 50px Inter, Arial, sans-serif';
+      ctx.fillText(sp.line1, w * 0.5, 98);
 
-  if (line2.length > 0) {
-    ctx.fillStyle = '#ffffff';
-    ctx.font = isWarning ? '800 54px Inter, Arial, sans-serif' : '800 50px Inter, Arial, sans-serif';
-    ctx.fillText(line1, w * 0.5, 98);
-
-    ctx.fillStyle = isWarning ? '#fde68a' : '#d9f2e4';
-    ctx.font = '700 32px Inter, Arial, sans-serif';
-    ctx.fillText(line2, w * 0.5, 178);
-  } else {
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '800 54px Inter, Arial, sans-serif';
-    ctx.fillText(line1, w * 0.5, h * 0.52);
+      ctx.fillStyle = sp.isWarning ? '#fde68a' : '#d9f2e4';
+      ctx.font = '700 32px Inter, Arial, sans-serif';
+      ctx.fillText(sp.line2, w * 0.5, 178);
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 54px Inter, Arial, sans-serif';
+      ctx.fillText(sp.line1, w * 0.5, rowH * 0.52);
+    }
+    ctx.restore();
   }
-
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = aniso;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createLampLightPoolTexture(_aniso: number): THREE.CanvasTexture {
-  // S2-A.11b Calibrated 64x64 SRGBColorSpace warm lamppost pool (#ffd28a center -> #b87333 mid -> #000000 edge, aniso: 1)
-  const size = 64;
-  const { canvas, ctx } = makeCanvas(size, size);
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, size, size);
-  const g = ctx.createRadialGradient(size * 0.5, size * 0.5, 2, size * 0.5, size * 0.5, size * 0.5);
-  g.addColorStop(0.0, 'rgba(255, 210, 138, 1.0)');
-  g.addColorStop(0.45, 'rgba(184, 115, 51, 0.65)');
-  g.addColorStop(0.82, 'rgba(72, 42, 16, 0.18)');
-  g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 1;
+  tex.minFilter = THREE.LinearMipmapNearestFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(2, Math.max(1, aniso));
   tex.needsUpdate = true;
   return tex;
 }
@@ -3389,11 +3515,8 @@ export class RioWorld3D {
   private readonly oceanTex: THREE.CanvasTexture;
   private readonly oceanBumpTex: THREE.CanvasTexture;
   private readonly oceanMat: THREE.MeshStandardMaterial;
-  private readonly skyCloudTex: THREE.CanvasTexture;
-  private readonly skyCloudMat: THREE.MeshBasicMaterial;
-  private readonly skyCloudBankMat: THREE.MeshBasicMaterial;
+  private readonly skyCloudMat: THREE.ShaderMaterial;
   private readonly skyCloudDome: THREE.Mesh;
-  private readonly skyCloudRingGroup: THREE.Group;
   private readonly lampGlowMat: THREE.MeshStandardMaterial;
   private readonly tunnelLedMat: THREE.MeshStandardMaterial;
 
@@ -3407,6 +3530,7 @@ export class RioWorld3D {
   private lastScJoaNearVisible = false;
 
   constructor(options: RioWorld3DOptions) {
+    clearWorldLights();
     const aniso = Math.min(8, Math.max(1, options.maxAnisotropy ?? 4));
     this.group = new THREE.Group();
     this.group.name = 'rioGeodesicSprintWorld3D';
@@ -3453,7 +3577,6 @@ export class RioWorld3D {
     const oceanMaps = createNocturnalOceanTextures(aniso, 256, 154);
     this.oceanTex = this.trackTex(oceanMaps.map);
     this.oceanBumpTex = this.trackTex(oceanMaps.bumpMap);
-    this.skyCloudTex = this.trackTex(createSkyCloudTexture(aniso));
     const bldgMaps = createNocturnalBuildingFacadeTextures(aniso);
     const bldgDiffTex = this.trackTex(bldgMaps.map);
     const bldgEmTex = this.trackTex(bldgMaps.emissiveMap);
@@ -3476,8 +3599,6 @@ export class RioWorld3D {
     const hotelDiffTex = this.trackTex(hotelMaps.map);
     const hotelEmTex = this.trackTex(hotelMaps.emissiveMap);
     const canopyAlphaTex = this.trackTex(createOrganicCanopyTexture(aniso));
-    const palmFrondAlphaTex = this.trackTex(createOrganicPalmFrondTexture(aniso));
-    const orlaAmendoeiraCanopyTex = this.trackTex(createOrlaAmendoeiraCanopyTexture());
     const orlaCityBlockTopTex = this.trackTex(createOrlaCityBlockTopTexture(aniso));
     const orlaContactShadowTex = this.trackTex(createOrlaContactShadowTexture());
     const rushBarrierMaps = createRushChevronBarrierTextures(aniso);
@@ -3488,19 +3609,19 @@ export class RioWorld3D {
     const gnaisseBumpTex = this.trackTex(gnaisseMaps.bumpMap);
     const gnaisseRoughTex = this.trackTex(gnaisseMaps.roughnessMap);
 
-    const lampLightPoolTex = this.trackTex(createLampLightPoolTexture(aniso));
     const orlaCommercialMaps = createOrlaCommercialShopfrontTextures(aniso);
     const orlaCommercialDiffTex = this.trackTex(orlaCommercialMaps.map);
     const orlaCommercialEmTex = this.trackTex(orlaCommercialMaps.emissiveMap);
     const orlaRadarSignTex = this.trackTex(createOrlaRadarSignTexture());
-    const cetRioSignTex1 = this.trackTex(
-      createCetRioGreenSignTexture('AV. DELFIM MOREIRA   |   LEBLON  ↑', 'PRAIA DO LEBLON · PISTA DUPLA', false, aniso)
-    );
-    const cetRioSignTex2 = this.trackTex(
-      createCetRioGreenSignTexture('AV. NIEMEYER  •  SÃO CONRADO  •  BARRA  ↰', 'ACESSO À ESQUERDA · PRAÇA ATAHUALPA', false, aniso)
-    );
-    const cetRioSignTex3 = this.trackTex(
-      createCetRioGreenSignTexture('↰  AV. NIEMEYER   —   REDUZA', 'CURVA FECHADA À ESQUERDA EM 240 M', true, aniso)
+    const cetRioSignsAtlasTex = this.trackTex(
+      createCetRioSignsAtlasTexture(
+        [
+          { line1: 'AV. DELFIM MOREIRA   |   LEBLON  ↑', line2: 'PRAIA DO LEBLON · PISTA DUPLA', isWarning: false },
+          { line1: 'AV. NIEMEYER  •  SÃO CONRADO  •  BARRA  ↰', line2: 'ACESSO À ESQUERDA · PRAÇA ATAHUALPA', isWarning: false },
+          { line1: '↰  AV. NIEMEYER   —   REDUZA', line2: 'CURVA FECHADA À ESQUERDA EM 240 M', isWarning: true },
+        ],
+        aniso
+      )
     );
 
     const sprintKmLabel = `${(SPRINT_LENGTH_M / 1000).toFixed(1)} KM`;
@@ -3517,79 +3638,116 @@ export class RioWorld3D {
       createBannerTexture('TÚNEL DA JOATINGA', '420 M · BARRA DA TIJUCA', '#f59e0b', aniso)
     );
 
-    // Configure caller-owned asphalt material
+    // Configure caller-owned asphalt material with global uWorldLightMap studio shader
+    asphaltTex.minFilter = THREE.LinearMipmapNearestFilter;
+    asphaltTex.magFilter = THREE.LinearFilter;
+    asphaltTex.anisotropy = Math.min(2, Math.max(1, aniso));
     options.asphaltMaterial.map = asphaltTex;
     options.asphaltMaterial.color.setHex(0xffffff);
-    options.asphaltMaterial.roughness = 0.86;
+    options.asphaltMaterial.roughness = 1.0;
     options.asphaltMaterial.metalness = 0.04;
-    options.asphaltMaterial.envMapIntensity = 0.25;
+    options.asphaltMaterial.envMapIntensity = 0.36;
+    options.asphaltMaterial.emissive.setHex(0x161a22);
+    options.asphaltMaterial.emissiveIntensity = 0.14;
     options.asphaltMaterial.side = THREE.FrontSide;
+    applyGlobalRoadStudioShader(options.asphaltMaterial, rioLiveShaderUniforms, 'post_orla', 2.0);
     options.asphaltMaterial.needsUpdate = true;
 
     const lineWhiteMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xe6edf5,
-        emissive: 0x3b485a,
-        emissiveIntensity: 0.22,
-        roughness: 0.55,
-        metalness: 0.04,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      })
+      applyGlobalSurfaceLightShader(
+        new THREE.MeshStandardMaterial({
+          color: 0xe6edf5,
+          emissive: 0x3b485a,
+          emissiveIntensity: 0.22,
+          roughness: 0.55,
+          metalness: 0.04,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        }),
+        'post_orla_white_line',
+        { lightGain: 0.62, carUniforms: rioLiveShaderUniforms }
+      )
     );
     const lineYellowMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xf4c44e,
-        emissive: 0x5c420c,
-        emissiveIntensity: 0.28,
-        roughness: 0.52,
-        metalness: 0.05,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      })
+      applyGlobalSurfaceLightShader(
+        new THREE.MeshStandardMaterial({
+          color: 0xf4c44e,
+          emissive: 0x5c420c,
+          emissiveIntensity: 0.28,
+          roughness: 0.52,
+          metalness: 0.05,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        }),
+        'post_orla_yellow_line',
+        { lightGain: 0.62, carUniforms: rioLiveShaderUniforms }
+      )
     );
     const curbMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: curbTex,
-        color: 0x8e9298,
-        roughness: 0.85,
-        metalness: 0.02,
-      })
+      applyGlobalSurfaceLightShader(
+        new THREE.MeshStandardMaterial({
+          map: curbTex,
+          color: 0x8e9298,
+          roughness: 0.85,
+          metalness: 0.02,
+        }),
+        'post_orla_curb',
+        { lightGain: 0.60 }
+      )
     );
     const barrierMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: barrierTex,
-        color: 0xa6aeb8,
-        roughness: 0.82,
-        metalness: 0.06,
-      })
+      applyRioHeightFogShader(
+        new THREE.MeshStandardMaterial({
+          map: barrierTex,
+          color: 0xa6aeb8,
+          roughness: 0.82,
+          metalness: 0.06,
+        }),
+        'post_orla_barrier'
+      )
     );
     const promenadeMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: promTex,
-        color: 0xd0ccc2,
-        roughness: 0.86,
-        metalness: 0.03,
-      })
+      applyGlobalSurfaceLightShader(
+        new THREE.MeshStandardMaterial({
+          map: promTex,
+          color: 0xd0ccc2,
+          roughness: 0.86,
+          metalness: 0.03,
+          emissive: 0x201f1c,
+          emissiveIntensity: 0.05,
+        }),
+        'post_orla_promenade',
+        { lightGain: 0.68 }
+      )
     );
     const cyclewayMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x9b302b,
-        roughness: 0.82,
-        metalness: 0.04,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      })
+      applyGlobalSurfaceLightShader(
+        new THREE.MeshStandardMaterial({
+          color: 0x9b302b,
+          roughness: 0.82,
+          metalness: 0.04,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        }),
+        'post_orla_cycleway',
+        { lightGain: 0.60 }
+      )
     );
     const sidewalkMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x727984,
-        roughness: 0.88,
-        metalness: 0.04,
-      })
+      applyGlobalSurfaceLightShader(
+        new THREE.MeshStandardMaterial({
+          color: 0x727984,
+          roughness: 0.88,
+          metalness: 0.04,
+          emissive: 0x1e2024,
+          emissiveIntensity: 0.05,
+        }),
+        'post_orla_sidewalk',
+        { lightGain: 0.66 }
+      )
     );
     const concreteMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -3672,6 +3830,10 @@ export class RioWorld3D {
       idxArr.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
     };
 
+    const allYPos: number[] = [];
+    const allYNorm: number[] = [];
+    const allYIdx: number[] = [];
+
     for (let c = 0; c < WORLD_CHUNK_COUNT; c++) {
       const i0 = orlaStartRingIdx + c * ringsPerChunk;
       const i1 =
@@ -3712,13 +3874,10 @@ export class RioWorld3D {
       asphaltMesh.frustumCulled = true;
       this.group.add(asphaltMesh);
 
-      // 4b. Lane markings (dynamic for variable bounds)
+      // 4b. Lane markings (dynamic for variable bounds; yellow lines consolidated across post-Orla -> -3 draw calls!)
       const wPos: number[] = [];
       const wNorm: number[] = [];
       const wIdx: number[] = [];
-      const yPos: number[] = [];
-      const yNorm: number[] = [];
-      const yIdx: number[] = [];
       for (let li = 0; li < segs; li++) {
         const f0 = frames[i0 + li];
         const f1 = frames[i0 + li + 1];
@@ -3742,15 +3901,15 @@ export class RioWorld3D {
 
         const inDash = Math.floor(f0.s / 6.0) % 2 === 0;
         if (sec === 'sao_conrado_orla') {
-          pushLineQuad(yPos, yNorm, yIdx, f0, f1, -0.12, -0.12, 0.05);
-          pushLineQuad(yPos, yNorm, yIdx, f0, f1, 0.12, 0.12, 0.05);
+          pushLineQuad(allYPos, allYNorm, allYIdx, f0, f1, -0.12, -0.12, 0.05);
+          pushLineQuad(allYPos, allYNorm, allYIdx, f0, f1, 0.12, 0.12, 0.05);
           if (inDash) {
             pushLineQuad(wPos, wNorm, wIdx, f0, f1, -hw0 * 0.5, -hw1 * 0.5, 0.055);
             pushLineQuad(wPos, wNorm, wIdx, f0, f1, hw0 * 0.5, hw1 * 0.5, 0.055);
           }
         } else if (isTwoWayCliff || sec === 'orla_ipanema_leblon') {
-          pushLineQuad(yPos, yNorm, yIdx, f0, f1, -0.11, -0.11, 0.045);
-          pushLineQuad(yPos, yNorm, yIdx, f0, f1, 0.11, 0.11, 0.045);
+          pushLineQuad(allYPos, allYNorm, allYIdx, f0, f1, -0.11, -0.11, 0.045);
+          pushLineQuad(allYPos, allYNorm, allYIdx, f0, f1, 0.11, 0.11, 0.045);
         } else if (hw0 >= 4.55) {
           if (inDash) {
             pushLineQuad(wPos, wNorm, wIdx, f0, f1, -hw0 * 0.333, -hw1 * 0.333, 0.055);
@@ -3773,18 +3932,6 @@ export class RioWorld3D {
         mW.renderOrder = 2;
         mW.frustumCulled = true;
         this.group.add(mW);
-      }
-      if (yIdx.length > 0) {
-        const gY = new THREE.BufferGeometry();
-        gY.setAttribute('position', new THREE.Float32BufferAttribute(yPos, 3));
-        gY.setAttribute('normal', new THREE.Float32BufferAttribute(yNorm, 3));
-        gY.setIndex(new THREE.BufferAttribute(new Uint16Array(yIdx), 1));
-        gY.computeBoundingSphere();
-        const mY = new THREE.Mesh(this.trackGeo(gY), lineYellowMat);
-        mY.name = `rioYellowLinesChunk_${c}`;
-        mY.renderOrder = 2;
-        mY.frustumCulled = true;
-        this.group.add(mY);
       }
 
       // 4c. Standard Urban Concrete Curbs (0.25 m x 0.16 m, #8e9298, ZERO racetrack zebra!)
@@ -3922,6 +4069,18 @@ export class RioWorld3D {
       barrierMesh.renderOrder = 2;
       barrierMesh.frustumCulled = true;
       this.group.add(barrierMesh);
+    }
+    if (allYIdx.length > 0) {
+      const gY = new THREE.BufferGeometry();
+      gY.setAttribute('position', new THREE.Float32BufferAttribute(allYPos, 3));
+      gY.setAttribute('normal', new THREE.Float32BufferAttribute(allYNorm, 3));
+      gY.setIndex(new THREE.BufferAttribute(new Uint16Array(allYIdx), 1));
+      gY.computeBoundingSphere();
+      const mY = new THREE.Mesh(this.trackGeo(gY), lineYellowMat);
+      mY.name = 'rioYellowLinesPostOrla';
+      mY.renderOrder = 2;
+      mY.frustumCulled = true;
+      this.group.add(mY);
     }
 
     // ------------------------------------------------------------------------
@@ -4095,6 +4254,7 @@ export class RioWorld3D {
       );
       pepGroup.add(pepSignMesh);
       this.group.add(pepGroup);
+      this.scJoaBarraNearObjects.push(pepGroup);
     }
 
     // 5d. 3 READABLE CET-RIO GREEN HIGHWAY GANTRIES ON AV. VIEIRA SOUTO / AV. DELFIM MOREIRA
@@ -4103,11 +4263,7 @@ export class RioWorld3D {
     //     left d = -16.70 m (beyond beach road curb). Clear height y = 5.60 m (board 6.8 m x 1.9 m, 1024x256)!
     {
       const [sCet1, sCet2, sCet3] = orlaGrid.cetRioGantriesS;
-      const cetSpecs: readonly { s: number; tex: THREE.CanvasTexture; name: string }[] = [
-        { s: sCet1, tex: cetRioSignTex1, name: 'rioCetRioSign_Delfim' },
-        { s: sCet2, tex: cetRioSignTex2, name: 'rioCetRioSign_Niemeyer500m' },
-        { s: sCet3, tex: cetRioSignTex3, name: 'rioCetRioSign_NiemeyerReduza' },
-      ];
+      const cetS = [sCet1, sCet2, sCet3];
       const cetPoleMat = this.trackMat(
         new THREE.MeshStandardMaterial({ color: 0x626c7a, roughness: 0.44, metalness: 0.65 })
       );
@@ -4130,20 +4286,19 @@ export class RioWorld3D {
       trussBot.translate(spanCenter, 6.45, 0);
       gParts.push(trussTop, trussBot);
       const cetFrameGeom = this.trackGeo(mergeSimpleGeometriesUint16(gParts));
-      const cetFrameInst = new THREE.InstancedMesh(cetFrameGeom, cetPoleMat, cetSpecs.length);
+      const cetFrameInst = new THREE.InstancedMesh(cetFrameGeom, cetPoleMat, cetS.length);
       cetFrameInst.name = 'rioCetRioGantryPoles';
 
       const fSign = createRioSplineFrame();
       const sOrientMat = new THREE.Matrix4();
+      const boardWorldMat = new THREE.Matrix4();
       const sBX = new THREE.Vector3();
       const sBY = new THREE.Vector3();
       const sBZ = new THREE.Vector3();
-      // Exact 6.8 m x 1.9 m highway sign board (bottom at y = 5.60 m -> center at y = 6.55 m!)
-      const boardGeom = this.trackGeo(new THREE.BoxGeometry(6.8, 1.9, 0.14));
+      const signBoardGeoms: THREE.BufferGeometry[] = [];
 
-      for (let i = 0; i < cetSpecs.length; i++) {
-        const sp = cetSpecs[i];
-        sampleRioSplineInto(fSign, sp.s);
+      for (let i = 0; i < cetS.length; i++) {
+        sampleRioSplineInto(fSign, cetS[i]);
         sBX.set(fSign.rightX, fSign.rightY, fSign.rightZ).normalize();
         sBY.set(fSign.upX, fSign.upY, fSign.upZ).normalize();
         sBZ.set(-fSign.tangentX, -fSign.tangentY, -fSign.tangentZ).normalize();
@@ -4151,27 +4306,41 @@ export class RioWorld3D {
         sOrientMat.setPosition(fSign.posX, fSign.posY, fSign.posZ);
         cetFrameInst.setMatrixAt(i, sOrientMat);
 
-        const signMat = this.trackMat(
-          new THREE.MeshStandardMaterial({
-            map: sp.tex,
-            emissiveMap: sp.tex,
-            emissive: 0xffffff,
-            emissiveIntensity: 0.42,
-            roughness: 0.45,
-            metalness: 0.08,
-          })
-        );
-        const signMesh = new THREE.Mesh(boardGeom, signMat);
-        signMesh.name = sp.name;
-        signMesh.quaternion.setFromRotationMatrix(sOrientMat);
-        signMesh.position.set(
+        // Pack 3 CET-Rio boards into 1 Mesh via UV atlas bands (-2 draw calls in Orla frustum!)
+        const bg = new THREE.BoxGeometry(6.8, 1.9, 0.14);
+        const uvAttr = bg.getAttribute('uv');
+        const vMin = (cetS.length - 1 - i) / cetS.length + 0.003;
+        const vMax = (cetS.length - i) / cetS.length - 0.003;
+        for (let k = 0; k < uvAttr.count; k++) {
+          uvAttr.setY(k, vMin + uvAttr.getY(k) * (vMax - vMin));
+        }
+        boardWorldMat.copy(sOrientMat);
+        boardWorldMat.setPosition(
           fSign.posX + fSign.upX * 6.55 - fSign.tangentX * 0.20,
           fSign.posY + fSign.upY * 6.55 - fSign.tangentY * 0.20,
           fSign.posZ + fSign.upZ * 6.55 - fSign.tangentZ * 0.20
         );
-        signMesh.frustumCulled = true;
-        this.group.add(signMesh);
+        bg.applyMatrix4(boardWorldMat);
+        signBoardGeoms.push(bg);
       }
+      const signsMergedMat = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          map: cetRioSignsAtlasTex,
+          emissiveMap: cetRioSignsAtlasTex,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.42,
+          roughness: 0.45,
+          metalness: 0.08,
+        })
+      );
+      const signsMergedMesh = new THREE.Mesh(
+        this.trackGeo(mergeSimpleGeometriesUint16(signBoardGeoms)),
+        signsMergedMat
+      );
+      signsMergedMesh.name = 'rioCetRioSignsMerged';
+      signsMergedMesh.frustumCulled = true;
+      this.group.add(signsMergedMesh);
+
       cetFrameInst.instanceMatrix.needsUpdate = true;
       cetFrameInst.computeBoundingSphere();
       cetFrameInst.frustumCulled = true;
@@ -4436,17 +4605,16 @@ export class RioWorld3D {
         const env = evalMiranteEnvelope(ks);
         const terraceInLat = -(hw + Math.max(2.8, 17.1 * env));
         const lat = terraceInLat - 2.4;
-        this.dummy.position.set(
-          fMir.posX + fMir.rightX * lat,
-          fMir.posY + 0.10,
-          fMir.posZ + fMir.rightZ * lat
-        );
+        const kwx = fMir.posX + fMir.rightX * lat;
+        const kwz = fMir.posZ + fMir.rightZ * lat;
+        this.dummy.position.set(kwx, fMir.posY + 0.10, kwz);
         this.dummy.rotation.set(0, headingYawFromFrame(fMir), 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
         const kClone = kioskProto.clone();
         kClone.applyMatrix4(this.dummy.matrix);
         mirTerraceParts.push(kClone);
+        registerWorldLight(kwx, kwz, 16, 0.82, 2);
       }
       kioskProto.dispose();
 
@@ -4805,6 +4973,8 @@ export class RioWorld3D {
 
     const tLedMats: THREE.Matrix4[] = [];
     const tCatEyeMats: THREE.Matrix4[] = [];
+    const tunnelPortalFrameParts: THREE.BufferGeometry[] = [];
+    const tunnelMassifParts: THREE.BufferGeometry[] = [];
     const cRockDark = new THREE.Color(0x5a5650);
     const cRockLight = new THREE.Color(0x746d64);
     const cMassifForest = new THREE.Color(0x2f4d36);
@@ -4880,6 +5050,7 @@ export class RioWorld3D {
       vaultMesh.renderOrder = 3;
       vaultMesh.frustumCulled = true;
       this.group.add(vaultMesh);
+      this.scJoaBarraNearObjects.push(vaultMesh);
 
       // 7b. ORGANIC SLOPED GRANITE PROMONTORY MASSIF FOR JOÁ TUNNELS (ZERO 90° BREAD-LOAF WALLS!)
       //     - Core massif spans [tun.startS + 0.5, tun.endS - 0.5] rising back at a natural 34°–40°
@@ -5180,11 +5351,7 @@ export class RioWorld3D {
       massifGeom.setAttribute('uv', new THREE.BufferAttribute(mUv, 2));
       massifGeom.setIndex(new THREE.BufferAttribute(mIdx, 1));
       massifGeom.computeVertexNormals();
-      massifGeom.computeBoundingSphere();
-      const massifMesh = new THREE.Mesh(this.trackGeo(massifGeom), tunnelMassifMat);
-      massifMesh.name = `rioTunnelMassif_${tun.id}`;
-      massifMesh.frustumCulled = true;
-      this.group.add(massifMesh);
+      tunnelMassifParts.push(massifGeom);
 
       // 7c. CLEAN ARCHITECTURAL CONCRETE PORTAL COLLARS (OPEN ARCH ONLY — ZERO SOLID PLUGS!)
       const portalDefs: { s: number; isEntry: boolean }[] = [
@@ -5234,16 +5401,15 @@ export class RioWorld3D {
         frameShape.lineTo(-frameOuterW, frameTopY);
         frameShape.closePath();
 
-        const frameGeom = this.trackGeo(
-          new THREE.ExtrudeGeometry(frameShape, {
-            depth: 2.6,
-            bevelEnabled: false,
-            curveSegments: 1,
-          })
-        );
-        const frameMesh = new THREE.Mesh(frameGeom, tunnelPortalMat);
-        frameMesh.position.set(0, 0, pd.isEntry ? -1.8 : -0.8);
-        pGroup.add(frameMesh);
+        const frameGeom = new THREE.ExtrudeGeometry(frameShape, {
+          depth: 2.6,
+          bevelEnabled: false,
+          curveSegments: 1,
+        });
+        frameGeom.translate(0, 0, pd.isEntry ? -1.8 : -0.8);
+        pGroup.updateMatrix();
+        frameGeom.applyMatrix4(pGroup.matrix);
+        tunnelPortalFrameParts.push(frameGeom);
 
         if (pd.isEntry) {
           const plaque = new THREE.Mesh(
@@ -5252,9 +5418,9 @@ export class RioWorld3D {
           );
           plaque.position.set(0, TUNNEL_CROWN_H + 1.45, 0.88);
           pGroup.add(plaque);
+          this.group.add(pGroup);
+          this.scJoaBarraNearObjects.push(pGroup);
         }
-
-        this.group.add(pGroup);
       }
 
       // 7d. Rioluz 4500K-5000K LED Luminaires (2 longitudinal rows, dense in first 30 m of each portal!)
@@ -5295,6 +5461,24 @@ export class RioWorld3D {
         const nearPortal = distFromIn <= 30.0 || distFromOut <= 30.0;
         sCursor += nearPortal ? 5.0 : 11.5;
       }
+    }
+    if (tunnelMassifParts.length > 0) {
+      const massifsMesh = new THREE.Mesh(
+        this.trackGeo(mergeSimpleGeometriesUint16(tunnelMassifParts)),
+        tunnelMassifMat
+      );
+      massifsMesh.name = 'rioTunnelMassifs';
+      massifsMesh.frustumCulled = true;
+      this.group.add(massifsMesh);
+    }
+    if (tunnelPortalFrameParts.length > 0) {
+      const portalsMesh = new THREE.Mesh(
+        this.trackGeo(mergeSimpleGeometriesUint16(tunnelPortalFrameParts)),
+        tunnelPortalMat
+      );
+      portalsMesh.name = 'rioTunnelPortalsFrames';
+      portalsMesh.frustumCulled = true;
+      this.group.add(portalsMesh);
     }
 
     const tLedInst = new THREE.InstancedMesh(
@@ -5560,20 +5744,125 @@ export class RioWorld3D {
 
     this.oceanMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        map: this.oceanTex,
-        bumpMap: this.oceanBumpTex,
-        bumpScale: 0.18,
-        vertexColors: true,
-        color: 0xffffff,
-        emissive: 0x050e1c,
-        emissiveIntensity: 0.06,
-        roughness: 0.28,
-        metalness: 0.12,
-        envMapIntensity: 0.34,
+        color: 0x020916,
+        emissive: 0x020814,
+        emissiveIntensity: 0.02,
+        roughness: 0.095,
+        metalness: 0.04,
+        envMapIntensity: 0.22,
         side: THREE.FrontSide,
         fog: true,
       })
     );
+    this.oceanMat.customProgramCacheKey = () => 'rio_ocean_night_v6';
+    this.oceanMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = rioLiveShaderUniforms.uTime;
+      shader.uniforms.uMoonDir = rioGlobalLightUniforms.uMoonDir;
+      shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
+      shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
+      shader.uniforms.uWorldLightInvSize = rioGlobalLightUniforms.uWorldLightInvSize;
+      shader.uniforms.uHeightFogColor = rioGlobalLightUniforms.uHeightFogColor;
+      shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
+      shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
+      shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying highp vec3 vRioWorldPos;`
+        )
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+          {
+            highp vec4 rioWPos = modelMatrix * vec4(transformed, 1.0);
+            vRioWorldPos = rioWPos.xyz;
+          }`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform highp float uTime;
+          uniform mediump vec3 uMoonDir;
+          varying highp vec3 vRioWorldPos;
+          ${getWorldLightSampleGLSL()}
+          ${getHeightFogGLSL()}
+
+          mediump vec3 rioEvalOceanWorldNormal(highp vec2 wp, highp float timeS, highp float distCam) {
+            mediump float fade = exp(-float(distCam) * 0.0052);
+            // Non-orthogonal golden-angle wave directions + gentle domain warp -> ZERO periodic grid artifacts
+            mediump float wx = float(wp.x) + sin(float(wp.y) * 0.041) * 2.4;
+            mediump float wz = float(wp.y) + cos(float(wp.x) * 0.037) * 2.4;
+            mediump float f1 = wx * 0.097 + wz * 0.313 - float(timeS) * 1.12;
+            mediump float f2 = -wx * 0.241 + wz * 0.267 + float(timeS) * 1.48;
+            mediump float f3 = wx * 0.359 - wz * 0.149 - float(timeS) * 1.83;
+            mediump float f4 = -wx * 0.433 + wz * 0.527 + float(timeS) * 2.31;
+            mediump float f5 = wx * 0.619 + wz * 0.389 - float(timeS) * 2.87;
+            mediump float c1 = cos(f1);
+            mediump float c2 = cos(f2);
+            mediump float c3 = cos(f3);
+            mediump float c4 = cos(f4);
+            mediump float c5 = cos(f5);
+            mediump float dhx = (0.019*0.097*c1 - 0.015*0.241*c2 + 0.011*0.359*c3 - 0.008*0.433*c4 + 0.006*0.619*c5) * 4.4 * fade;
+            mediump float dhz = (0.019*0.313*c1 + 0.015*0.267*c2 - 0.011*0.149*c3 + 0.008*0.527*c4 + 0.006*0.389*c5) * 4.4 * fade;
+            return normalize(vec3(-dhx, 1.0, -dhz));
+          }`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+          {
+            highp float distCamO = length(cameraPosition - vRioWorldPos);
+            mediump vec3 oceanN_WS = rioEvalOceanWorldNormal(vRioWorldPos.xz, uTime, distCamO);
+            normal = normalize((viewMatrix * vec4(oceanN_WS, 0.0)).xyz);
+            mediump vec3 dndu = dFdx(normal);
+            mediump vec3 dndv = dFdy(normal);
+            mediump float kernelR2 = min(2.0 * 0.16 * (dot(dndu, dndu) + dot(dndv, dndv)), 0.10);
+            roughnessFactor = clamp(sqrt(0.095 * 0.095 + kernelR2), 0.089, 0.96);
+          }`
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+          {
+            highp vec2 wp = vRioWorldPos.xz;
+            highp float distCamO = length(cameraPosition - vRioWorldPos);
+            mediump float horizonFade = 1.0 - smoothstep(900.0, 3900.0, float(distCamO));
+            mediump vec3 oceanN_WS = rioEvalOceanWorldNormal(wp, uTime, distCamO);
+            mediump vec3 oceanMoonN_WS = normalize(vec3(oceanN_WS.x * 2.1, oceanN_WS.y, oceanN_WS.z * 2.1));
+            mediump vec3 viewW = normalize(cameraPosition - vRioWorldPos);
+            mediump vec3 moonDirW = normalize(uMoonDir);
+            mediump vec3 halfVec = normalize(viewW + moonDirW);
+
+            // Lagrange D_GGX_FP16 lunar shimmer path ("Caminho da Lua") aligned to uMoonDir
+            mediump float aSea = max(roughnessFactor * roughnessFactor, 0.014);
+            mediump float NoH = max(dot(oceanMoonN_WS, halfVec), 0.0);
+            mediump vec3 NxH = cross(oceanMoonN_WS, halfVec);
+            mediump float kSea = NoH * aSea;
+            mediump float fSea = aSea / max(dot(NxH, NxH) + kSea * kSea, 1e-4);
+            mediump float D_moonSea = (fSea * fSea) * 0.318309886;
+            mediump float shimmerSpread = pow(NoH, 16.0);
+            mediump float glitterPath = D_moonSea * horizonFade * 0.34 + shimmerSpread * horizonFade * 0.52;
+            mediump float fresnelSea = 0.03 + 0.97 * pow(1.0 - max(dot(oceanN_WS, viewW), 0.0), 4.0);
+
+            // Subtle coastal city & beach floodlight bounce on near-shore swells (ZERO periodic white arcs in open sea!)
+            mediump vec3 coastSpill = rioSampleWorldLightColor(wp) * 0.24;
+
+            reflectedLight.indirectSpecular += vec3(0.80, 0.90, 1.0) * glitterPath * fresnelSea + coastSpill * fresnelSea;
+            reflectedLight.indirectDiffuse += vec3(0.035, 0.085, 0.175) * fresnelSea * (0.38 + 0.62 * horizonFade) * 0.55;
+          }`
+        )
+        .replace(
+          '#include <fog_fragment>',
+          `#include <fog_fragment>
+          {
+            mediump float hFog = rioEvalHeightFogFactor(vRioWorldPos);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, hFog);
+          }`
+        );
+    };
     const oceanMesh = new THREE.Mesh(oceanGeom, this.oceanMat);
     oceanMesh.name = 'rioAtlanticOceanGeodesic';
     oceanMesh.position.set(-500, OCEAN_Y, 3500);
@@ -5588,80 +5877,48 @@ export class RioWorld3D {
     //    - North Continental Mountain Ridge behind -Z (South +Z open Atlantic clean)
     // ------------------------------------------------------------------------
     const monolithMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: gnaisseDiffTex,
-        bumpMap: gnaisseBumpTex,
-        bumpScale: 1.15,
-        roughnessMap: gnaisseRoughTex,
-        color: 0xffffff,
-        vertexColors: true,
-        roughness: 0.88,
-        metalness: 0.0,
-        envMapIntensity: 0.22,
-        emissive: 0x22262c,
-        emissiveIntensity: 0.20,
-        flatShading: false,
-        side: THREE.FrontSide,
-        fog: true,
-      })
+      applyRioHeightFogShader(
+        new THREE.MeshStandardMaterial({
+          map: gnaisseDiffTex,
+          bumpMap: gnaisseBumpTex,
+          bumpScale: 1.15,
+          roughnessMap: gnaisseRoughTex,
+          color: 0xffffff,
+          vertexColors: true,
+          roughness: 0.88,
+          metalness: 0.0,
+          envMapIntensity: 0.24,
+          emissive: 0x1a1f22,
+          emissiveIntensity: 0.26,
+          flatShading: false,
+          side: THREE.FrontSide,
+          fog: true,
+        }),
+        'monolith_gavea'
+      )
     );
 
-    // 9a. Morro Dois Irmãos — cleanly recessed behind C1 (+landDir) so Leblon keeps open coastal sky
-    //     Readable Atlantic forest (#3b4b3e) + Carioca granite (#6e6a62), emissive #141918 @ 0.35!
-    const doisIrmaosMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: gnaisseDiffTex,
-        bumpMap: gnaisseBumpTex,
-        bumpScale: 1.15,
-        roughnessMap: gnaisseRoughTex,
-        color: 0xffffff,
-        vertexColors: true,
-        roughness: 0.88,
-        metalness: 0.0,
-        envMapIntensity: 0.24,
-        emissive: 0x141918,
-        emissiveIntensity: 0.35,
-        flatShading: false,
-        side: THREE.FrontSide,
-        fog: true,
-      })
-    );
-    const doisIrmaosBaseY = OCEAN_Y - 20.0; // -21.35 m
-    const irmaoMaior = buildOrganicGraniteDomeGeometry(
-      1160, doisIrmaosBaseY, -885, 340, 285, 445.0, 0, 1.3, 0x6e6a62, 0x827d74, 24, 12
-    );
-    const irmaoMenor = buildOrganicGraniteDomeGeometry(
-      1430, doisIrmaosBaseY, -935, 260, 220, 365.0, 0, 4.7, 0x6e6a62, 0x7c7870, 22, 11
-    );
-    const penhascoShoulder = buildOrganicGraniteDomeGeometry(
-      1690, doisIrmaosBaseY, -1045, 215, 185, 178.0, 0, 8.2, 0x5c645a, 0x3b4b3e, 20, 10
-    );
-    const doisIrmaosMesh = new THREE.Mesh(
-      this.trackGeo(mergeSimpleGeometriesUint16([irmaoMaior, irmaoMenor, penhascoShoulder])),
-      doisIrmaosMat
-    );
-    doisIrmaosMesh.name = 'rioMorroDoisIrmaos';
-    doisIrmaosMesh.frustumCulled = true;
-    this.group.add(doisIrmaosMesh);
-
-    // 9b. Pedra da Gávea — monumental flat-topped monolith at (-3535, -21.35, +188), summit 655 m!
-    const gaveaBaseY = OCEAN_Y - 20.0; // -21.35 m
-    const gaveaMain = buildOrganicGraniteDomeGeometry(
-      -3535, gaveaBaseY, 188, 640, 560, 655.0, 1, 7.1, 0x746f68, 0x898278, 28, 12
-    );
-    const gaveaShoulder = buildOrganicGraniteDomeGeometry(
-      -3080, gaveaBaseY, -90, 460, 400, 420.0, 0, 2.9, 0x6a655e, 0x7d766d, 22, 10
-    );
-    const gaveaMesh = new THREE.Mesh(
-      this.trackGeo(mergeSimpleGeometriesUint16([gaveaMain, gaveaShoulder])),
-      monolithMat
-    );
-    gaveaMesh.name = 'rioPedraDaGaveaGeodesic';
-    gaveaMesh.frustumCulled = true;
-    this.group.add(gaveaMesh);
-
-    // 9c. Smooth North Continental Horizon Mountain Ridge behind -Z (64 x 10 smooth domes, ZERO triangles!)
+    // 9a + 9b + 9c. Morro Dois Irmãos + Pedra da Gávea + North Continental Mountain Ridge merged into 1 monolithMesh (-1 draw call)
     {
+      const doisIrmaosBaseY = OCEAN_Y - 20.0; // -21.35 m
+      const irmaoMaior = buildOrganicGraniteDomeGeometry(
+        1160, doisIrmaosBaseY, -885, 340, 285, 445.0, 0, 1.3, 0x6e6a62, 0x827d74, 24, 12
+      );
+      const irmaoMenor = buildOrganicGraniteDomeGeometry(
+        1430, doisIrmaosBaseY, -935, 260, 220, 365.0, 0, 4.7, 0x6e6a62, 0x7c7870, 22, 11
+      );
+      const penhascoShoulder = buildOrganicGraniteDomeGeometry(
+        1690, doisIrmaosBaseY, -1045, 215, 185, 178.0, 0, 8.2, 0x5c645a, 0x3b4b3e, 20, 10
+      );
+
+      const gaveaBaseY = OCEAN_Y - 20.0; // -21.35 m
+      const gaveaMain = buildOrganicGraniteDomeGeometry(
+        -3535, gaveaBaseY, 188, 640, 560, 655.0, 1, 7.1, 0x746f68, 0x898278, 28, 12
+      );
+      const gaveaShoulder = buildOrganicGraniteDomeGeometry(
+        -3080, gaveaBaseY, -90, 460, 400, 420.0, 0, 2.9, 0x6a655e, 0x7d766d, 22, 10
+      );
+
       const ridgeCols = 64;
       const ridgeRows = 10;
       const rPos = new Float32Array(ridgeCols * ridgeRows * 3);
@@ -5672,8 +5929,7 @@ export class RioWorld3D {
       const cRidgeTmp = new THREE.Color();
 
       for (let r = 0; r < ridgeRows; r++) {
-        const vr = r / (ridgeRows - 1); // 0 = front toe (-2720), 1 = back toe (-4220)
-        // Smooth rounded dome cross-section across Z (sin^0.85 -> rounded mountain crest!)
+        const vr = r / (ridgeRows - 1);
         const zProfile = Math.pow(Math.sin(vr * Math.PI), 0.85);
         for (let ci = 0; ci < ridgeCols; ci++) {
           const u = ci / (ridgeCols - 1);
@@ -5681,7 +5937,6 @@ export class RioWorld3D {
           const wz = -2720 - vr * 1500 + Math.sin(u * Math.PI * 4.0) * 140;
           let wy = -26.35;
           if (r > 0 && r < ridgeRows - 1) {
-            // Smooth multi-frequency rounded carioca massif silhouettes (ZERO spiky teeth!)
             const ridgeEnvelope =
               0.68 +
               0.20 * Math.sin(u * Math.PI * 7.0 + 0.6) +
@@ -5703,7 +5958,6 @@ export class RioWorld3D {
           rCol[p + 2] = cRidgeTmp.b;
         }
       }
-      // Facing South (+Z) & Up (+Y): (+X) × (-Z) = +Y!
       const rIdx = new Uint16Array((ridgeRows - 1) * (ridgeCols - 1) * 6);
       let rp = 0;
       for (let r = 0; r < ridgeRows - 1; r++) {
@@ -5724,11 +5978,14 @@ export class RioWorld3D {
       ridgeGeom.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
       ridgeGeom.setIndex(new THREE.BufferAttribute(rIdx, 1));
       ridgeGeom.computeVertexNormals();
-      ridgeGeom.computeBoundingSphere();
-      const ridgeMesh = new THREE.Mesh(this.trackGeo(ridgeGeom), monolithMat);
-      ridgeMesh.name = 'rioNorthContinentalRidge';
-      ridgeMesh.frustumCulled = true;
-      this.group.add(ridgeMesh);
+
+      const coastMountainsMesh = new THREE.Mesh(
+        this.trackGeo(mergeSimpleGeometriesUint16([irmaoMaior, irmaoMenor, penhascoShoulder, gaveaMain, gaveaShoulder, ridgeGeom])),
+        monolithMat
+      );
+      coastMountainsMesh.name = 'rioCoastMountainsAndGavea';
+      coastMountainsMesh.frustumCulled = true;
+      this.group.add(coastMountainsMesh);
     }
 
     // ------------------------------------------------------------------------
@@ -5744,23 +6001,29 @@ export class RioWorld3D {
       const hy = Math.max(OCEAN_Y + 3.5, fH.posY - 0.5);
 
       const hotelGlassMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          map: hotelDiffTex,
-          emissiveMap: hotelEmTex,
-          emissive: 0xffe4b8,
-          emissiveIntensity: 1.05,
-          roughness: 0.34,
-          metalness: 0.22,
-        })
+        applyRioHeightFogShader(
+          new THREE.MeshStandardMaterial({
+            map: hotelDiffTex,
+            emissiveMap: hotelEmTex,
+            emissive: 0xffe4b8,
+            emissiveIntensity: 1.05,
+            roughness: 0.34,
+            metalness: 0.22,
+          }),
+          'hotel_glass'
+        )
       );
       const hotelConcreteMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xa2aab4,
-          roughness: 0.72,
-          metalness: 0.08,
-          emissive: 0x222832,
-          emissiveIntensity: 0.14,
-        })
+        applyRioHeightFogShader(
+          new THREE.MeshStandardMaterial({
+            color: 0xa2aab4,
+            roughness: 0.72,
+            metalness: 0.08,
+            emissive: 0x222832,
+            emissiveIntensity: 0.14,
+          }),
+          'hotel_concrete'
+        )
       );
 
       const hotelGroup = new THREE.Group();
@@ -5801,80 +6064,141 @@ export class RioWorld3D {
     }
 
     // ------------------------------------------------------------------------
-    // 11. CAMERA-TRACKING SKY CLOUD DOME & HORIZON CLOUD RING (ZERO ALLOC IN UPDATE)
+    // 11. CAMERA-TRACKING STUDIO NIGHT SKY DOME: MOON + 3-OCTAVE FBM CLOUDS + STARS + SEA MIST ('rio_sky_night_studio_v3')
     // ------------------------------------------------------------------------
     this.skyCloudMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        map: this.skyCloudTex,
-        color: 0x2e4266,
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uMoonDir: rioGlobalLightUniforms.uMoonDir,
+          uTime: rioGlobalLightUniforms.uTime,
+          uHeightFogColor: rioGlobalLightUniforms.uHeightFogColor,
+        },
         transparent: true,
-        opacity: 0.42,
         depthWrite: false,
         side: THREE.BackSide,
-        fog: true,
+        toneMapped: true,
+        fog: false,
+        vertexShader: `
+          varying highp vec3 vSkyDir;
+          void main() {
+            vSkyDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform mediump vec3 uMoonDir;
+          uniform highp float uTime;
+          uniform mediump vec3 uHeightFogColor;
+          varying highp vec3 vSkyDir;
+
+          mediump float skyHash(mediump vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+          }
+          mediump float skyNoise(mediump vec2 p) {
+            mediump vec2 i = floor(p);
+            mediump vec2 f = fract(p);
+            mediump vec2 u = f * f * (3.0 - 2.0 * f);
+            mediump float a = skyHash(i);
+            mediump float b = skyHash(i + vec2(1.0, 0.0));
+            mediump float c = skyHash(i + vec2(0.0, 1.0));
+            mediump float d = skyHash(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+          }
+          mediump float skyFbm3(mediump vec2 p) {
+            mediump float v = 0.0;
+            v += 0.54 * skyNoise(p);
+            v += 0.30 * skyNoise(p * 2.13 + vec2(3.7, 1.9));
+            v += 0.16 * skyNoise(p * 4.41 - vec2(2.3, 5.1));
+            return v;
+          }
+
+          void main() {
+            mediump vec3 dir = normalize(vec3(vSkyDir));
+            mediump vec3 moonW = normalize(uMoonDir);
+            mediump float mDot = dot(dir, moonW);
+            mediump float angDist = acos(clamp(mDot, -1.0, 1.0));
+
+            // 1. Crisp Full Moon Disk + Lunar Maria micro-contrast + Soft Atmospheric Corona
+            mediump float moonDisk = smoothstep(0.023, 0.017, angDist);
+            mediump float maria = 0.86 + 0.14 * sin(dir.x * 95.0 + dir.z * 60.0) * cos(dir.y * 115.0);
+            mediump float haloTight = exp(-angDist * 22.0) * 0.52;
+            mediump float haloWide = exp(-angDist * 5.0) * 0.16;
+            mediump vec3 moonCol = vec3(1.0, 0.98, 0.94) * (moonDisk * 1.20 * maria)
+              + vec3(0.56, 0.72, 0.95) * haloTight
+              + vec3(0.24, 0.40, 0.68) * haloWide;
+
+            // 2. 3-Octave FBM Coastal Clouds clearly visible across the whole dome (including ahead of driver) + Lunar Silver-Lining
+            mediump float hElev = max(dir.y, 0.04);
+            mediump vec2 cUv = dir.xz / (hElev + 0.16) + vec2(float(uTime) * 0.0022, float(uTime) * 0.0007);
+            mediump float fbmVal = skyFbm3(cUv * 1.38);
+            mediump float cloudMask = smoothstep(0.41, 0.72, fbmVal) * smoothstep(0.01, 0.15, dir.y) * smoothstep(0.97, 0.50, dir.y);
+            mediump float silverLining = pow(max(mDot, 0.0), 5.0) * (1.15 - cloudMask * 0.50);
+            mediump vec3 cloudCol = mix(vec3(0.105, 0.158, 0.265), vec3(0.56, 0.70, 0.92), clamp(0.16 + silverLining * 0.82, 0.0, 1.0));
+            mediump float moonOcc = 1.0 - cloudMask * 0.56;
+
+            // 3. Subtle Crisp Night Stars between cloud breaks
+            mediump vec2 starCell = floor((dir.xz / (hElev + 0.32)) * 135.0);
+            mediump float starRnd = skyHash(starCell);
+            mediump float starMask = step(0.9968, starRnd) * smoothstep(0.04, 0.24, dir.y) * (1.0 - cloudMask * 0.92);
+            mediump vec3 starCol = vec3(0.75, 0.84, 0.98) * (starMask * (0.45 + 0.55 * fract(starRnd * 71.3)));
+
+            // 4. Horizon Marine Sea-Mist blending smoothly into scene Fog
+            mediump float mist = exp(-pow(max(dir.y + 0.015, 0.0) * 10.5, 2.0)) * 0.38;
+            mediump vec3 mistCol = uHeightFogColor * 1.12;
+
+            mediump vec3 finalCol = moonCol * moonOcc + cloudCol * (cloudMask * 0.62) + starCol + mistCol * mist;
+            mediump float finalAlpha = clamp(moonDisk * moonOcc + haloTight * 0.68 + haloWide * 0.38 + cloudMask * 0.58 + starMask * 0.75 + mist, 0.0, 1.0);
+            if (finalAlpha < 0.003) discard;
+            gl_FragColor = vec4(finalCol, finalAlpha);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
       })
     );
+    (this.skyCloudMat as THREE.ShaderMaterial).customProgramCacheKey = () => 'rio_sky_night_studio_v3';
     const cloudDomeGeom = this.trackGeo(
-      new THREE.SphereGeometry(3750, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.48)
+      new THREE.SphereGeometry(3750, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.54)
     );
     this.skyCloudDome = new THREE.Mesh(cloudDomeGeom, this.skyCloudMat);
     this.skyCloudDome.name = 'rioSkyCloudDome';
     this.skyCloudDome.position.set(frames[0].posX, -140, frames[0].posZ);
+    this.skyCloudDome.renderOrder = -5;
     this.skyCloudDome.frustumCulled = false;
     this.group.add(this.skyCloudDome);
 
-    this.skyCloudBankMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        map: this.skyCloudTex,
-        color: 0x26395c,
-        transparent: true,
-        opacity: 0.30,
-        depthWrite: false,
-        side: THREE.BackSide,
-        fog: true,
-      })
-    );
-    this.skyCloudRingGroup = new THREE.Group();
-    this.skyCloudRingGroup.name = 'rioSkyCloudRingGroup';
-    const cloudBandGeom = this.trackGeo(new THREE.CylinderGeometry(3600, 3600, 680, 24, 1, true));
-    const cloudBandMesh = new THREE.Mesh(cloudBandGeom, this.skyCloudBankMat);
-    cloudBandMesh.position.y = 420;
-    cloudBandMesh.frustumCulled = false;
-    this.skyCloudRingGroup.add(cloudBandMesh);
-    this.skyCloudRingGroup.position.set(frames[0].posX, 0, frames[0].posZ);
-    this.group.add(this.skyCloudRingGroup);
-
     // ------------------------------------------------------------------------
-    // 12. OFFSHORE COASTAL ISLANDS (ILHAS CAGARRAS & TIJUCAS — ROUNDED GRANITE DOMES 24x10 >= 20x10,
-    //     y(t) = yBase + H * cos(t*pi/2)^0.65, r(theta) = R*(1 + 0.16*sin(2*theta+seed) + 0.09*cos(3*theta-seed)),
-    //     BASE OCEAN_Y - 18 m, flatShading: false + WHITE SURF FOAM RINGS AT OCEAN_Y + 0.06 m!)
+    // 12. OFFSHORE COASTAL ISLANDS (ILHAS CAGARRAS & TIJUCAS — VARIED GRANITE SILHOUETTES + HEIGHT FOG)
     // ------------------------------------------------------------------------
     const islandMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: gnaisseDiffTex,
-        bumpMap: gnaisseBumpTex,
-        bumpScale: 1.05,
-        roughnessMap: gnaisseRoughTex,
-        color: 0xffffff,
-        vertexColors: true,
-        roughness: 0.88,
-        metalness: 0.0,
-        envMapIntensity: 0.24,
-        emissive: 0x181c20,
-        emissiveIntensity: 0.35,
-        flatShading: false,
-        side: THREE.FrontSide,
-        fog: true,
-      })
+      applyRioHeightFogShader(
+        new THREE.MeshStandardMaterial({
+          map: gnaisseDiffTex,
+          bumpMap: gnaisseBumpTex,
+          bumpScale: 1.05,
+          roughnessMap: gnaisseRoughTex,
+          color: 0xffffff,
+          vertexColors: true,
+          roughness: 0.88,
+          metalness: 0.0,
+          envMapIntensity: 0.24,
+          emissive: 0x161c22,
+          emissiveIntensity: 0.30,
+          flatShading: false,
+          side: THREE.FrontSide,
+          fog: true,
+        }),
+        'offshore_islands'
+      )
     );
     const islandRockParts: THREE.BufferGeometry[] = [];
     const islandFoamParts: THREE.BufferGeometry[] = [];
-    const islandSpecs: { x: number; z: number; rx: number; rz: number; h: number }[] = [
-      { x: 4300, z: 2250, rx: 195, rz: 140, h: 70 }, // Ilha Cagarra (off Ipanema)
-      { x: 3820, z: 2450, rx: 155, rz: 120, h: 56 }, // Ilha de Palmas (off Ipanema/Leblon)
-      { x: 2560, z: 1680, rx: 170, rz: 125, h: 58 }, // Ilha Comprida (visible from Mirante do Leblon!)
-      { x: 2050, z: 1980, rx: 135, rz: 100, h: 46 }, // Ilhote Cagarra Oeste (visible from Niemeyer!)
-      { x: -4950, z: 3350, rx: 185, rz: 130, h: 54 }, // Ilhas Tijucas (off Barra/Joá)
+    const islandSpecs: { x: number; z: number; rx: number; rz: number; h: number; shoulder?: [number, number, number, number] }[] = [
+      { x: 4300, z: 2250, rx: 205, rz: 130, h: 78, shoulder: [145, 35, 110, 44] }, // Ilha Cagarra + eastern crag (off Ipanema)
+      { x: 3820, z: 2450, rx: 140, rz: 110, h: 52, shoulder: [-110, -25, 88, 34] }, // Ilha de Palmas asymmetric twin dome
+      { x: 2560, z: 1680, rx: 185, rz: 115, h: 64, shoulder: [130, 40, 95, 36] }, // Ilha Comprida (elongated ridge off Mirante)
+      { x: 2050, z: 1980, rx: 120, rz: 92, h: 38 }, // Ilhote Cagarra Oeste (low granitic islet)
+      { x: -4950, z: 3350, rx: 195, rz: 125, h: 58, shoulder: [-135, -35, 100, 38] }, // Ilhas Tijucas (off Barra/Joá)
     ];
     for (let i = 0; i < islandSpecs.length; i++) {
       const sp = islandSpecs[i];
@@ -5883,9 +6207,17 @@ export class RioWorld3D {
       const summitY = OCEAN_Y + sp.h;
       islandRockParts.push(
         buildOrganicGraniteDomeGeometry(
-          sp.x, baseY, sp.z, sp.rx, sp.rz, summitY, 0, seed, 0x6d685f, 0x4f554c, 24, 10, true
+          sp.x, baseY, sp.z, sp.rx, sp.rz, summitY, i === 0 ? 1 : 0, seed, 0x6d685f, 0x4f554c, 24, 10, true
         )
       );
+      if (sp.shoulder) {
+        const [ox, oz, sRad, sH] = sp.shoulder;
+        islandRockParts.push(
+          buildOrganicGraniteDomeGeometry(
+            sp.x + ox, baseY, sp.z + oz, sRad, sRad * 0.78, OCEAN_Y + sH, 0, seed + 5.7, 0x635f58, 0x4a5047, 18, 8, true
+          )
+        );
+      }
 
       // Compute exact dome waterline radius multiplier at y = OCEAN_Y for white surf foam collar (y = OCEAN_Y + 0.06 m)
       const yWaterNorm = (OCEAN_Y - baseY) / (summitY - baseY);
@@ -5966,11 +6298,13 @@ export class RioWorld3D {
     this.group.add(islandFoamMesh);
 
     // ------------------------------------------------------------------------
-    // 13. START (s = 0) & FINISH (s = SPRINT_LENGTH_M) GANTRIES + CHECKERED LINES
+    // 13. START (s = 0) & FINISH (s = SPRINT_LENGTH_M) GANTRIES + CHECKERED LINES (merged steel/lines -> -2 draw calls)
     // ------------------------------------------------------------------------
     const gantrySteelMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0x3b4452, roughness: 0.42, metalness: 0.65 })
     );
+    const gantrySteelParts: THREE.BufferGeometry[] = [];
+    const gantryLineParts: THREE.BufferGeometry[] = [];
     const buildGantryAt = (s: number, bannerTex: THREE.CanvasTexture, name: string): void => {
       const fG = createRioSplineFrame();
       sampleRioSplineInto(fG, s);
@@ -5985,6 +6319,7 @@ export class RioWorld3D {
       const gGroup = new THREE.Group();
       gGroup.name = name;
       orientToFrame(gGroup, fG);
+      gGroup.updateMatrix();
 
       const leftPillarD = bG.left - 0.35;
       const rightPillarD = bG.right + 0.40;
@@ -6005,7 +6340,9 @@ export class RioWorld3D {
       const beam = new THREE.BoxGeometry(beamSpan, 0.56, 0.56);
       beam.translate(beamCenter, h, 0);
       parts.push(beam);
-      gGroup.add(new THREE.Mesh(this.trackGeo(mergeSimpleGeometriesUint16(parts)), gantrySteelMat));
+      const steelGeo = mergeSimpleGeometriesUint16(parts);
+      steelGeo.applyMatrix4(gGroup.matrix);
+      gantrySteelParts.push(steelGeo);
 
       const bMat = this.trackMat(
         new THREE.MeshStandardMaterial({
@@ -6024,17 +6361,34 @@ export class RioWorld3D {
       board.position.set(0, h - 0.88, 0);
       gGroup.add(board);
 
-      const lineGeom = this.trackGeo(new THREE.PlaneGeometry(fG.halfRoadW * 2, 2.8));
+      const lineGeom = new THREE.PlaneGeometry(fG.halfRoadW * 2, 2.8);
       lineGeom.rotateX(-Math.PI / 2);
-      const lineMesh = new THREE.Mesh(lineGeom, lineWhiteMat);
-      lineMesh.position.set(0, 0.04, 0);
-      gGroup.add(lineMesh);
+      lineGeom.translate(0, 0.04, 0);
+      lineGeom.applyMatrix4(gGroup.matrix);
+      gantryLineParts.push(lineGeom);
 
       this.group.add(gGroup);
+      if (s === RIO_SPRINT_FINISH_S) {
+        this.scJoaBarraNearObjects.push(gGroup);
+      }
     };
 
     buildGantryAt(0, startBannerTex, 'rioSprintStartGantry');
     buildGantryAt(RIO_SPRINT_FINISH_S, finishBannerTex, 'rioSprintFinishGantry');
+    const gantrySteelMesh = new THREE.Mesh(
+      this.trackGeo(mergeSimpleGeometriesUint16(gantrySteelParts)),
+      gantrySteelMat
+    );
+    gantrySteelMesh.name = 'rioSprintGantriesSteel';
+    gantrySteelMesh.frustumCulled = false;
+    this.group.add(gantrySteelMesh);
+    const gantryLinesMesh = new THREE.Mesh(
+      this.trackGeo(mergeSimpleGeometriesUint16(gantryLineParts)),
+      lineWhiteMat
+    );
+    gantryLinesMesh.name = 'rioSprintGantriesLines';
+    gantryLinesMesh.frustumCulled = false;
+    this.group.add(gantryLinesMesh);
 
     // ------------------------------------------------------------------------
     // 14. ORGANIC CUTOUT FOLIAGE CORRIDOR IN SÃO CONRADO (sao_conrado_miolo)
@@ -6274,54 +6628,73 @@ export class RioWorld3D {
     //     - Unchanged São Conrado & Barra buildings
     // ------------------------------------------------------------------------
     const bldgMat = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        map: bldgDiffTex,
-        emissiveMap: bldgEmTex,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.75,
-        side: THREE.FrontSide,
-      })
+      applyRioHeightFogShader(
+        new THREE.MeshLambertMaterial({
+          map: bldgDiffTex,
+          emissiveMap: bldgEmTex,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.75,
+          side: THREE.FrontSide,
+        }),
+        'non_orla_buildings'
+      )
     );
     // 4 real 3D Carioca building typologies (S2-A.9: vertexColors baked AO 0.56->1.0 + directional face shading + rebalanced emissive!)
     const orlaBldgMat1 = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        map: orlaBldgDiff1,
-        emissiveMap: orlaBldgEm1,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.52,
-        vertexColors: true,
-        side: THREE.FrontSide,
-      })
+      applyOrlaInteriorMappingShader(
+        new THREE.MeshLambertMaterial({
+          map: orlaBldgDiff1,
+          emissiveMap: orlaBldgEm1,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.52,
+          vertexColors: true,
+          side: THREE.FrontSide,
+        }),
+        8,
+        10
+      )
     );
     const orlaBldgMat2 = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        map: orlaBldgDiff2,
-        emissiveMap: orlaBldgEm2,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.58,
-        vertexColors: true,
-        side: THREE.FrontSide,
-      })
+      applyOrlaInteriorMappingShader(
+        new THREE.MeshLambertMaterial({
+          map: orlaBldgDiff2,
+          emissiveMap: orlaBldgEm2,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.58,
+          vertexColors: true,
+          side: THREE.FrontSide,
+        }),
+        6,
+        11
+      )
     );
     const orlaBldgMat3 = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        map: orlaBldgDiff3,
-        emissiveMap: orlaBldgEm3,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.50,
-        vertexColors: true,
-        side: THREE.FrontSide,
-      })
+      applyOrlaInteriorMappingShader(
+        new THREE.MeshLambertMaterial({
+          map: orlaBldgDiff3,
+          emissiveMap: orlaBldgEm3,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.50,
+          vertexColors: true,
+          side: THREE.FrontSide,
+        }),
+        8,
+        10
+      )
     );
     const orlaBldgMat4 = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        map: orlaBldgDiff4,
-        emissiveMap: orlaBldgEm4,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.54,
-        vertexColors: true,
-        side: THREE.FrontSide,
-      })
+      applyOrlaInteriorMappingShader(
+        new THREE.MeshLambertMaterial({
+          map: orlaBldgDiff4,
+          emissiveMap: orlaBldgEm4,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.54,
+          vertexColors: true,
+          side: THREE.FrontSide,
+        }),
+        8,
+        8
+      )
     );
     const orlaBldgGeom1 = this.trackGeo(createCariocaT1ResidencialVarandasGeomUint16());
     const orlaBldgGeom2 = this.trackGeo(createCariocaT2HotelOrlaGeomUint16());
@@ -6339,10 +6712,12 @@ export class RioWorld3D {
     const sOrlaMedianEnd = sOrlaEnd - 165.0; // 1999.72 m
     const fB = createRioSplineFrame();
 
-    // S2-A.10 shared accumulators across Orla sections 15a..15e:
-    // - courtyardLeafMats: 2-4 shaded green canopies inside EVERY city block courtyard, appended to rioOrlaAmendoeiraFoliage (0 extra draw calls!)
+    // S2-A.10/11e shared accumulators across Orla sections 15a..15g:
+    // - courtyardLeafMats: Row-0 courtyard canopies appended to rioOrlaAmendoeiraFoliage (0 extra draw calls!)
+    // - orlaWarmGlowParts: consolidated warm emissive fixtures (kiosks, Postos 8-12, portarias, traffic lenses, street lamps -> 1 draw call!)
     // - contactShadowMats: soft pure-black contact shadows using an ISOLATED shadowDummy so this.dummy is NEVER mutated!
     const courtyardLeafMats: THREE.Matrix4[] = [];
+    const orlaWarmGlowParts: THREE.BufferGeometry[] = [];
     const contactShadowMats: THREE.Matrix4[] = [];
     const shadowDummy = new THREE.Object3D();
     const pushContactShadow = (wx: number, yBase: number, wz: number, yaw: number, sx: number, sz: number) => {
@@ -6358,23 +6733,29 @@ export class RioWorld3D {
     //      OPAQUE GRANITE PLINTHS/PLANTERS/CONES (rioOrlaPlinthsAndPlanters) + WROUGHT-IRON FENCES + FRONT GARDENS
     {
       const blockSlabMat = this.trackMat(
-        new THREE.MeshLambertMaterial({
-          map: orlaCityBlockTopTex,
-          color: 0xffffff,
-          vertexColors: true,
-          emissive: 0x121519,
-          emissiveIntensity: 0.16,
-          side: THREE.FrontSide,
-        })
+        applyRioHeightFogShader(
+          new THREE.MeshLambertMaterial({
+            map: orlaCityBlockTopTex,
+            color: 0xffffff,
+            vertexColors: true,
+            emissive: 0x121519,
+            emissiveIntensity: 0.16,
+            side: THREE.FrontSide,
+          }),
+          'orla_city_blocks'
+        )
       );
       const plinthAndPlanterMat = this.trackMat(
-        new THREE.MeshLambertMaterial({
-          color: 0xffffff,
-          vertexColors: true,
-          emissive: 0x14171c,
-          emissiveIntensity: 0.22,
-          side: THREE.FrontSide,
-        })
+        applyRioHeightFogShader(
+          new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            emissive: 0x14171c,
+            emissiveIntensity: 0.22,
+            side: THREE.FrontSide,
+          }),
+          'orla_plinths'
+        )
       );
 
       // S2-A.10 Curated 8-Tone Authentic Brazilian Carioca Architectural Palette (ZERO Soviet beige monotony!):
@@ -6687,20 +7068,16 @@ export class RioWorld3D {
             }
           }
 
-          // 2b. S2-A.9 Shaded Inner-Block Courtyard Canopies (2-4 lush dark-green trees per block, 0 extra draw calls!)
-          //     Appended exclusively to rioOrlaAmendoeiraFoliage (10 tris/inst) inside the 8-12 m central courtyard!
-          const courtyardTreeCount = bLen >= 80.0 ? (ri === 0 ? 2 : 4) : 2;
-          const cyD = ri === 0 ? 35.6 : slabDCenter;
-          for (let ti = 0; ti < courtyardTreeCount; ti++) {
-            const frac = (ti + 0.5) / courtyardTreeCount - 0.5;
-            const cSeed = bi * 53.1 + ri * 19.7 + ti * 7.3;
-            const cLocalS = frac * (innerLen * 0.78) + (hash01(cSeed * 2.3) - 0.5) * 4.5;
-            const cLocalD = cyD + (hash01(cSeed * 3.7) - 0.5) * (ri === 0 ? 1.4 : 4.2);
-            const scXZ = 1.05 + hash01(cSeed * 5.1) * 0.45;
-            const scY = 0.72 + hash01(cSeed * 6.7) * 0.34;
+          // 2b. S2-A.11e Shaded Row-0 Courtyard Canopies (1 tree per beachfront block, 0 extra draw calls!)
+          if (ri === 0) {
+            const cSeed = bi * 53.1 + 7.3;
+            const cLocalS = (hash01(cSeed * 2.3) - 0.5) * (innerLen * 0.45);
+            const cLocalD = 35.6 + (hash01(cSeed * 3.7) - 0.5) * 1.4;
+            const scXZ = 1.05 + hash01(cSeed * 5.1) * 0.35;
+            const scY = 0.85 + hash01(cSeed * 6.7) * 0.25;
             const cwx = fB.posX + tx * cLocalS + rx * cLocalD;
             const cwz = fB.posZ + tz * cLocalS + rz * cLocalD;
-            this.dummy.position.set(cwx, bldgBaseY - 1.4, cwz);
+            this.dummy.position.set(cwx, bldgBaseY - 1.2, cwz);
             this.dummy.rotation.set(0, hash01(cSeed * 8.3) * Math.PI * 2, 0);
             this.dummy.scale.set(scXZ, scY, scXZ);
             this.dummy.updateMatrix();
@@ -7169,6 +7546,93 @@ export class RioWorld3D {
           coneProto.dispose();
         }
 
+        // S2-A.11e Postos de Salvamento 8–12 along Ipanema/Leblon beach sand (d = -26.5 m, base -0.6 m buried -> 0 extra draw calls!)
+        const postoStationsS: readonly number[] = [110, 505, 920, 1340, 1790];
+        const pPier = new THREE.CylinderGeometry(1.55, 1.32, 3.10, 6);
+        pPier.translate(0, 0.95, 0); // -0.60..+2.50 m
+        const pDeck = new THREE.BoxGeometry(3.8, 0.24, 4.4);
+        pDeck.translate(0, 2.62, 0);
+        const pCabin = new THREE.BoxGeometry(2.4, 2.05, 3.0);
+        pCabin.translate(0.15, 3.76, 0);
+        const pRoof = new THREE.BoxGeometry(3.6, 0.18, 4.2);
+        pRoof.rotateZ(0.08);
+        pRoof.translate(-0.10, 4.94, 0);
+        const postoProto = mergeSimpleGeometriesUint16([
+          paintGeomSolidColor(pPier, 0x8f8b82),
+          paintGeomSolidColor(pDeck, 0xaba59a),
+          paintGeomSolidColor(pCabin, 0x4b3d33),
+          paintGeomSolidColor(pRoof, 0xc6c2b8),
+        ]);
+        const pGlowWin = new THREE.BoxGeometry(2.48, 0.42, 2.55);
+        pGlowWin.translate(0.15, 4.08, 0);
+        const pGlowSoffit = new THREE.BoxGeometry(2.90, 0.10, 3.50);
+        pGlowSoffit.translate(-0.08, 4.78, 0);
+        const postoGlowProto = mergeSimpleGeometriesUint16([
+          paintGeomSolidColor(pGlowWin, 0xffdc9e),
+          paintGeomSolidColor(pGlowSoffit, 0xffd592),
+        ]);
+        for (let pi = 0; pi < postoStationsS.length; pi++) {
+          sampleOrlaExtendedFrameInto(fB, postoStationsS[pi]);
+          const yaw = headingYawFromFrame(fB);
+          const wx = fB.posX + fB.rightX * -26.5;
+          const wz = fB.posZ + fB.rightZ * -26.5;
+          this.dummy.position.set(wx, fB.posY + 0.05, wz);
+          this.dummy.rotation.set(0, yaw, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          const pg = postoProto.clone();
+          pg.applyMatrix4(this.dummy.matrix);
+          plinthAndPlanterParts.push(pg);
+          const pgg = postoGlowProto.clone();
+          pgg.applyMatrix4(this.dummy.matrix);
+          orlaWarmGlowParts.push(pgg);
+          registerWorldLight(wx, wz, 16, 0.85, 2);
+        }
+        postoProto.dispose();
+        postoGlowProto.dispose();
+
+        // S2-A.11g Compact warm recessed portarias behind building-side fences (2.6 x 2.1 m, d = +12.2 m, clear of garageGates!)
+        const portariaGlowProto = paintGeomSolidColor(
+          new THREE.BoxGeometry(0.28, 2.10, 2.60),
+          0xebb666
+        );
+        for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+          const blk = orlaGrid.blocks[bi];
+          const bSpan = blk.sEnd - blk.sStart;
+          if (bSpan < 44.0) continue;
+          const slots = bSpan >= 88.0 ? [0.32, 0.68] : [0.5];
+          const blkGates = orlaGrid.garageGates.filter((g) => g.blockId === blk.id);
+          for (let si = 0; si < slots.length; si++) {
+            const sP = blk.sStart + bSpan * slots[si];
+            let nearGate = false;
+            for (let gi = 0; gi < blkGates.length; gi++) {
+              if (Math.abs(sP - blkGates[gi].sCenter) < 4.5) {
+                nearGate = true;
+                break;
+              }
+            }
+            if (nearGate) continue;
+            sampleOrlaExtendedFrameInto(fB, sP);
+            const pwx = fB.posX + fB.rightX * 12.2;
+            const pwz = fB.posZ + fB.rightZ * 12.2;
+            this.dummy.position.set(pwx, fB.posY + 1.40, pwz);
+            this.dummy.rotation.set(0, headingYawFromFrame(fB), 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+            const lG = portariaGlowProto.clone();
+            lG.applyMatrix4(this.dummy.matrix);
+            orlaWarmGlowParts.push(lG);
+            registerWorldLight(fB.posX + fB.rightX * 9.0, fB.posZ + fB.rightZ * 9.0, 12, 0.62, 2);
+          }
+        }
+        portariaGlowProto.dispose();
+
+        for (let pi = 0; pi < rooftopPoolMats.length; pi++) {
+          const poolG = orlaRooftopPoolGeom.clone();
+          poolG.applyMatrix4(rooftopPoolMats[pi]);
+          plinthAndPlanterParts.push(poolG);
+        }
+
         const plinthMesh = new THREE.Mesh(
           this.trackGeo(mergeSimpleGeometriesUint16(plinthAndPlanterParts)),
           plinthAndPlanterMat
@@ -7208,28 +7672,6 @@ export class RioWorld3D {
       // S2-A.10: 2 distinct back-row building silhouettes (Classic terracotta-roof 36 tris + Contemporary glass 38 tris!)
       emitOrlaBldgInst('rioBuildings_BackClassic', orlaBackClassicGeom, backClassicMats, backClassicTints, orlaBldgMat4);
       emitOrlaBldgInst('rioBuildings_BackContemporary', orlaBackContemporaryGeom, backContempMats, backContempTints, orlaBldgMat3);
-
-      // S2-A.10 Rooftop turquoise pools & tropical decks on ~28% of contemporary towers (1 InstancedMesh, 10 tris/inst!)
-      if (rooftopPoolMats.length > 0) {
-        const rooftopPoolMat = this.trackMat(
-          new THREE.MeshLambertMaterial({
-            color: 0xffffff,
-            vertexColors: true,
-            emissive: 0x162a34,
-            emissiveIntensity: 0.34,
-            side: THREE.FrontSide,
-          })
-        );
-        const poolDeckInst = new THREE.InstancedMesh(orlaRooftopPoolGeom, rooftopPoolMat, rooftopPoolMats.length);
-        poolDeckInst.name = 'rioOrlaRooftopPools';
-        for (let i = 0; i < rooftopPoolMats.length; i++) {
-          poolDeckInst.setMatrixAt(i, rooftopPoolMats[i]);
-        }
-        poolDeckInst.instanceMatrix.needsUpdate = true;
-        poolDeckInst.computeBoundingSphere();
-        poolDeckInst.frustumCulled = true;
-        this.group.add(poolDeckInst);
-      }
 
       // S2-A.11c 4-Typology Commercial Modules on Parallel Ave 2 & Row-0 Corners (1 InstancedMesh, 22 tris/inst, MeshLambertMaterial, emissiveIntensity 0.56 <= 0.65!)
       if (cornerAwningMats.length > 0) {
@@ -7286,13 +7728,17 @@ export class RioWorld3D {
       if (furnitureMats.length > 0) {
         const furnitureGeom = this.trackGeo(createOrlaStreetFurnitureGeomUint16());
         const furnitureMat = this.trackMat(
-          new THREE.MeshLambertMaterial({
-            color: 0xffffff,
-            vertexColors: true,
-            emissive: 0x1e2836,
-            emissiveIntensity: 0.34,
-            side: THREE.FrontSide,
-          })
+          applyGlobalSurfaceLightShader(
+            new THREE.MeshLambertMaterial({
+              color: 0xffffff,
+              vertexColors: true,
+              emissive: 0x1e2836,
+              emissiveIntensity: 0.24,
+              side: THREE.FrontSide,
+            }),
+            'orla_furniture',
+            { lightGain: 0.90 }
+          )
         );
         const furnitureInst = new THREE.InstancedMesh(furnitureGeom, furnitureMat, furnitureMats.length);
         furnitureInst.name = 'rioOrlaStreetFurniture';
@@ -7310,15 +7756,19 @@ export class RioWorld3D {
       if (fenceMats.length > 0) {
         const fenceGeom = this.trackGeo(createOrlaFenceBayGeometryUint16());
         const fenceMat = this.trackMat(
-          new THREE.MeshLambertMaterial({
-            map: orlaFenceAtlasTex,
-            color: 0xffffff,
-            alphaTest: 0.55,
-            transparent: false,
-            emissive: 0x20242c,
-            emissiveIntensity: 0.28,
-            side: THREE.FrontSide,
-          })
+          applyGlobalSurfaceLightShader(
+            new THREE.MeshLambertMaterial({
+              map: orlaFenceAtlasTex,
+              color: 0xffffff,
+              alphaTest: 0.55,
+              transparent: false,
+              emissive: 0x20242c,
+              emissiveIntensity: 0.20,
+              side: THREE.FrontSide,
+            }),
+            'orla_fences',
+            { lightGain: 0.90 }
+          )
         );
         const fenceInst = new THREE.InstancedMesh(fenceGeom, fenceMat, fenceMats.length);
         fenceInst.name = 'rioOrlaFencesAndPlinths';
@@ -7336,15 +7786,19 @@ export class RioWorld3D {
       if (gardenMats.length > 0) {
         const gardenGeom = this.trackGeo(createOrlaFrontGardenGeometryUint16());
         const gardenMat = this.trackMat(
-          new THREE.MeshLambertMaterial({
-            map: orlaFrontGardenTex,
-            color: 0xffffff,
-            alphaTest: 0.55,
-            transparent: false,
-            emissive: 0x061009,
-            emissiveIntensity: 0.14,
-            side: THREE.DoubleSide,
-          })
+          applyGlobalSurfaceLightShader(
+            new THREE.MeshLambertMaterial({
+              map: orlaFrontGardenTex,
+              color: 0xffffff,
+              alphaTest: 0.55,
+              transparent: false,
+              emissive: 0x061009,
+              emissiveIntensity: 0.14,
+              side: THREE.DoubleSide,
+            }),
+            'orla_gardens',
+            { lightGain: 0.95 }
+          )
         );
         const gardenInst = new THREE.InstancedMesh(gardenGeom, gardenMat, gardenMats.length);
         gardenInst.name = 'rioOrlaFrontGardens';
@@ -7498,13 +7952,16 @@ export class RioWorld3D {
       this.group.add(waveWallMesh);
     }
 
-    // 15c. 8 ILLUMINATED BEACH KIOSKS ON PROMENADE (d = -22.2 m, every ~220 m, skipping Canal mouth!)
-    //      Grouped into ONLY 2 InstancedMeshes (rioOrlaKiosks + rioOrlaKiosksGlow):
-    //      Low 14 x 4.5 m wood deck, low 2.6 m counter with warm #ffcf85 emissive fascia, 4 light/navy umbrellas & tables
+    // 15c. 8 ILLUMINATED BEACH KIOSKS ON DRY SAND EDGE (d = -28.40 m, 100% clear outside Calçadão waves [-25.80, -19.30]!)
+    //      Grouped into ONLY 2 InstancedMeshes (rioOrlaKiosks + orlaWarmGlowParts):
     const orlaKioskStationsS: readonly number[] = [150, 380, 610, 840, 1180, 1410, 1640, 1870];
     {
       const kioskParts: THREE.BufferGeometry[] = [];
-      // Low wooden promenade deck (4.5 m along X/R x 14.0 m along Z/T x 0.18 m tall)
+      // Foundation timber skirt buried into sloped beach sand (y = -0.34 .. 0.0) + wooden deck (y = 0.0 .. 0.18)
+      const deckSkirt = new THREE.BoxGeometry(4.36, 0.34, 13.86);
+      deckSkirt.translate(0, -0.17, 0);
+      kioskParts.push(paintGeomSolidColor(deckSkirt, 0x5c422c));
+
       const deck = new THREE.BoxGeometry(4.5, 0.18, 14.0);
       deck.translate(0, 0.09, 0);
       kioskParts.push(paintGeomSolidColor(deck, 0x826044));
@@ -7554,190 +8011,204 @@ export class RioWorld3D {
 
       const kioskGeom = this.trackGeo(mergeSimpleGeometriesUint16(kioskParts));
       const kioskMat = this.trackMat(
-        new THREE.MeshLambertMaterial({
-          color: 0xffffff,
-          vertexColors: true,
-          emissive: 0x22201d,
-          emissiveIntensity: 0.24,
-          side: THREE.FrontSide,
-        })
+        applyGlobalSurfaceLightShader(
+          new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            emissive: 0x22201d,
+            emissiveIntensity: 0.20,
+            side: THREE.FrontSide,
+          }),
+          'orla_kiosks',
+          { lightGain: 1.0 }
+        )
       );
 
-      // S2-A.11 Dedicated warm contained kiosk counter glow (rioOrlaKiosksGlow, <= 4.8 x 1.1 m, d <= -19.5 m, +1 draw call!)
-      const kioskGlowParts: THREE.BufferGeometry[] = [];
+      // Consolidate kiosk glow directly into orlaWarmGlowParts (0 extra draw calls)
       const kioskInst = new THREE.InstancedMesh(kioskGeom, kioskMat, orlaKioskStationsS.length);
       kioskInst.name = 'rioOrlaKiosks';
 
       for (let i = 0; i < orlaKioskStationsS.length; i++) {
         sampleOrlaExtendedFrameInto(fB, orlaKioskStationsS[i]);
         const yaw = headingYawFromFrame(fB);
-        const wx = fB.posX + fB.rightX * -22.2;
-        const wz = fB.posZ + fB.rightZ * -22.2;
-        this.dummy.position.set(wx, fB.posY + 0.14, wz);
+        const wx = fB.posX + fB.rightX * -28.40;
+        const wz = fB.posZ + fB.rightZ * -28.40;
+        this.dummy.position.set(wx, fB.posY - 0.16, wz);
         this.dummy.rotation.set(0, yaw, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
         kioskInst.setMatrixAt(i, this.dummy.matrix);
-        // S2-A.10: pushContactShadow uses isolated shadowDummy (NEVER mutates this.dummy!)
-        pushContactShadow(wx, fB.posY + 0.14, wz, yaw, 5.20, 14.80);
+        pushContactShadow(wx, fB.posY - 0.32, wz, yaw, 5.20, 14.80);
+        registerWorldLight(wx, wz, 26.0, 0.74, 2);
 
-        // S2-A.11: Compact warm counter fascia & bar glow strictly inside kiosk counter (<= 4.8 x 1.1 m, d <= -19.5 m!)
-        const fascia = new THREE.BoxGeometry(1.06, 0.12, 4.72);
+        const fascia = paintGeomSolidColor(new THREE.BoxGeometry(1.06, 0.12, 4.72), RIO_SCENE_CONFIG.lighting.lampBulbHex);
         fascia.translate(0.10, 2.36, 0);
         fascia.applyMatrix4(this.dummy.matrix);
-        kioskGlowParts.push(fascia);
+        orlaWarmGlowParts.push(fascia);
 
-        const barGlow = new THREE.BoxGeometry(1.02, 0.18, 4.55);
+        const barGlow = paintGeomSolidColor(new THREE.BoxGeometry(1.02, 0.18, 4.55), RIO_SCENE_CONFIG.lighting.kioskBarGlowHex);
         barGlow.translate(0.14, 1.24, 0);
         barGlow.applyMatrix4(this.dummy.matrix);
-        kioskGlowParts.push(barGlow);
+        orlaWarmGlowParts.push(barGlow);
       }
       kioskInst.instanceMatrix.needsUpdate = true;
       kioskInst.computeBoundingSphere();
       kioskInst.frustumCulled = true;
       this.group.add(kioskInst);
       this.orlaNearObjects.push(kioskInst);
-
-      if (kioskGlowParts.length > 0) {
-        const kioskGlowMat = this.trackMat(
-          new THREE.MeshLambertMaterial({
-            color: 0xffdfa8,
-            emissive: 0xffd28a,
-            emissiveIntensity: 0.82,
-            side: THREE.FrontSide,
-          })
-        );
-        const kioskGlowMesh = new THREE.Mesh(
-          this.trackGeo(mergeSimpleGeometriesUint16(kioskGlowParts)),
-          kioskGlowMat
-        );
-        kioskGlowMesh.name = 'rioOrlaKiosksGlow';
-        kioskGlowMesh.frustumCulled = true;
-        this.group.add(kioskGlowMesh);
-        this.orlaNearObjects.push(kioskGlowMesh);
-      }
     }
 
-    // 15d. REAL SINGLE-TRUNK AMENDOEIRAS + VOLUMETRIC FULL CANOPY + CENTRAL MEDIAN PALM PLACEMENT
-    //      S2-A.11d: Uniform dense right-sidewalk arborization (16–18 m stride, skipping garageGates/crossStreets >= 4 m):
-    //      - Sturdy vertical trunk (3 rings x 5 sides = 20 tris, y = -0.30..3.45 m, r = 0.28 -> 0.19 m, #463f37)
-    //        bifurcating ONLY high up (y = 3.25..4.45 m) into 3 short welded boughs (3 x 6 = 18 tris -> 38 tris total).
-    //      - 5 volumetric foliage planes (<= 5 planes, crown width ~5.7 m in [5.2, 6.2], height ~3.4 m in [3.2, 3.8], y = 4.55..7.95 m).
+    // 15d. S2-A.11e VOLUMETRIC AMENDOEIRAS (4 ORGANIC FLATTENED LOBES, SPHERICAL NORMALS n.y>=0.18, UPLIGHTING VERTEX COLORS, alphaTest=0!) +
+    //      ORGANIC TAPERED TRUNKS + MEDIAN BUSHES (0 DRAW CALLS EXTRAS) + CENTRAL MEDIAN PALM PLACEMENT
     const medianPalmPositions: { x: number; y: number; z: number; yaw: number; s: number }[] = [];
     {
       const amTrunkParts: THREE.BufferGeometry[] = [];
       const amMainRings: WeldedTubeRing[] = [];
-      for (let i = 0; i < 3; i++) {
-        const t = i / 2;
-        const y = -0.30 + 3.75 * t; // -0.30 -> +3.45 m
-        const r = 0.28 + (0.19 - 0.28) * t;
-        const ox = 0.14 * t * t;
-        const shadeHex = i === 0 ? 0x3f3831 : i === 1 ? 0x4b433a : 0x463f37;
+      // Organic tapered trunk terminating buried cleanly inside soft sub-dome canopy (y = -0.30..+5.10 m, ZERO exposed Y-boughs, 24 tris!)
+      for (let i = 0; i < 4; i++) {
+        const t = i / 3;
+        const y = -0.30 + 5.40 * t; // -0.30 -> +5.10 m (buried well above yBot = 4.56 m!)
+        const r = i === 0 ? 0.28 : 0.28 + (0.11 - 0.28) * t;
+        const ox = 0.10 * Math.sin(t * Math.PI * 0.72);
+        const shadeHex = i === 0 ? 0x5d5a54 : i === 1 ? 0x453e36 : i === 2 ? 0x4e463d : 0x544b41;
         amMainRings.push({ cx: ox, cy: y, cz: 0, r, colorHex: shadeHex });
       }
-      amTrunkParts.push(buildContinuousTubeUint16(amMainRings, 5));
-
-      // 3 short welded upper boughs bifurcating high up at y = 3.25..4.45 m (3 x 6 = 18 tris -> 38 tris/trunk total)
-      const crotchX = 0.14 * 0.90 * 0.90;
-      for (let b = 0; b < 3; b++) {
-        const ang = (b / 3) * Math.PI * 2 + 0.45;
-        const bx = Math.cos(ang);
-        const bz = Math.sin(ang);
-        const boughRings: WeldedTubeRing[] = [
-          { cx: crotchX + bx * 0.06, cy: 3.25, cz: bz * 0.06, r: 0.135, colorHex: 0x52493f },
-          { cx: crotchX + bx * 0.95, cy: 4.45, cz: bz * 0.95, r: 0.078, colorHex: 0x5c5246 },
-        ];
-        amTrunkParts.push(buildContinuousTubeUint16(boughRings, 3));
-      }
+      amTrunkParts.push(buildContinuousTubeUint16(amMainRings, 4));
       const amendoeiraTrunkGeom = this.trackGeo(mergeSimpleGeometriesUint16(amTrunkParts));
 
-      // 5 volumetric foliage planes across 3 height tiers (10 tris/inst, y ∈ [4.55, 7.95 m], width ~5.7 m, height ~3.4 m)
-      const amLeafParts: THREE.BufferGeometry[] = [];
-      const canopyTiers: readonly { w: number; h: number; tiltX: number; yaw: number; rOut: number; cy: number; botShade: number; topShade: number }[] = [
-        { w: 5.1, h: 2.3, tiltX: 0.54, yaw: 0.22, rOut: 0.34, cy: 5.20, botShade: 0.80, topShade: 0.98 },
-        { w: 5.1, h: 2.3, tiltX: -0.54, yaw: 0.22 + Math.PI * 0.96, rOut: 0.34, cy: 5.24, botShade: 0.80, topShade: 0.98 },
-        { w: 5.5, h: 2.6, tiltX: 0.82, yaw: Math.PI * 0.5 + 0.15, rOut: 0.24, cy: 6.18, botShade: 0.88, topShade: 1.04 },
-        { w: 5.5, h: 2.6, tiltX: -0.82, yaw: Math.PI * 1.5 - 0.12, rOut: 0.24, cy: 6.22, botShade: 0.88, topShade: 1.04 },
-        { w: 4.7, h: 2.8, tiltX: Math.PI * 0.5 - 0.56, yaw: 0.65, rOut: 0.08, cy: 7.22, botShade: 0.96, topShade: 1.12 },
+      // S2-A.11g Soft 3-Sub-Dome Rounded Volumetric Canopy (72 tris total, SphereGeometry(1, 6, 3), alphaTest: 0, FrontSide CCW):
+      // - Smooth upward spherical normals (min n.y >= 0.22 -> ZERO faceted shadows or black belly!)
+      // - Baked vertex colors: deep core #122417 -> lower outer streetlamp amber bounce #3e4c30 -> mid #21442a -> upper moon crest #2b4e3f!
+      const amLobeParts: THREE.BufferGeometry[] = [];
+      const lobeDefs: readonly { cx: number; cy: number; cz: number; rx: number; ry: number; rz: number; seed: number }[] = [
+        { cx: 0.04, cy: 5.86, cz: 0.02, rx: 2.34, ry: 1.16, rz: 2.20, seed: 1.1 },
+        { cx: 0.96, cy: 5.38, cz: 0.78, rx: 1.70, ry: 0.90, rz: 1.64, seed: 2.7 },
+        { cx: -0.94, cy: 5.44, cz: -0.74, rx: 1.74, ry: 0.92, rz: 1.66, seed: 4.3 },
       ];
-      for (let k = 0; k < canopyTiers.length; k++) {
-        const ct = canopyTiers[k];
-        const card = new THREE.PlaneGeometry(ct.w, ct.h, 1, 1);
-        card.rotateX(ct.tiltX);
-        card.rotateY(ct.yaw);
-        card.translate(crotchX + Math.cos(ct.yaw) * ct.rOut, ct.cy, Math.sin(ct.yaw) * ct.rOut);
-        const p = card.getAttribute('position');
-        const colArr = new Float32Array(p.count * 3);
-        for (let vi = 0; vi < p.count; vi++) {
-          let vy = p.getY(vi);
-          if (vy < 4.55) {
-            vy = 4.55;
-            p.setY(vi, vy);
-          }
-          const hFrac = Math.max(0, Math.min(1, (vy - 4.55) / (7.95 - 4.55)));
-          const br = ct.botShade + (ct.topShade - ct.botShade) * hFrac;
-          colArr[vi * 3] = br;
-          colArr[vi * 3 + 1] = br * 1.02;
-          colArr[vi * 3 + 2] = br * 0.96;
+      for (let li = 0; li < lobeDefs.length; li++) {
+        const ld = lobeDefs[li];
+        const lobe = new THREE.SphereGeometry(1.0, 6, 3);
+        const lp = lobe.getAttribute('position');
+        for (let vi = 0; vi < lp.count; vi++) {
+          const ux = lp.getX(vi);
+          const uy = lp.getY(vi);
+          const uz = lp.getZ(vi);
+          const jitter = 0.95 + hash01(ux * 7.3 + uy * 13.1 + uz * 17.7 + ld.seed) * 0.10;
+          lp.setXYZ(
+            vi,
+            ld.cx + ux * ld.rx * jitter,
+            Math.max(4.58, ld.cy + uy * ld.ry * jitter),
+            ld.cz + uz * ld.rz * jitter
+          );
         }
-        card.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
-        card.computeVertexNormals();
-        amLeafParts.push(card);
+        amLobeParts.push(lobe);
       }
-      const amendoeiraLeafGeom = this.trackGeo(mergeSimpleGeometriesUint16(amLeafParts));
+      const amendoeiraLeafGeomRaw = mergeSimpleGeometriesUint16(amLobeParts);
+      const cPos = amendoeiraLeafGeomRaw.getAttribute('position');
+      const cNorm = amendoeiraLeafGeomRaw.getAttribute('normal');
+      const copaCX = 0.04;
+      const copaCY = 5.66;
+      const copaCZ = 0.0;
+      let minCanY = Infinity;
+      let maxCanY = -Infinity;
+      let maxCanR = 0.01;
+      for (let vi = 0; vi < cPos.count; vi++) {
+        const vx = cPos.getX(vi);
+        const vy = cPos.getY(vi);
+        const vz = cPos.getZ(vi);
+        if (vy < minCanY) minCanY = vy;
+        if (vy > maxCanY) maxCanY = vy;
+        const r = Math.hypot(vx - copaCX, vz - copaCZ);
+        if (r > maxCanR) maxCanR = r;
+      }
+      const colCore = new THREE.Color(0x122417);
+      const colBounce = new THREE.Color(0x3e4c30);
+      const colMid = new THREE.Color(0x21442a);
+      const colMoon = new THREE.Color(0x2b4e3f);
+      const colTmp = new THREE.Color();
+      const cColArr = new Float32Array(cPos.count * 3);
+      for (let vi = 0; vi < cPos.count; vi++) {
+        const vx = cPos.getX(vi);
+        const vy = cPos.getY(vi);
+        const vz = cPos.getZ(vi);
+        let nx = vx - copaCX;
+        let ny = (vy - copaCY) * 0.65 + 0.58;
+        let nz = vz - copaCZ;
+        const nLen = Math.max(1e-6, Math.hypot(nx, ny, nz));
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+        if (ny < 0.22) {
+          const minNy = 0.22;
+          const horizLen = Math.hypot(nx, nz);
+          const horizTarget = Math.sqrt(1.0 - minNy * minNy);
+          if (horizLen > 1e-6) {
+            const hScale = horizTarget / horizLen;
+            nx *= hScale;
+            nz *= hScale;
+          } else {
+            nx = horizTarget;
+            nz = 0;
+          }
+          ny = minNy;
+        }
+        cNorm.setXYZ(vi, nx, ny, nz);
+
+        const h = (vy - minCanY) / Math.max(0.01, maxCanY - minCanY);
+        const rNorm = Math.hypot(vx - copaCX, vz - copaCZ) / maxCanR;
+        colTmp.copy(colMid);
+        if (rNorm < 0.55) {
+          colTmp.lerp(colCore, 1.0 - rNorm / 0.55);
+        } else if (h < 0.38) {
+          const bounceW = (1.0 - h / 0.38) * Math.min(1.0, (rNorm - 0.55) / 0.45);
+          colTmp.lerp(colBounce, bounceW);
+        }
+        if (h > 0.72) {
+          colTmp.lerp(colMoon, (h - 0.72) / 0.28);
+        }
+        cColArr[vi * 3] = colTmp.r;
+        cColArr[vi * 3 + 1] = colTmp.g;
+        cColArr[vi * 3 + 2] = colTmp.b;
+      }
+      amendoeiraLeafGeomRaw.setAttribute('color', new THREE.BufferAttribute(cColArr, 3));
+      amendoeiraLeafGeomRaw.computeBoundingSphere();
+      const amendoeiraLeafGeom = this.trackGeo(amendoeiraLeafGeomRaw);
 
       const orlaAmendoeiraTrunkMat = this.trackMat(
-        new THREE.MeshLambertMaterial({
-          color: 0xffffff,
-          vertexColors: true,
-          emissive: 0x1a1612,
-          emissiveIntensity: 0.18,
-          side: THREE.FrontSide,
-        })
+        applyGlobalSurfaceLightShader(
+          new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            emissive: 0x1a1612,
+            emissiveIntensity: 0.16,
+            side: THREE.FrontSide,
+          }),
+          'orla_am_trunks',
+          { lightGain: 0.90 }
+        )
       );
       const orlaAmendoeiraLeafMat = this.trackMat(
-        new THREE.MeshLambertMaterial({
-          map: orlaAmendoeiraCanopyTex,
-          color: 0xffffff,
-          vertexColors: true,
-          alphaTest: 0.55,
-          transparent: false,
-          emissive: 0x061009,
-          emissiveIntensity: 0.14,
-          side: THREE.DoubleSide,
-        })
+        applyOrlaWindFoliageShader(
+          new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            alphaTest: 0,
+            transparent: false,
+            emissive: 0x0b160d,
+            emissiveIntensity: 0.22,
+            side: THREE.FrontSide,
+          }),
+          'amendoeira'
+        )
       );
 
       const amMats: THREE.Matrix4[] = [];
       const MEDIAN_VEG_D = -6.65;
 
-      // S2-A.11d Uniform ~28 m cadence Rioluz median lampposts strictly at center d = -6.65 m inside solid median islands
-      // [b.sStart + 10, segEnd - 10], >= 10 m clear of start gantry & CET-Rio gantries!
-      const medianLampStationsS: number[] = [];
-      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
-        const blk = orlaGrid.blocks[bi];
-        const segStart = blk.sStart + 10.0;
-        const segEnd = Math.min(blk.sEnd, sOrlaMedianEnd) - 10.0;
-        const segLen = segEnd - segStart;
-        if (segLen < 6.0) continue;
-        const lampCount = Math.max(1, Math.round(segLen / 28.0) + 1);
-        const lampStep = lampCount > 1 ? segLen / (lampCount - 1) : 0;
-        for (let li = 0; li < lampCount; li++) {
-          const sLamp = lampCount > 1 ? segStart + li * lampStep : 0.5 * (segStart + segEnd);
-          if (
-            Math.abs(sLamp) < 10.0 ||
-            Math.abs(sLamp - orlaGrid.cetRioGantriesS[0]) < 10.0 ||
-            Math.abs(sLamp - orlaGrid.cetRioGantriesS[1]) < 10.0 ||
-            Math.abs(sLamp - orlaGrid.cetRioGantriesS[2]) < 10.0
-          ) {
-            continue;
-          }
-          medianLampStationsS.push(sLamp);
-        }
-      }
+      // S2-A.11g Shared 28.0 m lattice Rioluz median lampposts strictly from getOrlaMedianLampStationsS()
+      const medianLampStationsS = getOrlaMedianLampStationsS();
 
-      // Alternate tall coastal palms (8.4 m welded trunk) & real single-trunk amendoeiras EXCLUSIVELY inside
-      // [b.sStart + 7.0, min(b.sEnd, sOrlaMedianEnd) - 7.0] of each orlaGrid.blocks solid median island!
+      // S2-A.11g Tall coastal palms + low restinga shrubs ONLY on narrow central median (ZERO large Amendoeiras inside 2.8 m median!)
       let vegIdx = 0;
       for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
         const blk = orlaGrid.blocks[bi];
@@ -7748,7 +8219,6 @@ export class RioWorld3D {
         const step = count > 1 ? (s1 - s0) / (count - 1) : 0;
         for (let k = 0; k < count; k++) {
           const s = count > 1 ? s0 + k * step : 0.5 * (s0 + s1);
-          // Keep >= 10 m clear of start gantry & all 3 CET-Rio gantries
           if (
             Math.abs(s) < 10.0 ||
             Math.abs(s - orlaGrid.cetRioGantriesS[0]) < 10.0 ||
@@ -7757,7 +8227,6 @@ export class RioWorld3D {
           ) {
             continue;
           }
-          // Keep >= 5.5 m clear of every median lamppost
           let nearLamp = false;
           for (let li = 0; li < medianLampStationsS.length; li++) {
             if (Math.abs(s - medianLampStationsS[li]) < 5.5) {
@@ -7767,13 +8236,11 @@ export class RioWorld3D {
           }
           if (nearLamp) continue;
 
-          sampleOrlaExtendedFrameInto(fB, s);
-          const wx = fB.posX + fB.rightX * MEDIAN_VEG_D;
-          const wz = fB.posZ + fB.rightZ * MEDIAN_VEG_D;
-          const yaw = hash01(s * 2.91) * Math.PI * 2;
-
           if (vegIdx % 2 === 0) {
-            // Tall welded coastal palm (trunk yTop = 8.4 m * scale 0.96..1.14 => min frond tip >= 7.40 m >= 7.2 m!)
+            sampleOrlaExtendedFrameInto(fB, s);
+            const wx = fB.posX + fB.rightX * MEDIAN_VEG_D;
+            const wz = fB.posZ + fB.rightZ * MEDIAN_VEG_D;
+            const yaw = hash01(s * 2.91) * Math.PI * 2;
             medianPalmPositions.push({
               x: wx,
               y: fB.posY + 0.14,
@@ -7781,15 +8248,6 @@ export class RioWorld3D {
               yaw,
               s: 0.96 + hash01(s * 5.17) * 0.18,
             });
-            pushContactShadow(wx, fB.posY + 0.14, wz, yaw, 3.60, 3.60);
-          } else {
-            // Real single-trunk amendoeira (scale 0.98..1.08 -> min leaf y >= 4.55*0.98 + 0.14 = 4.60 m!)
-            const sc = 0.98 + hash01(s * 3.73) * 0.10;
-            this.dummy.position.set(wx, fB.posY + 0.14, wz);
-            this.dummy.rotation.set(0, yaw, 0);
-            this.dummy.scale.set(sc, sc, sc);
-            this.dummy.updateMatrix();
-            amMats.push(this.dummy.matrix.clone());
             pushContactShadow(wx, fB.posY + 0.14, wz, yaw, 3.60, 3.60);
           }
           vegIdx++;
@@ -7835,9 +8293,9 @@ export class RioWorld3D {
           if (conflict) continue;
 
           sampleOrlaExtendedFrameInto(fB, sSw);
-          const sc = 0.98 + hash01(sSw * 4.19) * 0.08;
-          const twx = fB.posX + fB.rightX * 8.8;
-          const twz = fB.posZ + fB.rightZ * 8.8;
+          const sc = 0.92 + hash01(sSw * 4.19) * 0.14;
+          const twx = fB.posX + fB.rightX * 8.5;
+          const twz = fB.posZ + fB.rightZ * 8.5;
           const tyaw = hash01(sSw * 2.13) * Math.PI * 2;
           this.dummy.position.set(twx, fB.posY + 0.16, twz);
           this.dummy.rotation.set(0, tyaw, 0);
@@ -7848,18 +8306,46 @@ export class RioWorld3D {
         }
       }
 
-      // Doubled Jardim de Alah park tree canopy flanking BOTH canal banks (inner ±14.8 m every 13 m
-      // + outer park sidewalk borders ±34.5 m every 18 m, d ∈ [+12, +268 m], canopies 7–12 m wide!)
+      // S2-A.11e Low ornamental restinga shrubs along central median islands (reuses rioOrlaAmendoeiraFoliage -> 0 extra draw calls!)
+      const medianBushMats: THREE.Matrix4[] = [];
+      const medianBushCols: THREE.Color[] = [];
+      const bushPalette: readonly number[] = [0x9eb89c, 0xaac4a4, 0xb6ccb0];
+      for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
+        const blk = orlaGrid.blocks[bi];
+        const b0 = blk.sStart + 5.0;
+        const b1 = Math.min(blk.sEnd, sOrlaMedianEnd) - 5.0;
+        if (b1 - b0 < 6.0) continue;
+        const bushCount = Math.max(2, Math.round((b1 - b0) / 18.0));
+        const bushStep = (b1 - b0) / (bushCount + 1);
+        for (let k = 1; k <= bushCount; k++) {
+          const sShrub = b0 + k * bushStep;
+          sampleOrlaExtendedFrameInto(fB, sShrub);
+          const scX = 0.32 + hash01(sShrub * 1.37) * 0.06;
+          const scY = 0.22 + hash01(sShrub * 2.91) * 0.05;
+          const scZ = 0.44 + hash01(sShrub * 4.11) * 0.09;
+          const swx = fB.posX + fB.rightX * MEDIAN_VEG_D;
+          const swz = fB.posZ + fB.rightZ * MEDIAN_VEG_D;
+          // Subtract canopy min local Y (4.58 * scY) so shrubs sit flush on median soil at yCanteiro + 0.08 m!
+          this.dummy.position.set(swx, fB.posY + 0.16 + 0.08 - 4.58 * scY, swz);
+          this.dummy.rotation.set(0, headingYawFromFrame(fB) + (hash01(sShrub * 3.3) - 0.5) * 0.6, 0);
+          this.dummy.scale.set(scX, scY, scZ);
+          this.dummy.updateMatrix();
+          medianBushMats.push(this.dummy.matrix.clone());
+          medianBushCols.push(new THREE.Color(bushPalette[(bi + k) % bushPalette.length]));
+        }
+      }
+
+      // Jardim de Alah park tree canopy flanking BOTH canal banks (lush scaled canopies within Orla triangle budget)
       for (const parkLine of [
-        { sOff: -14.8, dMax: 268.0, step: 13.0 },
-        { sOff: 14.8, dMax: 268.0, step: 13.0 },
-        { sOff: -34.5, dMax: 228.0, step: 18.0 },
-        { sOff: 34.5, dMax: 228.0, step: 18.0 },
+        { sOff: -14.8, dMax: 268.0, step: 22.0 },
+        { sOff: 14.8, dMax: 268.0, step: 22.0 },
+        { sOff: -34.5, dMax: 228.0, step: 28.0 },
+        { sOff: 34.5, dMax: 228.0, step: 28.0 },
       ]) {
         sampleOrlaExtendedFrameInto(fB, sCanal + parkLine.sOff);
         for (let dPark = 14.0; dPark <= parkLine.dMax; dPark += parkLine.step) {
           const jitterS = (hash01(dPark * 2.3 + parkLine.sOff * 7.1) - 0.5) * 2.4;
-          const sc = 1.08 + hash01(dPark * 1.7 + parkLine.sOff) * 0.40;
+          const sc = 1.15 + hash01(dPark * 1.7 + parkLine.sOff) * 0.35;
           this.dummy.position.set(
             fB.posX + fB.rightX * dPark + fB.tangentX * jitterS,
             fB.posY + 0.15,
@@ -7873,14 +8359,14 @@ export class RioWorld3D {
       }
 
       // Lagoa Rodrigo de Freitas South & Curving West Margin Park trees (d ∈ [+246, shoreD - 6 m], skipping Canal!)
-      for (let sLag = ORLA_ROAD_EAST_MIN_S + 10.0; sLag <= sOrlaEnd - ORLA_URBAN_MAX_S_OFFSET - 10.0; sLag += 24.0) {
+      for (let sLag = ORLA_ROAD_EAST_MIN_S + 10.0; sLag <= sOrlaEnd - ORLA_URBAN_MAX_S_OFFSET - 10.0; sLag += 34.0) {
         if (Math.abs(sLag - sCanal) < 24.0) continue;
         sampleOrlaExtendedFrameInto(fB, sLag);
         const shoreD = getOrlaLagoaSouthShoreD(sLag);
         const dBase = Math.max(247.0, shoreD - 32.0);
         const dSpan = Math.max(8.0, Math.min(24.0, shoreD - dBase - 6.0));
         const dTree = dBase + hash01(sLag * 0.83) * dSpan;
-        const sc = 1.05 + hash01(sLag * 1.91) * 0.38;
+        const sc = 1.12 + hash01(sLag * 1.91) * 0.34;
         this.dummy.position.set(
           fB.posX + fB.rightX * dTree,
           fB.posY - 0.15,
@@ -7895,7 +8381,7 @@ export class RioWorld3D {
       // S2-A.11 Lush Parque do Jardim de Alah palm avenues & mid-lawn trees (reusing medianPalmPositions + amMats -> 0 draw calls!)
       for (const sOff of [-19.5, 19.5] as const) {
         sampleOrlaExtendedFrameInto(fB, sCanal + sOff);
-        for (let dP = 20.0; dP <= 188.0; dP += 24.0) {
+        for (let dP = 20.0; dP <= 188.0; dP += 26.0) {
           const jitterS = (hash01(dP * 1.9 + sOff * 5.3) - 0.5) * 1.8;
           medianPalmPositions.push({
             x: fB.posX + fB.rightX * dP + fB.tangentX * jitterS,
@@ -7908,8 +8394,8 @@ export class RioWorld3D {
       }
       for (const sOff of [-24.5, 24.5] as const) {
         sampleOrlaExtendedFrameInto(fB, sCanal + sOff);
-        for (let dA = 26.0; dA <= 176.0; dA += 30.0) {
-          const sc = 1.04 + hash01(dA * 2.1 + sOff) * 0.28;
+        for (let dA = 26.0; dA <= 176.0; dA += 38.0) {
+          const sc = 1.08 + hash01(dA * 2.1 + sOff) * 0.28;
           this.dummy.position.set(
             fB.posX + fB.rightX * dA,
             fB.posY + 0.15,
@@ -7922,16 +8408,15 @@ export class RioWorld3D {
         }
       }
 
-      // Wooded Cross-Street Outer Sidewalks STRICTLY at s = c.sMin - 1.6 m & s = c.sMax + 1.6 m (d = +24, +44 m <= +72 m!)
-      // ZERO tree trunk inside the 16.0 m cross-street roadway [c.sMin, c.sMax]!
-      const crossStreetTreeD: readonly number[] = [24.0, 44.0];
+      // Wooded Cross-Street Outer Sidewalks STRICTLY at s = c.sMin - 1.6 m & s = c.sMax + 1.6 m (ZERO tree inside 16 m roadway!)
       for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
         const c = orlaGrid.crossStreets[ci];
+        const crossStreetTreeD = ci % 2 === 0 ? [24.0, 44.0] : [24.0];
         for (const sSide of [c.sMin - 1.6, c.sMax + 1.6] as const) {
           sampleOrlaExtendedFrameInto(fB, sSide);
           for (let di = 0; di < crossStreetTreeD.length; di++) {
             const dT = crossStreetTreeD[di];
-            const sc = 0.98 + hash01(c.sCenter * 1.7 + dT * 3.1 + sSide * 0.5) * 0.16;
+            const sc = 0.96 + hash01(c.sCenter * 1.7 + dT * 3.1 + sSide * 0.5) * 0.14;
             const ctwx = fB.posX + fB.rightX * dT;
             const ctwz = fB.posZ + fB.rightZ * dT;
             const ctyaw = hash01(c.sCenter * 2.9 + dT * 5.3 + sSide) * Math.PI * 2;
@@ -7946,19 +8431,18 @@ export class RioWorld3D {
       }
 
       // S2-A.11b Controlled green tunnel on Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva, d ∈ [+107, +121 m])
-      // Strictly at d = +105.8 m & +122.2 m inside [blk.sStart + 9.0, blk.sEnd - 9.0] (~34 m alternating stride -> storefronts visible, 0 street invasion!)
       for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
         const blk = orlaGrid.blocks[bi];
         const s0 = blk.sStart + 9.0;
         const s1 = blk.sEnd - 9.0;
         if (s1 - s0 < 8.0) continue;
-        const count = Math.max(2, Math.min(4, Math.floor((s1 - s0) / 28.0) + 1));
+        const count = Math.max(2, Math.min(3, Math.floor((s1 - s0) / 30.0) + 1));
         const step = count > 1 ? (s1 - s0) / (count - 1) : 0;
         for (let k = 0; k < count; k++) {
           const sAv2 = count > 1 ? s0 + k * step : 0.5 * (s0 + s1);
           sampleOrlaExtendedFrameInto(fB, sAv2);
           const dAv2 = (bi + k) % 2 === 0 ? 105.8 : 122.2;
-          const sc = 0.96 + hash01(sAv2 * 3.1 + dAv2 * 1.7) * 0.14;
+          const sc = 0.94 + hash01(sAv2 * 3.1 + dAv2 * 1.7) * 0.14;
           const twx = fB.posX + fB.rightX * dAv2;
           const twz = fB.posZ + fB.rightZ * dAv2;
           const tyaw = hash01(sAv2 * 5.3 + dAv2) * Math.PI * 2;
@@ -7973,12 +8457,12 @@ export class RioWorld3D {
       if (amMats.length > 0) {
         const amTrunks = new THREE.InstancedMesh(amendoeiraTrunkGeom, orlaAmendoeiraTrunkMat, amMats.length);
         amTrunks.name = 'rioOrlaAmendoeiraTrunks';
-        // S2-A.9: Append inner-block courtyard canopies directly into rioOrlaAmendoeiraFoliage (0 extra draw calls!)
-        const totalLeafCount = amMats.length + courtyardLeafMats.length;
+        // S2-A.11e: Append Row-0 courtyard canopies + low median restinga bushes into rioOrlaAmendoeiraFoliage (0 extra draw calls!)
+        const totalLeafCount = amMats.length + courtyardLeafMats.length + medianBushMats.length;
         const amLeaves = new THREE.InstancedMesh(amendoeiraLeafGeom, orlaAmendoeiraLeafMat, totalLeafCount);
         amLeaves.name = 'rioOrlaAmendoeiraFoliage';
         const colStreetLeaf = new THREE.Color(0xffffff);
-        const colCourtyardLeaf = new THREE.Color(0x5a735e);
+        const colCourtyardLeaf = new THREE.Color(0x6d876f);
         for (let i = 0; i < amMats.length; i++) {
           amTrunks.setMatrixAt(i, amMats[i]);
           amLeaves.setMatrixAt(i, amMats[i]);
@@ -7988,6 +8472,11 @@ export class RioWorld3D {
           const idx = amMats.length + i;
           amLeaves.setMatrixAt(idx, courtyardLeafMats[i]);
           amLeaves.setColorAt(idx, colCourtyardLeaf);
+        }
+        for (let i = 0; i < medianBushMats.length; i++) {
+          const idx = amMats.length + courtyardLeafMats.length + i;
+          amLeaves.setMatrixAt(idx, medianBushMats[i]);
+          amLeaves.setColorAt(idx, medianBushCols[i]);
         }
         amTrunks.instanceMatrix.needsUpdate = true;
         amLeaves.instanceMatrix.needsUpdate = true;
@@ -7999,20 +8488,23 @@ export class RioWorld3D {
         this.group.add(amTrunks, amLeaves);
       }
 
-      // 15e. PARKED CARS STRICTLY ALONG OUTER CURBS ONLY (ZERO cars glued to central median!)
+      // 15e. PARKED CARS STRICTLY ALONG DEDICATED PARKING BAY & AVE 2 (ZERO cars on pistaPredios right lane d = +4.25 m!)
       //      - pistaPraia beach-side parking lane: d = -15.35 m (facing -T, inside dedicated [-16.35, -14.45 m] curb band!)
-      //      - pistaPredios right sidewalk curb: d = +4.25 m (facing +T, sparse, >= 12 m from corners, garage gates & radars!)
       //      - Parallel Ave 2 north curb: d = +119.9 m (facing -T, leaving BRS lane 100% unobstructed!)
       {
         const parkedCarGeom = this.trackGeo(createParkedCarSilhouetteGeomUint16());
         const parkedCarMat = this.trackMat(
-          new THREE.MeshLambertMaterial({
-            color: 0xffffff,
-            vertexColors: true,
-            emissive: 0x161a22,
-            emissiveIntensity: 0.22,
-            side: THREE.FrontSide,
-          })
+          applyGlobalSurfaceLightShader(
+            new THREE.MeshLambertMaterial({
+              color: 0xffffff,
+              vertexColors: true,
+              emissive: 0x161a22,
+              emissiveIntensity: 0.18,
+              side: THREE.FrontSide,
+            }),
+            'orla_parked_cars',
+            { lightGain: 1.05, carUniforms: rioLiveShaderUniforms }
+          )
         );
 
         const carPaintHex: readonly number[] = [
@@ -8033,52 +8525,26 @@ export class RioWorld3D {
           const safeStart = blk.sStart + 14.0;
           const safeEnd = Math.min(blk.sEnd, sMaxParkedCar) - 14.0;
           if (safeEnd - safeStart >= 4.0) {
-            const blkGates = orlaGrid.garageGates.filter((g) => g.blockId === blk.id);
-            for (const sideInfo of [
-              { d: -15.35, flipYaw: Math.PI, sparseCutoff: 0.56, checkGates: false },
-              { d: 4.25, flipYaw: 0, sparseCutoff: 0.36, checkGates: true },
-            ]) {
-              for (let s = safeStart + 2.0; s <= safeEnd - 2.0; s += 11.5) {
-                if (hash01(s * 0.73 + sideInfo.d * 3.1) > sideInfo.sparseCutoff) continue;
-                if (sideInfo.checkGates) {
-                  let blocked = false;
-                  for (let gi = 0; gi < blkGates.length; gi++) {
-                    if (Math.abs(s - blkGates[gi].sCenter) < 12.0) {
-                      blocked = true;
-                      break;
-                    }
-                  }
-                  if (!blocked) {
-                    for (let ri = 0; ri < orlaGrid.radarStationsS.length; ri++) {
-                      if (Math.abs(s - orlaGrid.radarStationsS[ri]) < 12.0) {
-                        blocked = true;
-                        break;
-                      }
-                    }
-                  }
-                  if (blocked) continue;
-                }
+            for (let s = safeStart + 2.0; s <= safeEnd - 2.0; s += 11.5) {
+              if (hash01(s * 0.73 + -15.20 * 3.1) > 0.56) continue;
+              sampleOrlaExtendedFrameInto(fB, s);
+              const yaw = headingYawFromFrame(fB) + Math.PI;
+              const wx = fB.posX + fB.rightX * -15.20;
+              const wz = fB.posZ + fB.rightZ * -15.20;
 
-                sampleOrlaExtendedFrameInto(fB, s);
-                const yaw = headingYawFromFrame(fB) + sideInfo.flipYaw;
-                const wx = fB.posX + fB.rightX * sideInfo.d;
-                const wz = fB.posZ + fB.rightZ * sideInfo.d;
+              this.dummy.position.set(wx, fB.posY, wz);
+              this.dummy.rotation.set(0, yaw, 0);
+              this.dummy.scale.set(1, 1, 1);
+              this.dummy.updateMatrix();
+              carMats.push(this.dummy.matrix.clone());
+              pushContactShadow(wx, fB.posY, wz, yaw, 2.15, 4.70);
 
-                this.dummy.position.set(wx, fB.posY, wz);
-                this.dummy.rotation.set(0, yaw, 0);
-                this.dummy.scale.set(1, 1, 1);
-                this.dummy.updateMatrix();
-                carMats.push(this.dummy.matrix.clone());
-                pushContactShadow(wx, fB.posY, wz, yaw, 2.15, 4.70);
-
-                const hex = carPaintHex[Math.floor(hash01(s * 1.91 + sideInfo.d * 7.7) * carPaintHex.length)];
-                carCols.push(new THREE.Color(hex));
-              }
+              const hex = carPaintHex[Math.floor(hash01(s * 1.91 + -15.20 * 7.7) * carPaintHex.length)];
+              carCols.push(new THREE.Color(hex));
             }
           }
 
           // S2-A.11c Parked cars along ONLY NORTH curb of Parallel Ave 2 (d = +119.9 m facing -T), leaving exclusive BRS lane (+107..+110.45 m) 100% clear!
-          // 2-3 cars per block strictly inside [blk.sStart + 14.0, blk.sEnd - 14.0] (clear of crosswalks, 0 extra draw calls!)
           const pAv2Safe0 = blk.sStart + 14.0;
           const pAv2Safe1 = blk.sEnd - 14.0;
           if (pAv2Safe1 - pAv2Safe0 >= 12.0) {
@@ -8152,60 +8618,81 @@ export class RioWorld3D {
         this.orlaNearObjects.push(shadowInst);
       }
 
-      // 15f & 15g. CANTILEVER TRAFFIC LIGHTS ON BOTH CARRIAGEWAYS + 1:1 POSTE↔POÇA LAMPPOSTS + 4 RADAR TOTEMS
-      //      100% driven by Single Source of Truth getOrlaUrbanGrid()!
+      // 15f & 15g. CANTILEVER TRAFFIC LIGHTS ON BOTH CARRIAGEWAYS + GLOBAL LIGHTMAP EMITTERS (ORLA + AV.2 + CROSS-STREETS + SECRET STREETS + 18 BEACH FLOODLIGHT TOWERS -> +0 DRAW CALLS!)
+      //            100% driven by Single Source of Truth getOrlaUrbanGrid()! ZERO rioOrlaLampPools / ZERO 1D lookup!
       const orlaStreetPoleParts: THREE.BufferGeometry[] = [];
-      const orlaWarmGlowParts: THREE.BufferGeometry[] = [];
-
-      // Unified 1:1 street-light placement log so EVERY luminaire produces EXACTLY 1 matching ground pool (poleLuminairesOrlaCount === lampPoolsOrlaCount)!
-      const orlaPolePlacements: Array<{ wx: number; wy: number; wz: number; yaw: number }> = [];
+      const orlaBulbHalos: Array<{ pos: THREE.Vector3; kind: 0 | 1 | 2 }> = [];
+      const orlaLampConeMats: THREE.Matrix4[] = [];
+      const haloPosTmp = new THREE.Vector3();
 
       // 15f. Traffic lights EXCLUSIVELY at EVERY c of orlaGrid.crossStreets on BOTH carriageways:
-      //      - pistaPredios: pole at s = c.sMin - 1.4, d = +5.85 m, yaw = headingYawFromFrame(fB), facing oncoming +T
-      //      - pistaPraia:   pole at s = c.sMax + 1.4, d = -16.85 m, yaw = headingYawFromFrame(fB) + Math.PI, facing oncoming -T
-      //      Height h = 6.2 m, cantilever L-arm 3.6 m at y = 5.65 m, 3-lens black casing + blue Rio corner street plaque (#173f7a).
-      const tlPoleParts: THREE.BufferGeometry[] = [];
-      const vPole = new THREE.CylinderGeometry(0.10, 0.13, 6.20, 6, 1, true);
-      vPole.translate(0, 3.10, 0);
-      tlPoleParts.push(paintGeomSolidColor(vPole, 0x525a66));
+      //      - pistaPredios: pole at s = c.sMin - 1.4, d = +5.85 m, yaw = headingYawFromFrame(fB)
+      //      - pistaPraia:   pole at s = c.sMax + 1.4, d = -19.45 m, yaw = headingYawFromFrame(fB) + Math.PI
+      //      Double-sided (+Z & -Z) enlarged vivid lenses (0.26x0.26) so both carriageways read crisply from all camera angles!
+      const buildCantileverTrafficProto = (armLen: number, headXs: readonly [number, number]) => {
+        const parts: THREE.BufferGeometry[] = [];
+        const vPole = new THREE.CylinderGeometry(0.10, 0.13, 6.20, 6, 1, true);
+        vPole.translate(0, 3.10, 0);
+        parts.push(paintGeomSolidColor(vPole, 0x525a66));
 
-      const hArm = new THREE.BoxGeometry(3.60, 0.18, 0.18);
-      hArm.translate(-1.80, 5.65, 0);
-      tlPoleParts.push(paintGeomSolidColor(hArm, 0x5c6572));
+        const hArm = new THREE.BoxGeometry(armLen, 0.18, 0.18);
+        hArm.translate(-armLen * 0.5, 5.65, 0);
+        parts.push(paintGeomSolidColor(hArm, 0x5c6572));
 
-      for (const hx of [-1.55, -3.25]) {
-        const housing = new THREE.BoxGeometry(0.36, 0.96, 0.30);
-        housing.translate(hx, 5.88, 0.04);
-        tlPoleParts.push(paintGeomSolidColor(housing, 0x222832));
-        for (const ly of [6.14, 5.88, 5.62]) {
-          const bezel = new THREE.PlaneGeometry(0.22, 0.22);
-          bezel.translate(hx, ly, 0.193);
-          tlPoleParts.push(paintGeomSolidColor(bezel, 0x0b0e13));
+        for (const hx of headXs) {
+          const housing = new THREE.BoxGeometry(0.38, 0.98, 0.30);
+          housing.translate(hx, 5.88, 0.04);
+          parts.push(paintGeomSolidColor(housing, 0x222832));
+          for (const ly of [6.15, 5.88, 5.61]) {
+            const bezelF = new THREE.PlaneGeometry(0.28, 0.28);
+            bezelF.translate(hx, ly, 0.193);
+            parts.push(paintGeomSolidColor(bezelF, 0x0b0e13));
+
+            const bezelB = new THREE.PlaneGeometry(0.28, 0.28);
+            bezelB.rotateY(Math.PI);
+            bezelB.translate(hx, ly, -0.113);
+            parts.push(paintGeomSolidColor(bezelB, 0x0b0e13));
+          }
         }
-      }
 
-      const signBoard = new THREE.BoxGeometry(0.96, 0.38, 0.06);
-      signBoard.translate(-0.50, 3.35, 0.09);
-      tlPoleParts.push(paintGeomSolidColor(signBoard, 0x173f7a));
-      const signTrim = new THREE.PlaneGeometry(0.86, 0.055);
-      signTrim.translate(-0.50, 3.35, 0.123);
-      tlPoleParts.push(paintGeomSolidColor(signTrim, 0xeef2f7));
+        const signBoard = new THREE.BoxGeometry(0.96, 0.38, 0.06);
+        signBoard.translate(-0.50, 3.35, 0.09);
+        parts.push(paintGeomSolidColor(signBoard, 0x173f7a));
+        const signTrim = new THREE.PlaneGeometry(0.86, 0.055);
+        signTrim.translate(-0.50, 3.35, 0.123);
+        parts.push(paintGeomSolidColor(signTrim, 0xeef2f7));
 
-      const tlPoleProto = mergeSimpleGeometriesUint16(tlPoleParts);
+        const lensParts: THREE.BufferGeometry[] = [];
+        for (const hx of headXs) {
+          const lensF = new THREE.PlaneGeometry(0.26, 0.26);
+          lensF.translate(hx, 5.61, 0.199);
+          lensParts.push(lensF);
 
-      const sigLensParts: THREE.BufferGeometry[] = [];
-      for (const hx of [-1.55, -3.25]) {
-        const lens = new THREE.PlaneGeometry(0.20, 0.20);
-        lens.translate(hx, 5.62, 0.197);
-        sigLensParts.push(lens);
-      }
-      const sigLensProto = mergeSimpleGeometriesUint16(sigLensParts);
+          const lensB = new THREE.PlaneGeometry(0.26, 0.26);
+          lensB.rotateY(Math.PI);
+          lensB.translate(hx, 5.61, -0.119);
+          lensParts.push(lensB);
+        }
+        return {
+          poleProto: mergeSimpleGeometriesUint16(parts),
+          lensProto: mergeSimpleGeometriesUint16(lensParts),
+        };
+      };
+
+      const tlPredios = buildCantileverTrafficProto(3.60, [-1.55, -3.25]);
+      const tlPraia = buildCantileverTrafficProto(5.60, [-3.45, -5.25]);
 
       for (let i = 0; i < orlaGrid.crossStreets.length; i++) {
         const c = orlaGrid.crossStreets[i];
-        const sideConfigs: readonly { s: number; d: number; yawOff: number; isRed: boolean }[] = [
-          { s: c.sMin - 1.4, d: 5.85, yawOff: 0, isRed: i % 4 === 2 },
-          { s: c.sMax + 1.4, d: -16.85, yawOff: Math.PI, isRed: i % 4 === 0 },
+        const sideConfigs: readonly {
+          s: number;
+          d: number;
+          yawOff: number;
+          isRed: boolean;
+          proto: { poleProto: THREE.BufferGeometry; lensProto: THREE.BufferGeometry };
+        }[] = [
+          { s: c.sMin - 1.4, d: 5.85, yawOff: 0, isRed: i % 4 === 2, proto: tlPredios },
+          { s: c.sMax + 1.4, d: -19.45, yawOff: Math.PI, isRed: i % 4 === 0, proto: tlPraia },
         ];
         for (const sc of sideConfigs) {
           sampleOrlaExtendedFrameInto(fB, sc.s);
@@ -8216,19 +8703,24 @@ export class RioWorld3D {
           this.dummy.rotation.set(0, yaw, 0);
           this.dummy.scale.set(1, 1, 1);
           this.dummy.updateMatrix();
-          const poleClone = tlPoleProto.clone();
+          const poleClone = sc.proto.poleProto.clone();
           poleClone.applyMatrix4(this.dummy.matrix);
           orlaStreetPoleParts.push(poleClone);
 
-          // Bake colored active signal lenses directly into consolidated rioOrlaWarmEmissiveFixtures (0 extra draw calls!)
-          const lensClone = paintGeomSolidColor(sigLensProto.clone(), sc.isRed ? 0xff3b30 : 0x2ee86c);
-          if (sc.isRed) lensClone.translate(0, 0.52, 0);
+          const lensClone = paintGeomSolidColor(sc.proto.lensProto.clone(), sc.isRed ? 0xff4234 : 0x4dff80);
+          if (sc.isRed) lensClone.translate(0, 0.54, 0);
           lensClone.applyMatrix4(this.dummy.matrix);
           orlaWarmGlowParts.push(lensClone);
         }
+        // Illuminate Orla intersection mouth continuously where central median pauses
+        sampleOrlaExtendedFrameInto(fB, c.sCenter);
+        registerWorldLight(fB.posX + fB.rightX * -3.0, fB.posZ + fB.rightZ * -3.0, 26.5, 0.62, 0);
+        registerWorldLight(fB.posX + fB.rightX * -10.5, fB.posZ + fB.rightZ * -10.5, 26.5, 0.62, 0);
       }
-      tlPoleProto.dispose();
-      sigLensProto.dispose();
+      tlPredios.poleProto.dispose();
+      tlPredios.lensProto.dispose();
+      tlPraia.poleProto.dispose();
+      tlPraia.lensProto.dispose();
 
       // 15g. Vertical double-arm Rioluz median lampposts strictly at center d = -6.65 m (h = 7.8 m, arm y = 7.6 m ±1.55 m)
       const medPoleParts: THREE.BufferGeometry[] = [];
@@ -8264,35 +8756,29 @@ export class RioWorld3D {
 
       const medBulbParts: THREE.BufferGeometry[] = [];
       medBulbParts.push(
-        makeLuminaireBoxNoTop(-1.78, -1.32, 7.45, 7.56, -0.10, 0.10, 0xffe4a4),
-        makeLuminaireBoxNoTop(1.32, 1.78, 7.45, 7.56, -0.10, 0.10, 0xffe4a4)
+        makeLuminaireBoxNoTop(-1.78, -1.32, 7.45, 7.56, -0.10, 0.10, RIO_SCENE_CONFIG.lighting.lampBulbHex),
+        makeLuminaireBoxNoTop(1.32, 1.78, 7.45, 7.56, -0.10, 0.10, RIO_SCENE_CONFIG.lighting.lampBulbHex)
       );
       const medBulbProto = mergeSimpleGeometriesUint16(medBulbParts);
 
-      // S2-A.11d Calibrated warm lamppost ground pools (rioOrlaLampPools, 64x64, r = 4.8 m -> 9.6x9.6 m, opacity 0.34, aniso 1!)
-      const poolGeom = this.trackGeo(new THREE.PlaneGeometry(9.6, 9.6));
-      poolGeom.rotateX(-Math.PI / 2);
-      const poolMat = this.trackMat(
-        new THREE.MeshBasicMaterial({
-          map: lampLightPoolTex,
-          color: 0xffffff,
-          blending: THREE.AdditiveBlending,
-          transparent: true,
-          opacity: 0.34,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-          fog: true,
-        })
-      );
-
-      const MEDIAN_CENTER_D = -6.65;
+      const MEDIAN_CENTER_D = RIO_SCENE_CONFIG.orlaGrid.medianCenterD;
+      const CONE_HEIGHT_M = 6.95; // y = 7.55 m luminaire head -> y = 0.60 m ground rim
+      const coneTopPos = new THREE.Vector3();
+      const coneBotPos = new THREE.Vector3();
+      const coneAxisY = new THREE.Vector3();
+      const coneAxisX = new THREE.Vector3();
+      const coneAxisZ = new THREE.Vector3();
+      const coneMat4 = new THREE.Matrix4();
 
       for (let li = 0; li < medianLampStationsS.length; li++) {
         const s = medianLampStationsS[li];
         sampleOrlaExtendedFrameInto(fB, s);
         const yaw = headingYawFromFrame(fB);
+        const hF = Math.max(1e-9, Math.hypot(fB.tangentX, fB.tangentZ));
+        const tx = fB.tangentX / hF;
+        const tz = fB.tangentZ / hF;
+        const rx = -tz;
+        const rz = tx;
         const wx = fB.posX + fB.rightX * MEDIAN_CENTER_D;
         const wz = fB.posZ + fB.rightZ * MEDIAN_CENTER_D;
         this.dummy.position.set(wx, fB.posY + 0.14, wz);
@@ -8308,22 +8794,32 @@ export class RioWorld3D {
         mbClone.applyMatrix4(this.dummy.matrix);
         orlaWarmGlowParts.push(mbClone);
 
-        // Register 1:1 luminaire ground pool target per overhanging arm (-1 -> -8.75 m pistaPraia, +1 -> -4.55 m pistaPredios)
+        // Vertical Fresnel light cones + warm luminaire halos + global 2D lightmap registration (dArm = -8.20 / -5.10 m)
         for (const armDir of [-1, 1] as const) {
-          const dPool = MEDIAN_CENTER_D + armDir * 2.10;
-          orlaPolePlacements.push({
-            wx: fB.posX + fB.rightX * dPool,
-            wy: fB.posY + 0.032,
-            wz: fB.posZ + fB.rightZ * dPool,
-            yaw,
-          });
+          const dArm = MEDIAN_CENTER_D + armDir * RIO_SCENE_CONFIG.lighting.medianLampArmOffsetM;
+          const lumX = fB.posX + fB.rightX * dArm;
+          const lumZ = fB.posZ + fB.rightZ * dArm;
+          orlaBulbHalos.push({ pos: new THREE.Vector3(lumX, fB.posY + 7.52, lumZ), kind: 0 });
+          registerWorldLight(lumX, lumZ, 25.5, 0.72, 0);
+
+          coneTopPos.set(lumX, fB.posY + 7.55, lumZ);
+          coneBotPos.set(lumX, fB.posY + 0.60, lumZ);
+          coneAxisX.set(rx, 0, rz);
+          coneAxisZ.set(tx, 0, tz);
+          coneAxisY.subVectors(coneTopPos, coneBotPos).divideScalar(CONE_HEIGHT_M);
+          coneMat4.makeBasis(coneAxisX, coneAxisY, coneAxisZ);
+          coneMat4.setPosition(coneTopPos);
+          orlaLampConeMats.push(coneMat4.clone());
         }
       }
+      // Guarantee seamless continuity across s = 0 start gantry (where median poles skip |s| < 10 m)
+      sampleOrlaExtendedFrameInto(fB, 0.0);
+      registerWorldLight(fB.posX + fB.rightX * -3.0, fB.posZ + fB.rightZ * -3.0, 26.0, 0.68, 0);
+      registerWorldLight(fB.posX + fB.rightX * -10.5, fB.posZ + fB.rightZ * -10.5, 26.0, 0.68, 0);
       medPoleProto.dispose();
       medBulbProto.dispose();
 
-      // S2-A.11 Warm-lit single-arm lampposts on cross-streets (d = +24, +44 m, s = c.sMin - 1.6 / c.sMax + 1.6)
-      // + 2nd parallel avenue (Visconde de Pirajá / Ataulfo de Paiva, d = +105.8 m & +122.2 m, 0 extra draw calls!)
+      // S2-A.12 Warm-lit single-arm lampposts on ALL cross-streets (every ~26 m across Orla -> Lagoa), secret streets & Ave 2
       {
         const csShaft = new THREE.CylinderGeometry(0.055, 0.08, 7.2, 5, 1, true);
         csShaft.translate(0, 3.6, 0);
@@ -8333,63 +8829,69 @@ export class RioWorld3D {
           paintGeomSolidColor(csShaft, 0x4b5563),
           paintGeomSolidColor(csArm, 0x4b5563),
         ]);
-        const csBulbProto = makeLuminaireBoxNoTop(-0.11, 0.11, 7.01, 7.11, 1.16, 1.60, 0xffe4a4);
+        const csBulbProto = makeLuminaireBoxNoTop(-0.11, 0.11, 7.01, 7.11, 1.16, 1.60, RIO_SCENE_CONFIG.lighting.lampBulbHex);
 
-        const crossStreetPoleD: readonly number[] = [24.0, 44.0];
+        // Full cross-street lighting (~26 m spacing on both sides of Ave 2 up to Lagoa margin)
+        const crossStreetPoleD: readonly number[] = [24.0, 50.0, 76.0, 100.0, 134.0, 160.0, 186.0, 212.0];
         for (let ci = 0; ci < orlaGrid.crossStreets.length; ci++) {
           const c = orlaGrid.crossStreets[ci];
-          const sideDefs: readonly { s: number; sideSign: -1 | 1 }[] = [
-            { s: c.sMin - 1.6, sideSign: -1 },
-            { s: c.sMax + 1.6, sideSign: 1 },
-          ];
-          for (const sd of sideDefs) {
-            sampleOrlaExtendedFrameInto(fB, sd.s);
-            const csYaw = headingYawFromFrame(fB) + (sd.sideSign > 0 ? 0 : Math.PI);
-            for (let di = 0; di < crossStreetPoleD.length; di++) {
-              const dP = crossStreetPoleD[di];
-              this.dummy.position.set(
-                fB.posX + fB.rightX * dP,
-                fB.posY + 0.15,
-                fB.posZ + fB.rightZ * dP
-              );
-              this.dummy.rotation.set(0, csYaw, 0);
-              this.dummy.scale.set(1, 1, 1);
-              this.dummy.updateMatrix();
+          const csYawBase = (() => {
+            sampleOrlaExtendedFrameInto(fB, c.sCenter);
+            return headingYawFromFrame(fB);
+          })();
+          for (let di = 0; di < crossStreetPoleD.length; di++) {
+            const dP = crossStreetPoleD[di];
+            const useLeftSide = (di + ci) % 2 === 0;
+            const sP = useLeftSide ? c.sMin - 1.5 : c.sMax + 1.5;
+            const csYaw = csYawBase + (useLeftSide ? Math.PI : 0);
+            sampleOrlaExtendedFrameInto(fB, sP);
+            this.dummy.position.set(
+              fB.posX + fB.rightX * dP,
+              fB.posY + 0.15,
+              fB.posZ + fB.rightZ * dP
+            );
+            this.dummy.rotation.set(0, csYaw, 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
 
-              const pClone = csPoleProto.clone();
-              pClone.applyMatrix4(this.dummy.matrix);
-              orlaStreetPoleParts.push(pClone);
+            const pClone = csPoleProto.clone();
+            pClone.applyMatrix4(this.dummy.matrix);
+            orlaStreetPoleParts.push(pClone);
 
-              const bClone = csBulbProto.clone();
-              bClone.applyMatrix4(this.dummy.matrix);
-              orlaWarmGlowParts.push(bClone);
+            const bClone = csBulbProto.clone();
+            bClone.applyMatrix4(this.dummy.matrix);
+            orlaWarmGlowParts.push(bClone);
 
-              // Register 1:1 ground pool directly beneath cross-street luminaire overhang into intersection mouth
-              orlaPolePlacements.push({
-                wx: fB.posX + fB.rightX * dP + fB.tangentX * (-sd.sideSign * 1.6),
-                wy: fB.posY + 0.012,
-                wz: fB.posZ + fB.rightZ * dP + fB.tangentZ * (-sd.sideSign * 1.6),
-                yaw: csYaw,
-              });
-            }
+            haloPosTmp.set(0, 7.06, 1.38).applyMatrix4(this.dummy.matrix);
+            orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 0 });
+            registerWorldLight(haloPosTmp.x, haloPosTmp.z, 25.0, 0.68, 0);
+          }
+
+          // Hidden/secret Rush street warm entrance portal highlights (3 m inside barrier opening + opposite curb)
+          if (c.isSecretRushGap) {
+            sampleOrlaExtendedFrameInto(fB, c.sCenter - 1.45);
+            const entX = fB.posX + fB.rightX * 12.2;
+            const entZ = fB.posZ + fB.rightZ * 12.2;
+            registerWorldLight(entX, entZ, 26.0, 0.76, 2);
+            orlaBulbHalos.push({ pos: new THREE.Vector3(entX, fB.posY + 2.4, entZ), kind: 2 });
           }
         }
 
-        // S2-A.11b Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva) alternating lampposts at d = +105.8 m (arm +R) & +122.2 m (arm -R)
+        // S2-A.11b Parallel Ave 2 (Visconde de Pirajá / Ataulfo de Paiva) alternating lampposts
         for (let bi = 0; bi < orlaGrid.blocks.length; bi++) {
           const blk = orlaGrid.blocks[bi];
           const p0 = blk.sStart + 10.0;
           const p1 = blk.sEnd - 10.0;
           if (p1 - p0 < 6.0) continue;
-          const pCount = Math.max(2, Math.min(4, Math.floor((p1 - p0) / 28.0) + 1));
+          const pCount = Math.max(2, Math.min(4, Math.floor((p1 - p0) / RIO_SCENE_CONFIG.lighting.ave2PoleSpacingM) + 1));
           const pStep = pCount > 1 ? (p1 - p0) / (pCount - 1) : 0;
           for (let pk = 0; pk < pCount; pk++) {
             const sPole = pCount > 1 ? p0 + pk * pStep : 0.5 * (p0 + p1);
             sampleOrlaExtendedFrameInto(fB, sPole);
             const baseYaw = headingYawFromFrame(fB);
             const av2Pole = (bi + pk) % 2 === 0
-              ? { d: 105.8, poolD: 107.9, yawOff: Math.PI * 0.5 }
-              : { d: 122.2, poolD: 120.1, yawOff: -Math.PI * 0.5 };
+              ? { d: RIO_SCENE_CONFIG.orlaGrid.ave2PoleSouthD, yawOff: Math.PI * 0.5 }
+              : { d: RIO_SCENE_CONFIG.orlaGrid.ave2PoleNorthD, yawOff: -Math.PI * 0.5 };
             this.dummy.position.set(
               fB.posX + fB.rightX * av2Pole.d,
               fB.posY + 0.14,
@@ -8407,17 +8909,80 @@ export class RioWorld3D {
             bClone.applyMatrix4(this.dummy.matrix);
             orlaWarmGlowParts.push(bClone);
 
-            orlaPolePlacements.push({
-              wx: fB.posX + fB.rightX * av2Pole.poolD,
-              wy: fB.posY + 0.012,
-              wz: fB.posZ + fB.rightZ * av2Pole.poolD,
-              yaw: baseYaw,
-            });
+            haloPosTmp.set(0, 7.06, 1.38).applyMatrix4(this.dummy.matrix);
+            orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 0 });
+            registerWorldLight(haloPosTmp.x, haloPosTmp.z, 25.5, 0.72, 0);
           }
         }
 
+        // S2-A.12 18 Real Beach Floodlight Towers (y = 11.5 m, every ~108 m along outer promenade edge d = -25.4 m, skipping Canal)
+        // Merged directly into existing rioOrlaStreetPoles + rioOrlaWarmEmissiveFixtures + rioOrlaLampHalos (+0 draw calls!)
+        {
+          const floodMastShaft = new THREE.CylinderGeometry(0.08, 0.14, 11.5, 5, 1, true);
+          floodMastShaft.translate(0, 5.75, 0);
+          const floodMastCollar = new THREE.CylinderGeometry(0.22, 0.26, 0.55, 6);
+          floodMastCollar.translate(0, 0.28, 0);
+          const floodCrossBar = new THREE.BoxGeometry(0.14, 0.14, 1.65);
+          floodCrossBar.translate(-0.18, 11.45, 0);
+          const floodHoodL = new THREE.BoxGeometry(0.36, 0.28, 0.54);
+          floodHoodL.rotateZ(-0.42);
+          floodHoodL.translate(-0.34, 11.48, -0.52);
+          const floodHoodR = new THREE.BoxGeometry(0.36, 0.28, 0.54);
+          floodHoodR.rotateZ(-0.42);
+          floodHoodR.translate(-0.34, 11.48, 0.52);
+          const floodMastProto = mergeSimpleGeometriesUint16([
+            paintGeomSolidColor(floodMastShaft, 0x56606e),
+            paintGeomSolidColor(floodMastCollar, 0x727a84),
+            paintGeomSolidColor(floodCrossBar, 0x4b5563),
+            paintGeomSolidColor(floodHoodL, 0x222832),
+            paintGeomSolidColor(floodHoodR, 0x222832),
+          ]);
+
+          const floodLensL = new THREE.BoxGeometry(0.10, 0.22, 0.44);
+          floodLensL.rotateZ(-0.42);
+          floodLensL.translate(-0.50, 11.40, -0.52);
+          const floodLensR = new THREE.BoxGeometry(0.10, 0.22, 0.44);
+          floodLensR.rotateZ(-0.42);
+          floodLensR.translate(-0.50, 11.40, 0.52);
+          const floodGlowProto = mergeSimpleGeometriesUint16([
+            paintGeomSolidColor(floodLensL, RIO_LIGHT_CONFIG.floodlightColorHex),
+            paintGeomSolidColor(floodLensR, RIO_LIGHT_CONFIG.floodlightColorHex),
+          ]);
+
+          for (let sFlood = -190.0; sFlood <= 1930.0; sFlood += 112.0) {
+            if (Math.abs(sFlood - sCanal) < 34.0) continue;
+            sampleOrlaExtendedFrameInto(fB, sFlood);
+            const wx = fB.posX + fB.rightX * -25.4;
+            const wz = fB.posZ + fB.rightZ * -25.4;
+            this.dummy.position.set(wx, fB.posY + 0.08, wz);
+            this.dummy.rotation.set(0, headingYawFromFrame(fB), 0);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+
+            const fmClone = floodMastProto.clone();
+            fmClone.applyMatrix4(this.dummy.matrix);
+            orlaStreetPoleParts.push(fmClone);
+
+            const fgClone = floodGlowProto.clone();
+            fgClone.applyMatrix4(this.dummy.matrix);
+            orlaWarmGlowParts.push(fgClone);
+
+            haloPosTmp.set(-0.52, 11.40, -0.52).applyMatrix4(this.dummy.matrix);
+            orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 1 });
+            haloPosTmp.set(-0.52, 11.40, 0.52).applyMatrix4(this.dummy.matrix);
+            orlaBulbHalos.push({ pos: haloPosTmp.clone(), kind: 1 });
+
+            // Register floodlight ground illumination pool 14 m seaward onto beach sand (channel 1, radius 38 m)
+            const poolX = fB.posX + fB.rightX * -39.4;
+            const poolZ = fB.posZ + fB.rightZ * -39.4;
+            registerWorldLight(poolX, poolZ, 38.0, 0.78, 1);
+          }
+
+          floodMastProto.dispose();
+          floodGlowProto.dispose();
+        }
+
         // S2-A.11c Compact street-name signs / corner totems at Parallel Ave 2 cross-street corners
-        // Merged zero-allocation directly into rioOrlaStreetPoles + rioOrlaWarmEmissiveFixtures (0 extra draw calls!)
         {
           const totPost = new THREE.BoxGeometry(0.14, 2.75, 0.14);
           totPost.translate(0, 1.375, 0);
@@ -8467,13 +9032,17 @@ export class RioWorld3D {
 
       if (orlaStreetPoleParts.length > 0) {
         const streetPoleMat = this.trackMat(
-          new THREE.MeshLambertMaterial({
-            color: 0xffffff,
-            vertexColors: true,
-            emissive: 0x161c26,
-            emissiveIntensity: 0.22,
-            side: THREE.FrontSide,
-          })
+          applyGlobalSurfaceLightShader(
+            new THREE.MeshLambertMaterial({
+              color: 0xffffff,
+              vertexColors: true,
+              emissive: 0x161c26,
+              emissiveIntensity: 0.18,
+              side: THREE.FrontSide,
+            }),
+            'orla_street_poles',
+            { lightGain: 0.85 }
+          )
         );
         const spMesh = new THREE.Mesh(
           this.trackGeo(mergeSimpleGeometriesUint16(orlaStreetPoleParts)),
@@ -8504,24 +9073,155 @@ export class RioWorld3D {
         this.orlaNearObjects.push(wgMesh);
       }
 
-      // Emit rioOrlaLampPools strictly 1:1 from orlaPolePlacements (ZERO orphan pools!)
-      if (orlaPolePlacements.length > 0) {
-        const plInst = new THREE.InstancedMesh(poolGeom, poolMat, orlaPolePlacements.length);
-        plInst.name = 'rioOrlaLampPools';
-        plInst.renderOrder = 3;
-        for (let i = 0; i < orlaPolePlacements.length; i++) {
-          const pp = orlaPolePlacements[i];
-          this.dummy.position.set(pp.wx, pp.wy, pp.wz);
-          this.dummy.rotation.set(0, pp.yaw, 0);
+      // S2-A.12 Radial luminaire & beach floodlight halos (1 InstancedMesh billboard, pushed 0.18 m toward camera)
+      if (orlaBulbHalos.length > 0) {
+        const haloGeom = this.trackGeo(new THREE.PlaneGeometry(2.2, 2.2));
+        const haloTintData = new Float32Array(orlaBulbHalos.length * 3);
+        const haloScaleData = new Float32Array(orlaBulbHalos.length);
+        for (let i = 0; i < orlaBulbHalos.length; i++) {
+          const kind = orlaBulbHalos[i].kind;
+          if (kind === 1) {
+            // Beach floodlight #fff0d4
+            haloTintData[i * 3] = 1.0;
+            haloTintData[i * 3 + 1] = 0.89;
+            haloTintData[i * 3 + 2] = 0.72;
+            haloScaleData[i] = 1.45;
+          } else if (kind === 2) {
+            // Secret street entrance warm portal glow
+            haloTintData[i * 3] = 1.0;
+            haloTintData[i * 3 + 1] = 0.68;
+            haloTintData[i * 3 + 2] = 0.24;
+            haloScaleData[i] = 1.35;
+          } else {
+            // Street sodium amber
+            haloTintData[i * 3] = RIO_SCENE_CONFIG.lighting.lampHaloOuterLinear[0];
+            haloTintData[i * 3 + 1] = RIO_SCENE_CONFIG.lighting.lampHaloOuterLinear[1];
+            haloTintData[i * 3 + 2] = RIO_SCENE_CONFIG.lighting.lampHaloOuterLinear[2];
+            haloScaleData[i] = 1.0;
+          }
+        }
+        haloGeom.setAttribute('aHaloTint', new THREE.InstancedBufferAttribute(haloTintData, 3));
+        haloGeom.setAttribute('aHaloScale', new THREE.InstancedBufferAttribute(haloScaleData, 1));
+
+        const haloMat = this.trackMat(
+          new THREE.ShaderMaterial({
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            toneMapped: false,
+            vertexShader: `
+              attribute vec3 aHaloTint;
+              attribute float aHaloScale;
+              varying vec2 vUv;
+              varying highp float vCamDist;
+              varying mediump vec3 vHaloTint;
+              void main() {
+                vUv = uv;
+                vHaloTint = aHaloTint;
+                highp vec4 localCenter = vec4(0.0, 0.0, 0.0, 1.0);
+                #ifdef USE_INSTANCING
+                  localCenter = instanceMatrix * localCenter;
+                #endif
+                highp vec3 centerW = (modelMatrix * localCenter).xyz;
+                highp vec3 toCam = normalize(cameraPosition - centerW);
+                centerW += toCam * 0.18;
+                mediump vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+                mediump vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+                highp vec3 worldPos = centerW + (camRight * position.x + camUp * position.y) * aHaloScale;
+                vCamDist = length(cameraPosition - centerW);
+                gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+              }
+            `,
+            fragmentShader: `
+              varying vec2 vUv;
+              varying highp float vCamDist;
+              varying mediump vec3 vHaloTint;
+              void main() {
+                mediump vec2 uvc = (vUv - 0.5) * 2.0;
+                mediump float r = length(uvc);
+                mediump float r2 = dot(uvc, uvc);
+                mediump float edgeMask = smoothstep(1.0, 0.55, r);
+                mediump vec3 col = ${formatGlslVec3(RIO_SCENE_CONFIG.lighting.lampHaloCoreLinear, 2)} * exp(-r2 * 18.0) + vHaloTint * exp(-r2 * 4.2) * 0.58;
+                mediump float distFade = smoothstep(2.0, 8.0, float(vCamDist)) * smoothstep(280.0, 160.0, float(vCamDist));
+                gl_FragColor = vec4(col * edgeMask * distFade * 0.85, 1.0);
+              }
+            `,
+          })
+        );
+        const haloInst = new THREE.InstancedMesh(haloGeom, haloMat, orlaBulbHalos.length);
+        haloInst.name = 'rioOrlaLampHalos';
+        haloInst.renderOrder = 5;
+        for (let i = 0; i < orlaBulbHalos.length; i++) {
+          const hp = orlaBulbHalos[i].pos;
+          this.dummy.position.set(hp.x, hp.y, hp.z);
+          this.dummy.rotation.set(0, 0, 0);
           this.dummy.scale.set(1, 1, 1);
           this.dummy.updateMatrix();
-          plInst.setMatrixAt(i, this.dummy.matrix);
+          haloInst.setMatrixAt(i, this.dummy.matrix);
         }
-        plInst.instanceMatrix.needsUpdate = true;
-        plInst.computeBoundingSphere();
-        plInst.frustumCulled = true;
-        this.group.add(plInst);
-        this.orlaNearObjects.push(plInst);
+        haloInst.instanceMatrix.needsUpdate = true;
+        haloInst.computeBoundingSphere();
+        haloInst.frustumCulled = true;
+        this.group.add(haloInst);
+        this.orlaNearObjects.push(haloInst);
+      }
+
+      // S2-A.11h Warm Amber-Gold Vertical Fresnel Light Cones synced 1:1 from y = 7.55 m down to y = 0.60 m
+      if (orlaLampConeMats.length > 0) {
+        const coneGeom = this.trackGeo(new THREE.CylinderGeometry(0.18, 2.35, CONE_HEIGHT_M, 10, 1, true));
+        coneGeom.translate(0, -CONE_HEIGHT_M * 0.5, 0);
+        const coneMat = this.trackMat(
+          new THREE.ShaderMaterial({
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            side: THREE.FrontSide,
+            toneMapped: false,
+            vertexShader: `
+              varying vec2 vUv;
+              varying mediump vec3 vNormalView;
+              varying highp vec3 vViewPos;
+              void main() {
+                vUv = uv;
+                vec4 localPos = vec4(position, 1.0);
+                vec3 localNormal = normal;
+                #ifdef USE_INSTANCING
+                  localPos = instanceMatrix * localPos;
+                  localNormal = mat3(instanceMatrix) * localNormal;
+                #endif
+                vec4 mvPosition = modelViewMatrix * localPos;
+                vViewPos = mvPosition.xyz;
+                vNormalView = normalize(normalMatrix * localNormal);
+                gl_Position = projectionMatrix * mvPosition;
+              }
+            `,
+            fragmentShader: `
+              varying vec2 vUv;
+              varying mediump vec3 vNormalView;
+              varying highp vec3 vViewPos;
+              void main() {
+                mediump float edgeSoft = pow(clamp(abs(dot(normalize(vNormalView), normalize(-vec3(vViewPos)))), 0.0, 1.0), 2.2);
+                mediump float axial = smoothstep(1.0, 0.88, vUv.y) * pow(max(vUv.y, 0.0), 1.35);
+                mediump float camDist = float(length(vViewPos));
+                mediump float distFade = smoothstep(3.5, 13.0, camDist) * smoothstep(135.0, 85.0, camDist);
+                mediump float alpha = clamp(edgeSoft * axial * distFade * 0.26, 0.0, 0.30);
+                gl_FragColor = vec4(${formatGlslVec3(RIO_SCENE_CONFIG.lighting.lampConeLinear, 2)}, alpha);
+              }
+            `,
+          })
+        );
+        const coneInst = new THREE.InstancedMesh(coneGeom, coneMat, orlaLampConeMats.length);
+        coneInst.name = 'rioOrlaLampCones';
+        coneInst.renderOrder = 4;
+        for (let i = 0; i < orlaLampConeMats.length; i++) {
+          coneInst.setMatrixAt(i, orlaLampConeMats[i]);
+        }
+        coneInst.instanceMatrix.needsUpdate = true;
+        coneInst.computeBoundingSphere();
+        coneInst.frustumCulled = true;
+        this.group.add(coneInst);
+        this.orlaNearObjects.push(coneInst);
       }
 
       // S2-A.11d 4 Electronic Speed Enforcement Radars (60 km/h) strictly at orlaGrid.radarStationsS (+1 draw call max!)
@@ -8780,18 +9480,21 @@ export class RioWorld3D {
       rangeGeom.computeBoundingSphere();
 
       const rangeMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          vertexColors: true,
-          roughness: 0.92,
-          metalness: 0.0,
-          envMapIntensity: 0.22,
-          emissive: 0x141a1d,
-          emissiveIntensity: 0.35,
-          flatShading: false,
-          side: THREE.FrontSide,
-          fog: true,
-        })
+        applyRioHeightFogShader(
+          new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            roughness: 0.92,
+            metalness: 0.0,
+            envMapIntensity: 0.22,
+            emissive: 0x141a1d,
+            emissiveIntensity: 0.30,
+            flatShading: false,
+            side: THREE.FrontSide,
+            fog: true,
+          }),
+          'zona_sul_range'
+        )
       );
 
       const rangeMesh = new THREE.Mesh(this.trackGeo(rangeGeom), rangeMat);
@@ -8813,15 +9516,18 @@ export class RioWorld3D {
 
       const cristoGeom = this.trackGeo(mergeSimpleGeometriesUint16(cristoParts));
       const cristoMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xd8d4ca,
-          emissive: 0xfff2d6,
-          emissiveIntensity: 0.72,
-          roughness: 0.72,
-          metalness: 0.0,
-          side: THREE.FrontSide,
-          fog: true,
-        })
+        applyRioHeightFogShader(
+          new THREE.MeshStandardMaterial({
+            color: 0xd8d4ca,
+            emissive: 0xfff2d6,
+            emissiveIntensity: 0.72,
+            roughness: 0.72,
+            metalness: 0.0,
+            side: THREE.FrontSide,
+            fog: true,
+          }),
+          'cristo_redentor'
+        )
       );
       const cristoMesh = new THREE.Mesh(cristoGeom, cristoMat);
       cristoMesh.name = 'rioCorcovadoCristoRedentor';
@@ -8848,9 +9554,10 @@ export class RioWorld3D {
       { name: 'PedreiraSaoConrado', s0: B.niemeyerPedreiraStart, s1: B.joaAcessoStart },
       { name: 'JoaBarra', s0: B.joaAcessoStart, s1: RIO_SPRINT_MAX_S - 40 },
     ];
+    // Consolidate all post-Orla street lamp poles & bulbs into 2 InstancedMeshes (-4 draw calls!)
+    const postOrlaLampMats: THREE.Matrix4[] = [];
     for (const lb of lampBands) {
-      const mats: THREE.Matrix4[] = [];
-      for (let s = lb.s0; s <= lb.s1; s += 46) {
+      for (let s = lb.s0; s <= lb.s1; s += 42) {
         if (isInTunnel(s, 16)) continue;
         sampleRioSplineInto(fB, s);
         getRoadLateralBoundsInto(bndScratch, s);
@@ -8869,50 +9576,75 @@ export class RioWorld3D {
         this.dummy.rotation.set(0, yaw, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        mats.push(this.dummy.matrix.clone());
-      }
-      if (mats.length > 0) {
-        const pInst = new THREE.InstancedMesh(lampPoleGeom, lampPoleMat, mats.length);
-        pInst.name = `rioLampPoles_${lb.name}`;
-        const gInst = new THREE.InstancedMesh(lampBulbGeom, this.lampGlowMat, mats.length);
-        gInst.name = `rioLampBulbs_${lb.name}`;
-        for (let i = 0; i < mats.length; i++) {
-          pInst.setMatrixAt(i, mats[i]);
-          gInst.setMatrixAt(i, mats[i]);
-        }
-        pInst.instanceMatrix.needsUpdate = true;
-        gInst.instanceMatrix.needsUpdate = true;
-        pInst.computeBoundingSphere();
-        gInst.computeBoundingSphere();
-        pInst.frustumCulled = true;
-        gInst.frustumCulled = true;
-        this.group.add(pInst, gInst);
+        postOrlaLampMats.push(this.dummy.matrix.clone());
+
+        // Register post-Orla road emitter in global uWorldLightMap (offset slightly inward over roadway)
+        const lightLat = side < 0 ? bndScratch.left + 0.6 : bndScratch.right - 0.6;
+        registerWorldLight(
+          fB.posX + fB.rightX * lightLat,
+          fB.posZ + fB.rightZ * lightLat,
+          34.0,
+          0.72,
+          0
+        );
       }
     }
+    if (postOrlaLampMats.length > 0) {
+      const pInst = new THREE.InstancedMesh(lampPoleGeom, lampPoleMat, postOrlaLampMats.length);
+      pInst.name = 'rioLampPoles_PostOrla';
+      const gInst = new THREE.InstancedMesh(lampBulbGeom, this.lampGlowMat, postOrlaLampMats.length);
+      gInst.name = 'rioLampBulbs_PostOrla';
+      for (let i = 0; i < postOrlaLampMats.length; i++) {
+        pInst.setMatrixAt(i, postOrlaLampMats[i]);
+        gInst.setMatrixAt(i, postOrlaLampMats[i]);
+      }
+      pInst.instanceMatrix.needsUpdate = true;
+      gInst.instanceMatrix.needsUpdate = true;
+      pInst.computeBoundingSphere();
+      gInst.computeBoundingSphere();
+      pInst.frustumCulled = true;
+      gInst.frustumCulled = true;
+      this.group.add(pInst, gInst);
+    }
+
+    // Bake global 1024x1024 RGBA8 2D world lightmap covering Orla + Ave 2 + Cross-Streets + Secret Streets + Mirante + Niemeyer + Sao Conrado + Joa + Barra
+    bakeWorldLightMap(
+      RIO_LIGHT_CONFIG.worldBoundsMinX,
+      RIO_LIGHT_CONFIG.worldBoundsMaxX,
+      RIO_LIGHT_CONFIG.worldBoundsMinZ,
+      RIO_LIGHT_CONFIG.worldBoundsMaxZ
+    );
 
     // S2-A.7 WELDED CONTINUOUS COASTAL PALMS (EXCLUSIVELY on central median d = -6.65 m in Orla — ZERO on beach promenade!)
     // - 1 single continuous welded trunk (7 rings x 6 sides = 72 tris, Uint16Array, FrontSide CCW):
     //   yBot = -0.35 m -> yTop = 8.40 m, radius 0.24 -> 0.14 m, single smooth arc offsetX(t) = 0.45 * t * t!
-    // - 6 arched drooping fronds (2 segments each = 24 tris/crown) anchored at EXACT (0.45, 8.40, 0) => 0.000 m gap!
+    //    10 parabolic V-section fronds (4 upper + 6 lower, 4 segments/frond, n.y >= 0.30, alphaTest = 0, vertexColors!)
     const palmTrunkMat = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        color: 0xffffff,
-        vertexColors: true,
-        emissive: 0x1e1b17,
-        emissiveIntensity: 0.18,
-        side: THREE.FrontSide,
-      })
+      applyGlobalSurfaceLightShader(
+        new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          emissive: 0x1e1b17,
+          emissiveIntensity: 0.16,
+          side: THREE.FrontSide,
+        }),
+        'orla_palm_trunks',
+        { lightGain: 0.90 }
+      )
     );
     const palmFrondMat = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        map: palmFrondAlphaTex,
-        color: 0xffffff,
-        alphaTest: 0.55,
-        transparent: false,
-        emissive: 0x061009,
-        emissiveIntensity: 0.14,
-        side: THREE.DoubleSide,
-      })
+      applyOrlaWindFoliageShader(
+        new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          alphaTest: 0,
+          transparent: false,
+          emissive: 0x0b160d,
+          emissiveIntensity: 0.22,
+          side: THREE.DoubleSide,
+        }),
+        'palm'
+      )
     );
 
     const PALM_Y_BOT = -0.35;
@@ -8924,46 +9656,83 @@ export class RioWorld3D {
       const y = PALM_Y_BOT + (PALM_Y_TOP - PALM_Y_BOT) * t;
       const r = 0.24 + (0.14 - 0.24) * t;
       const ox = PALM_TOP_X * t * t;
-      // Natural warm gray-beige Carioca palm bark (#736b60) with subtle alternating ring banding (NEVER black!)
-      const barkHex = i === 0 ? 0x625b51 : i % 2 === 1 ? 0x7a7266 : 0x6c645a;
+      // Ringed Carioca palm bark (#594e43..#6b5f52)
+      const barkHex = i === 0 ? 0x52483e : i % 2 === 1 ? 0x6b5f52 : 0x594e43;
       palmRings.push({ cx: ox, cy: y, cz: 0, r, colorHex: barkHex });
     }
     const palmTrunkGeom = this.trackGeo(buildContinuousTubeUint16(palmRings, 6));
 
-    // 6 organically arched drooping fronds (2 vertical segments each -> 4 tris/frond x 6 = 24 tris/crown!)
-    // Origin strictly at exact trunk summit (PALM_TOP_X, PALM_Y_TOP, 0) = (0.45, 8.40, 0) -> 0.000 m gap!
-    const makeArchedPalmFrondCard = (azimuth: number, isUpper: boolean): THREE.BufferGeometry => {
-      const len = isUpper ? 3.25 : 3.55;
-      const width = isUpper ? 1.55 : 1.72;
-      const g = new THREE.PlaneGeometry(width, len, 1, 2); // 2 lengthwise segments = 4 tris
-      const p = g.getAttribute('position');
-      for (let vi = 0; vi < p.count; vi++) {
-        const t = (p.getY(vi) + len * 0.5) / len; // 0 = bud at trunk summit, 0.5 = mid arch, 1 = tip
-        const radial = t * len;
+    // S2-A.11e 10 parabolic V-section arched fronds (4 upper raised + 6 lower drooping, 4 longitudinal segments each, zero alphaTest!)
+    const makeParabolicPalmFrond = (azimuth: number, isUpper: boolean, lenVar: number): THREE.BufferGeometry => {
+      const len = (isUpper ? 3.45 : 3.80) + lenVar;
+      const segs = 4;
+      const pos: number[] = [];
+      const norm: number[] = [];
+      const col: number[] = [];
+      const idx: number[] = [];
+      const cBase = new THREE.Color(0x17311e);
+      const cMid = new THREE.Color(0x2d5235);
+      const cTip = new THREE.Color(0x385a3a);
+      const cTmp = new THREE.Color();
+      const cosA = Math.cos(azimuth);
+      const sinA = Math.sin(azimuth);
+
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const z = t * len;
         const archY = isUpper
-          ? t < 0.25
-            ? 0.0
-            : t < 0.75
-              ? 0.62
-              : -0.45
-          : t < 0.25
-            ? 0.0
-            : t < 0.75
-              ? 0.42
-              : -0.78; // lowest local tip = 8.40 - 0.78 = 7.62 m -> world >= 7.43 m >= 7.2 m!
-        p.setY(vi, archY);
-        p.setZ(vi, radial);
+          ? 1.90 * t - 2.10 * t * t
+          : 1.45 * t - 2.35 * t * t; // lowest tip: 8.40 - 0.90 = 7.50 m >= 7.2 m!
+        const halfW = Math.sin(Math.pow(t, 0.72) * Math.PI * 0.92) * (isUpper ? 0.56 : 0.64) + 0.04;
+        const vDrop = 0.14 * (1.0 - t * 0.4);
+        cTmp.copy(t < 0.5 ? cBase.clone().lerp(cMid, t * 2.0) : cMid.clone().lerp(cTip, (t - 0.5) * 2.0));
+
+        // 3 verts per station: Left (-halfW), SpineCenter (0), Right (+halfW)
+        const pts: readonly [number, number, number][] = [
+          [-halfW, archY - vDrop, z],
+          [0, archY, z],
+          [halfW, archY - vDrop, z],
+        ];
+        for (let k = 0; k < 3; k++) {
+          const [lx, ly, lz] = pts[k];
+          pos.push(PALM_TOP_X + lx * cosA + lz * sinA, PALM_Y_TOP + ly, -lx * sinA + lz * cosA);
+          // Upward-biased normal (n.y >= 0.30)
+          const tiltX = k === 0 ? -0.26 : k === 2 ? 0.26 : 0.0;
+          let nx = tiltX * cosA;
+          let ny = 0.96;
+          let nz = -tiltX * sinA;
+          const nLen = Math.hypot(nx, ny, nz);
+          nx /= nLen;
+          ny = Math.max(0.30, ny / nLen);
+          nz /= nLen;
+          norm.push(nx, ny, nz);
+          col.push(cTmp.r, cTmp.g, cTmp.b);
+        }
+        if (i < segs) {
+          const b0 = i * 3;
+          const b1 = (i + 1) * 3;
+          // Left V-half (+Y CCW): (L0, L1, C0), (C0, L1, C1)
+          idx.push(b0, b1, b0 + 1, b0 + 1, b1, b1 + 1);
+          // Right V-half (+Y CCW): (C0, C1, R0), (R0, C1, R1)
+          idx.push(b0 + 1, b1 + 1, b0 + 2, b0 + 2, b1 + 1, b1 + 2);
+        }
       }
-      g.rotateY(azimuth);
-      g.translate(PALM_TOP_X, PALM_Y_TOP, 0);
-      g.computeVertexNormals();
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(new THREE.Uint16BufferAttribute(idx, 1));
       return g;
     };
 
     const palmFrondParts: THREE.BufferGeometry[] = [];
+    for (let k = 0; k < 4; k++) {
+      const ang = (k / 4) * Math.PI * 2 + 0.32;
+      palmFrondParts.push(makeParabolicPalmFrond(ang, true, (k % 2) * 0.16));
+    }
     for (let k = 0; k < 6; k++) {
-      const ang = (k / 6) * Math.PI * 2 + (k % 2 === 0 ? 0.14 : -0.10);
-      palmFrondParts.push(makeArchedPalmFrondCard(ang, k % 2 === 0));
+      const ang = (k / 6) * Math.PI * 2 + 0.08;
+      palmFrondParts.push(makeParabolicPalmFrond(ang, false, ((k % 3) - 1) * 0.12));
     }
     const palmFrondGeom = this.trackGeo(mergeSimpleGeometriesUint16(palmFrondParts));
 
@@ -9062,7 +9831,6 @@ export class RioWorld3D {
     const dynamicNodes = new Set<THREE.Object3D>([
       this.group,
       this.skyCloudDome,
-      this.skyCloudRingGroup,
     ]);
     this.group.traverse((obj) => {
       obj.castShadow = false;
@@ -9129,27 +9897,15 @@ export class RioWorld3D {
     // 0. Macro-sector distance culling (ZERO allocations — pure boolean .visible toggle!)
     this.applySectorCulling(distanceMeters, false);
 
-    // 1. Track camera/player XZ on skyCloudDome & skyCloudRingGroup (ZERO allocations)
+    // 1. Track camera/player XZ on skyCloudDome (ZERO allocations)
     sampleRioSplineInto(this.updateFrameScratch, clampRioSprintS(distanceMeters));
     this.skyCloudDome.position.set(this.updateFrameScratch.posX, -140, this.updateFrameScratch.posZ);
-    this.skyCloudRingGroup.position.set(this.updateFrameScratch.posX, 0, this.updateFrameScratch.posZ);
 
-    // 2. Subtle animated nocturnal ocean wave shimmer (ZERO allocations)
-    const waveOffX = (elapsedSec * 0.012) % 1;
-    const waveOffY = (elapsedSec * 0.008) % 1;
-    this.oceanTex.offset.set(waveOffX, waveOffY);
-    this.oceanBumpTex.offset.set(waveOffX, waveOffY);
-    this.oceanMat.color.setHex(0xffffff);
-    this.oceanMat.emissive.setHex(0x050e1c);
-    this.oceanMat.emissiveIntensity = 0.06 + 0.01 * Math.sin(elapsedSec * 1.4);
+    // 2. Subtle animated nocturnal ocean & global shader clock (ZERO allocations)
+    rioGlobalLightUniforms.uTime.value = elapsedSec;
+    this.oceanMat.emissiveIntensity = 0.02 + 0.005 * Math.sin(elapsedSec * 1.4);
 
-    // 3. Slow nocturnal cloud drift (ZERO allocations)
-    this.skyCloudTex.offset.set((elapsedSec * 0.0022) % 1, (elapsedSec * 0.0006) % 1);
-    this.skyCloudRingGroup.rotation.y = elapsedSec * 0.0018;
-    this.skyCloudMat.color.setHex(0x2e4266);
-    this.skyCloudBankMat.color.setHex(0x26395c);
-
-    // 4. Street & Rioluz LED 4500K-5000K luminaires (ZERO allocations)
+    // 3. Street & Rioluz LED 4500K-5000K luminaires (ZERO allocations)
     this.lampGlowMat.emissiveIntensity = 1.25;
     this.tunnelLedMat.emissiveIntensity = 1.6;
   }

@@ -8,8 +8,10 @@ import {
   Trash2,
   Maximize2,
   Minimize2,
+  Activity,
 } from 'lucide-react';
 import { RadioStateSnapshot } from '../game/audio';
+import { getActiveRioRenderer, type RioDebugTelemetry } from '../game/renderer3d';
 import { RIO_SPRINT_LENGTH_KM } from '../game/rioCircuit';
 import { formatTimeAttackClock } from '../game/timeAttack';
 import { HudSnapshot } from '../game/types';
@@ -226,6 +228,8 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const topBarClusterRef = useRef<HTMLDivElement | null>(null);
   const [internalRadioPanelOpen, setInternalRadioPanelOpen] = useState(false);
+  const [debugTelemetryOpen, setDebugTelemetryOpen] = useState(false);
+  const [debugSnap, setDebugSnap] = useState<RioDebugTelemetry | null>(null);
   const isRadioPanelControlled = controlledRadioPanelOpen !== undefined;
   const radioPanelOpen = isRadioPanelControlled ? controlledRadioPanelOpen : internalRadioPanelOpen;
   const setRadioPanelOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -250,6 +254,31 @@ export const GameHud: React.FC<GameHudProps> = ({
       onRadioPanelOpenChange?.(false);
     };
   }, [onRadioPanelOpenChange]);
+
+  useEffect(() => {
+    if (!debugTelemetryOpen) {
+      return;
+    }
+    const readSnapshot = () => {
+      const r = getActiveRioRenderer();
+      if (!r) return;
+      const t = r.getDebugTelemetry();
+      setDebugSnap({
+        frameMs: t.frameMs,
+        fps: t.fps,
+        drawCalls: t.drawCalls,
+        triangles: t.triangles,
+        carS: t.carS,
+        carD: t.carD,
+        brake: t.brake,
+        nitro: t.nitro,
+        speedKmh: t.speedKmh,
+      });
+    };
+    readSnapshot();
+    const timerId = window.setInterval(readSnapshot, 250);
+    return () => window.clearInterval(timerId);
+  }, [debugTelemetryOpen]);
   useEffect(() => {
     if (!onTopHudHeightChange) return;
     if (centerWarningsOnly) {
@@ -338,8 +367,30 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* TOPO DIREITA: Botões de Música, Tela Cheia e Pause */}
+          {/* TOPO DIREITA: Botões de Telemetria DBG, Música, Tela Cheia e Pause */}
           <div className="flex items-center justify-end gap-1.5">
+            {/* Botão Telemetria DBG */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-dbg-button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setDebugTelemetryOpen((prev) => !prev);
+              }}
+              aria-pressed={debugTelemetryOpen}
+              aria-label={debugTelemetryOpen ? 'Ocultar telemetria DBG' : 'Mostrar telemetria DBG'}
+              title="Telemetria WebGL2 (DBG)"
+              className={`pointer-events-auto cursor-pointer flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 font-arcade text-[9.5px] font-black tracking-wider transition-colors active:scale-95 shadow-sm ${
+                debugTelemetryOpen
+                  ? 'bg-cyan-400 border-black text-black'
+                  : 'bg-[#0B0F14]/88 border-white/15 text-cyan-300/90 hover:bg-slate-900 hover:text-white'
+              }`}
+            >
+              <Activity className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>DBG</span>
+            </button>
+
             {/* Botão Música / Rádio */}
             <button
               type="button"
@@ -411,6 +462,57 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Overlay compacto de Telemetria DBG (atualizado <= 4 Hz apenas quando visível; 0 ms quando oculto) */}
+      {debugTelemetryOpen && debugSnap && (
+        <div
+          data-testid="hud-dbg-overlay"
+          className={`pointer-events-none absolute top-[50px] left-2.5 sm:left-4 z-[34] rounded-lg bg-[#080B10]/90 border px-2.5 py-1.5 shadow-md backdrop-blur-sm font-mono text-[10px] leading-tight tabular-nums ${
+            debugSnap.frameMs > 22
+              ? 'border-rose-500/75 text-rose-200'
+              : debugSnap.frameMs > 16.7
+                ? 'border-amber-400/70 text-amber-200'
+                : 'border-emerald-400/45 text-slate-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 whitespace-nowrap">
+            <span
+              className={`font-bold ${
+                debugSnap.frameMs > 22
+                  ? 'text-rose-400'
+                  : debugSnap.frameMs > 16.7
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
+              }`}
+            >
+              {debugSnap.frameMs.toFixed(1)} ms ({Math.round(debugSnap.fps)} FPS)
+            </span>
+            <span className="text-white/25">|</span>
+            <span
+              className={
+                debugSnap.drawCalls > 145 ? 'font-bold text-amber-300' : 'text-cyan-200'
+              }
+            >
+              DRAW {debugSnap.drawCalls}
+            </span>
+            <span className="text-white/25">|</span>
+            <span className="text-slate-300">
+              TRIS {debugSnap.triangles.toLocaleString('en-US')}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center gap-2 whitespace-nowrap text-[9.5px] text-slate-300">
+            <span>S {debugSnap.carS.toFixed(1)}m</span>
+            <span>D {debugSnap.carD.toFixed(2)}m</span>
+            <span>{Math.round(debugSnap.speedKmh)} KM/H</span>
+            <span className={debugSnap.brake ? 'font-bold text-rose-400' : 'text-slate-500'}>
+              BRK:{debugSnap.brake ? 'ON' : 'OFF'}
+            </span>
+            <span className={debugSnap.nitro ? 'font-bold text-cyan-300' : 'text-slate-500'}>
+              NOS:{debugSnap.nitro ? 'ON' : 'OFF'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Painel suspenso da Rádio centralizado na tela mobile (9:16) sem cortes nas bordas */}
       {radioPanelOpen && (
