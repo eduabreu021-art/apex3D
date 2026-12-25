@@ -1,10 +1,8 @@
 import * as THREE from 'three';
 import { HorizonSkyPalette } from './artDirection';
-import {
-  BuiltCarModel,
-  createCarToonGradientTexture,
-  createStylizedCarModel,
-} from './carModels';
+import { createCarToonGradientTexture } from './carModels';
+import { CAR_BLUEPRINTS_BR } from './carBlueprintsBR';
+import { buildCadCar3D, type CadCarRig3D } from './carCadBuilder3d';
 import { PlayableVehicleId } from './playableCars';
 import { AnyTrackId, GamePhase } from './types';
 import { StagePalette } from './visualTransition';
@@ -847,7 +845,6 @@ export class CelShadedRenderer3D {
 
   // Shared cel-shading assets (zero allocation per frame)
   private readonly toonGradient: THREE.DataTexture;
-  private readonly playerGlbInkOutlineMat: THREE.MeshBasicMaterial;
   private mangaSpeedLinesOverlay: HTMLDivElement | null = null;
   private lastMangaSpeedOpacity = -1;
   private mangaSpeedPulseFrame = 0;
@@ -989,25 +986,21 @@ export class CelShadedRenderer3D {
   private wallGrindSparkAccum = 0;
   private vfxPrngState = 1337;
 
-  // Player 3D car rig powered by instant procedural stylized car factory (carModels.ts)
+  // Player 3D CAD car rig powered by tire-first hard-surface engine (carCadBuilder3d.ts — #1 VW Gol GTI 1993)
   private readonly playerRoot: THREE.Group;
   private readonly chassisGroup: THREE.Group;
-  private readonly playerProceduralGroup: THREE.Group;
   private readonly playerGlbGroup: THREE.Group;
   private readonly playerGlbWheelsGroup: THREE.Group;
   private readonly playerGlbFrontSteerPivots: THREE.Group[] = [];
   private readonly playerGlbWheelSpinPivots: THREE.Group[] = [];
-  private playerGlbWheelRadius = 0.36;
-  private playerGlbRearHalfTrack = 0.96;
-  private playerGlbRearAxleZ = 1.26;
-  private activeBuiltCar: BuiltCarModel | null = null;
+  private playerGlbWheelRadius = CAR_BLUEPRINTS_BR.gol_gti_1993.Rw;
+  private playerGlbRearHalfTrack = CAR_BLUEPRINTS_BR.gol_gti_1993.TrR * 0.5;
+  private playerGlbRearAxleZ = 1.2485;
+  private activeBuiltCar: CadCarRig3D | null = null;
   private hasPlayerGlb = false;
   private activePlayerVehicleId: PlayableVehicleId = 'torino';
   private playerModelSettled = true;
   private playerModelReadyPromise: Promise<void> = Promise.resolve();
-  private readonly playerWheelSteerRoots: THREE.Group[] = [];
-  private readonly playerPaintMat: THREE.MeshToonMaterial;
-  private readonly playerTaillightMat: THREE.MeshBasicMaterial;
   private readonly playerBrakeHaloMat: THREE.MeshBasicMaterial;
   private readonly playerBrakeHaloMesh: THREE.Mesh;
   private readonly playerNitroGroup: THREE.Group;
@@ -1021,12 +1014,10 @@ export class CelShadedRenderer3D {
   private readonly playerBackfireGlowMeshes: THREE.Mesh[] = [];
   private lastPlayerGear = 1;
   private localBackfireTimer = 0;
-  private readonly playerWheels: THREE.Group[] = [];
-  private readonly playerFrontSteerPivots: THREE.Group[] = [];
   private readonly playerShadowMesh: THREE.Mesh;
   private readonly playerShadowMat: THREE.MeshBasicMaterial;
-  private playerShadowBaseW = 2.15;
-  private playerShadowBaseL = 4.45;
+  private playerShadowBaseW = 1.95;
+  private playerShadowBaseL = 4.30;
   private readonly playerWheelShadowMat: THREE.MeshBasicMaterial;
   private readonly playerWheelShadowMeshes: THREE.Mesh[] = [];
   private readonly playerWheelShadowSpecs: Array<{ x: number; z: number; w: number; l: number }> = [
@@ -1237,9 +1228,8 @@ export class CelShadedRenderer3D {
     this.camera.position.set(3.6, 1.92, -4.6);
     this.camera.lookAt(0, 0.78, 0);
 
-    // Shared cel-shading textures & base materials (polygonOffset prevents outline z-fighting)
+    // Shared cel-shading textures & base materials
     this.toonGradient = createToonGradientTexture();
-    this.playerGlbInkOutlineMat = this.trackMat(createInkOutlineMaterial(false, 0.015));
     this.shadowTex = createContactShadowTexture();
     this.neonUnderglowTex = createNeonUnderglowTexture();
     // Single reusable procedural radial gradient texture for taillight flares & glow halos
@@ -1453,30 +1443,12 @@ export class CelShadedRenderer3D {
     // Build Auto Modellista 3D Player Car container (GLB-only; red procedural fallback permanently removed)
     this.playerRoot = new THREE.Group();
     this.chassisGroup = new THREE.Group();
-    this.playerProceduralGroup = new THREE.Group();
-    this.playerProceduralGroup.visible = false;
     this.playerGlbGroup = new THREE.Group();
     this.playerGlbGroup.visible = false;
     this.playerGlbWheelsGroup = new THREE.Group();
     this.playerGlbWheelsGroup.visible = false;
     this.chassisGroup.add(this.playerGlbGroup);
     this.playerRoot.add(this.chassisGroup, this.playerGlbWheelsGroup);
-
-    this.playerPaintMat = this.applyVehicleRimShader(
-      this.trackMat(
-        new THREE.MeshToonMaterial({
-          color: 0xe11d2a,
-          gradientMap: this.toonGradient,
-          fog: false,
-        })
-      )
-    );
-    this.playerTaillightMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xb91c1c,
-        fog: false,
-      })
-    );
     this.playerBrakeHaloMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: this.lampHaloTex,
@@ -1881,28 +1853,28 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     if (this.disposed) return false;
 
     const prevBuilt = this.activeBuiltCar;
-    let built: BuiltCarModel | null = null;
+    // Map showroom selection slots to the 3 official catalog colors of #1 VW Gol GTI 1993
+    // Default ('torino') = 0 (Amarelo Sunny #E5C100), alternating Vermelho Colorado (#B21E24) & Cinza Spectrus (#5F666D)
+    const colorIndexMap: Record<PlayableVehicleId, number> = {
+      torino: 0,
+      vulcan: 1,
+      blackbird: 2,
+      champs: 0,
+      chrono: 1,
+      shadow: 2,
+    };
+    const colorIndex = colorIndexMap[vehicleId] ?? 0;
+    const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+
+    let built: CadCarRig3D | null = null;
     try {
-      built = createStylizedCarModel(
-        vehicleId,
-        this.toonGradient,
-        this.playerGlbInkOutlineMat
-      );
+      built = buildCadCar3D(CAR_BLUEPRINTS_BR.gol_gti_1993, {
+        colorIndex,
+        maxAnisotropy: maxAniso,
+      });
     } catch (err) {
-      console.error(`[renderer3d] Failed to build vehicle "${vehicleId}":`, err);
-      if (!prevBuilt && vehicleId !== 'torino') {
-        try {
-          built = createStylizedCarModel(
-            'torino',
-            this.toonGradient,
-            this.playerGlbInkOutlineMat
-          );
-          this.activePlayerVehicleId = 'torino';
-        } catch (fallbackErr) {
-          console.error('[renderer3d] Fallback vehicle build failed:', fallbackErr);
-          built = null;
-        }
-      }
+      console.error(`[renderer3d] Failed to build CAD Gol GTI 1993:`, err);
+      built = null;
     }
 
     if (!built) {
@@ -1912,10 +1884,9 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       return false;
     }
 
+    // Strict WebGL2 cleanup order: detach previous car from scene graph BEFORE calling .dispose()
     this.playerGlbGroup.clear();
     this.playerGlbWheelsGroup.clear();
-    this.playerProceduralGroup.clear();
-    this.playerProceduralGroup.visible = false;
 
     if (prevBuilt) {
       prevBuilt.dispose();
@@ -2594,8 +2565,6 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
   // ==================== PLAYER 3D NITRO EXHAUST FLAME RIG (BLUE / ORANGE) ====================
 
   private buildPlayerCarModel(): void {
-    this.playerProceduralGroup.clear();
-    this.playerProceduralGroup.visible = false;
     this.playerBrakeHaloMesh.visible = false;
     this.playerBrakeHaloMat.opacity = 0;
 
@@ -3037,7 +3006,6 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     // Strict WebGL2 cleanup order: detach meshes/groups from Scene graph FIRST, then .dispose() GPU resources
     this.playerGlbGroup.clear();
     this.playerGlbWheelsGroup.clear();
-    this.playerProceduralGroup.clear();
     this.camera.remove(this.speedLinesGroup);
     this.raceWorldGroup.remove(this.rioWorld.group);
     this.raceWorldGroup.clear();
@@ -3159,7 +3127,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
   public setInspectAuditOverrides(overrides: Partial<InspectAuditOverrides>): void {
     if (!this.inspectModeActive) return;
     if (typeof overrides.steerRad === 'number' && Number.isFinite(overrides.steerRad)) {
-      this.inspectSteerRad = THREE.MathUtils.clamp(overrides.steerRad, -0.56, 0.56);
+      const maxSteerRad = THREE.MathUtils.degToRad(28);
+      this.inspectSteerRad = THREE.MathUtils.clamp(overrides.steerRad, -maxSteerRad, maxSteerRad);
     }
     if (typeof overrides.brake === 'boolean') {
       this.inspectBrakeActive = overrides.brake;
@@ -3411,17 +3380,6 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
     if (p.carColorHex && p.carColorHex !== this.lastPlayerPaintHex) {
       this.lastPlayerPaintHex = p.carColorHex;
-      if (
-        p.carColorHex === '#ef4444' ||
-        p.carColorHex === '#EF4444' ||
-        p.carColorHex === '#dc2626' ||
-        p.carColorHex === '#E11D2A' ||
-        p.carColorHex === '#e11d2a'
-      ) {
-        this.playerPaintMat.color.setHex(0xe11d2a);
-      } else {
-        this.playerPaintMat.color.set(p.carColorHex);
-      }
     }
 
     const isShowroom = state.phase === 'title' || state.phase === 'garage';
@@ -3683,80 +3641,58 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const shadowScale = rushActive
       ? 1.0 + Math.min(0.45, jumpHeight * 0.048)
       : Math.max(0.45, 1 - jumpHeight * 0.09);
-    const builtCar = this.activeBuiltCar;
-    if (builtCar && this.hasPlayerGlb) {
-      builtCar.contactShadowMesh.visible = true;
-      builtCar.contactShadowMesh.position.y = isShowroom ? 0.004 : -jumpHeight + 0.025;
-      builtCar.contactShadowMesh.rotation.x = isShowroom ? 0 : -localPitch;
-      builtCar.contactShadowMesh.scale.set(
-        isShowroom ? 1 : shadowScale,
-        1,
-        isShowroom ? 1 : shadowScale
-      );
-      builtCar.contactShadowMat.opacity = isShowroom
-        ? 1.0
-        : rushActive
-          ? THREE.MathUtils.clamp(1.0 - jumpHeight * 0.105, 0.14, 1.0)
-          : THREE.MathUtils.clamp(1.0 - jumpHeight * 0.24, 0.14, 1.0);
-      this.playerShadowMesh.visible = false;
-      for (let i = 0; i < this.playerWheelShadowMeshes.length; i++) {
-        this.playerWheelShadowMeshes[i].visible = false;
-      }
-    } else {
-      this.playerShadowMesh.visible = this.hasPlayerGlb;
-      this.playerShadowMesh.position.y = -jumpHeight + 0.025;
-      this.playerShadowMesh.rotation.x = isShowroom ? 0 : -localPitch;
-      this.playerShadowMesh.scale.set(
-        this.playerShadowBaseW * shadowScale,
-        1,
-        this.playerShadowBaseL * shadowScale
-      );
-      this.playerShadowMat.opacity = rushActive
-        ? THREE.MathUtils.clamp(0.62 - jumpHeight * 0.16, 0.10, 0.62)
-        : THREE.MathUtils.clamp(0.60 - jumpHeight * 0.16, 0.10, 0.60);
+    this.playerShadowMesh.visible = this.hasPlayerGlb;
+    this.playerShadowMesh.position.y = isShowroom ? 0.004 : -jumpHeight + 0.025;
+    this.playerShadowMesh.rotation.x = isShowroom ? 0 : -localPitch;
+    this.playerShadowMesh.scale.set(
+      this.playerShadowBaseW * (isShowroom ? 1 : shadowScale),
+      1,
+      this.playerShadowBaseL * (isShowroom ? 1 : shadowScale)
+    );
+    this.playerShadowMat.opacity = isShowroom
+      ? 0.78
+      : rushActive
+        ? THREE.MathUtils.clamp(0.68 - jumpHeight * 0.16, 0.12, 0.68)
+        : THREE.MathUtils.clamp(0.66 - jumpHeight * 0.16, 0.12, 0.66);
 
-      const tireAoVisible = this.hasPlayerGlb && jumpHeight < 1.2;
-      this.playerWheelShadowMat.opacity = THREE.MathUtils.clamp(0.92 - jumpHeight * 0.42, 0.0, 0.92);
-      for (let i = 0; i < this.playerWheelShadowMeshes.length; i++) {
-        const wheelShadow = this.playerWheelShadowMeshes[i];
-        const spec = this.playerWheelShadowSpecs[i];
-        wheelShadow.visible = tireAoVisible;
-        if (tireAoVisible) {
-          wheelShadow.position.set(spec.x, -jumpHeight + 0.012, spec.z);
-          wheelShadow.scale.set(spec.w * shadowScale, 1, spec.l * shadowScale);
-        }
+    const tireAoVisible = this.hasPlayerGlb && jumpHeight < 1.2;
+    this.playerWheelShadowMat.opacity = THREE.MathUtils.clamp(0.92 - jumpHeight * 0.42, 0.0, 0.92);
+    for (let i = 0; i < this.playerWheelShadowMeshes.length; i++) {
+      const wheelShadow = this.playerWheelShadowMeshes[i];
+      const spec = this.playerWheelShadowSpecs[i];
+      wheelShadow.visible = tireAoVisible;
+      if (tireAoVisible) {
+        wheelShadow.position.set(spec.x, isShowroom ? 0.003 : -jumpHeight + 0.012, spec.z);
+        wheelShadow.scale.set(spec.w * shadowScale, 1, spec.l * shadowScale);
       }
     }
 
-    // 2. Front steering (FL/FR up to ±0.45 rad with drift counter-steer) & 4-wheel speed-synced rolling
+    // 2. Front steering (FL/FR strictly clamped to ±28° = ±0.4887 rad) & 4-wheel speed-synced rolling
     const speedMps = isShowroom ? 0 : p.speedKmh / 3.6;
     const wheelRadius =
       this.hasPlayerGlb && this.playerGlbWheelSpinPivots.length > 0
         ? this.playerGlbWheelRadius
-        : 0.36;
+        : CAR_BLUEPRINTS_BR.gol_gti_1993.Rw;
     this.wheelSpinRad = (this.wheelSpinRad + (speedMps / wheelRadius) * dt) % (Math.PI * 2);
 
+    const maxFrontSteerRad = THREE.MathUtils.degToRad(
+      this.activeBuiltCar?.spec.telemetry.maxSteerDeg ?? 28
+    );
     const inspectActive = this.inspectModeActive && state.phase === 'playing';
     const targetFrontSteerRad = isShowroom
       ? 0
       : inspectActive
-        ? THREE.MathUtils.clamp(this.inspectSteerRad, -0.56, 0.56)
+        ? THREE.MathUtils.clamp(this.inspectSteerRad, -maxFrontSteerRad, maxFrontSteerRad)
         : freeWorld
-          ? THREE.MathUtils.clamp(p.steerAngleRad, -0.56, 0.56)
+          ? THREE.MathUtils.clamp(p.steerAngleRad, -maxFrontSteerRad, maxFrontSteerRad)
           : THREE.MathUtils.clamp(
               -steerInput * 0.45 + driftSign * driftIntensity * 0.22,
-              -0.45,
-              0.45
+              -maxFrontSteerRad,
+              maxFrontSteerRad
             );
     const wheelSteerAlpha = 1 - Math.exp(-16 * dt);
     this.smoothWheelSteerRad += (targetFrontSteerRad - this.smoothWheelSteerRad) * wheelSteerAlpha;
 
-    for (let i = 0; i < this.playerWheels.length; i++) {
-      this.playerWheels[i].rotation.x = -this.wheelSpinRad;
-    }
-    for (let i = 0; i < this.playerFrontSteerPivots.length; i++) {
-      this.playerFrontSteerPivots[i].rotation.y = this.smoothWheelSteerRad;
-    }
     for (let i = 0; i < this.playerGlbWheelSpinPivots.length; i++) {
       this.playerGlbWheelSpinPivots[i].rotation.x = -this.wheelSpinRad;
     }
@@ -3928,10 +3864,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       for (let i = 0; i < built.taillightEmissiveMats.length; i++) {
         built.taillightEmissiveMats[i].emissiveIntensity = this.smoothRearEmissive;
       }
-      const tailHex = !isShowroom && brakeBlend > 0.35 ? 0xff465a : 0xff1e34;
-      for (let i = 0; i < built.taillightMats.length; i++) {
-        built.taillightMats[i].color.setHex(tailHex);
-      }
+      const isReversing = isPlaying && (p.speedKmh < -0.5 || p.gear < 0);
+      built.setReverseLightActive(isReversing);
     }
 
     // Secondary race-only taillight halos (showroom uses precision per-lamp additive THREE.Sprite fake bloom)
@@ -3955,8 +3889,6 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       const bScale = 0.92 + brakeBlend * 0.32;
       this.playerBrakeHaloMesh.scale.set(bScale, bScale, 1);
     }
-
-    this.playerTaillightMat.color.setHex(brakeBlend > 0.35 ? 0xff2442 : 0xb91c1c);
   }
 
   // ==================== LANDSCAPE WIDESCREEN CHASE & SHOWROOM CAMERA ====================
