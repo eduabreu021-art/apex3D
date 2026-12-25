@@ -419,7 +419,7 @@ function ErgonomicTouchDeck({
       if (p.steerLeftPid === e.pointerId) p.steerLeftPid = null;
     }
     syncSteerFromPointers();
-    if (vibrationEnabled) triggerMicroHaptic(8);
+    if (vibrationEnabled) triggerMicroHaptic(true, 8);
   };
 
   // Smooth thumb-slide transition between Left and Right without dropping input on slight drift
@@ -459,7 +459,7 @@ function ErgonomicTouchDeck({
     directEngineInput.accelerate = true;
     onControlPress('accelerate', true);
     setGasDown(true);
-    if (vibrationEnabled) triggerMicroHaptic(10);
+    if (vibrationEnabled) triggerMicroHaptic(true, 10);
   };
 
   const handleBrakeDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -471,7 +471,7 @@ function ErgonomicTouchDeck({
     directEngineInput.brake = true;
     onControlPress('brake', true);
     setBrakeDown(true);
-    if (vibrationEnabled) triggerMicroHaptic(10);
+    if (vibrationEnabled) triggerMicroHaptic(true, 10);
   };
 
   const handleNitroDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -482,7 +482,7 @@ function ErgonomicTouchDeck({
     pointersRef.current.nitroPid = e.pointerId;
     setNitroDown(true);
     onNitroTap();
-    if (vibrationEnabled) triggerMicroHaptic(14);
+    if (vibrationEnabled) triggerMicroHaptic(true, 14);
   };
 
   const handleShiftDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -493,7 +493,7 @@ function ErgonomicTouchDeck({
     pointersRef.current.shiftPid = e.pointerId;
     setShiftDown(true);
     onShiftTap();
-    if (vibrationEnabled) triggerMicroHaptic(10);
+    if (vibrationEnabled) triggerMicroHaptic(true, 10);
   };
 
   const handleAltitudeDown = (dir: 'up' | 'down') => (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -509,7 +509,7 @@ function ErgonomicTouchDeck({
       setDescendDown(true);
     }
     onFreeCamAltitude(dir, true);
-    if (vibrationEnabled) triggerMicroHaptic(8);
+    if (vibrationEnabled) triggerMicroHaptic(true, 8);
   };
 
   const handleToggleTcs = (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -527,7 +527,7 @@ function ErgonomicTouchDeck({
     e.preventDefault();
     e.stopPropagation();
     onToggleFreeCamSpeed();
-    if (vibrationEnabled) triggerMicroHaptic(8);
+    if (vibrationEnabled) triggerMicroHaptic(true, 8);
   };
 
   return (

@@ -343,57 +343,159 @@ transformed += normalize(objectNormal) * (${offset.toFixed(4)} / outlineModelSca
   return mat;
 }
 
-function createDarkShowroomPMREM(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
-  // Nocturnal automotive studio + coastal horizon IBL baked ONCE offline via PMREMGenerator (zero per-frame cost).
-  // Applied EXCLUSIVELY to car materials (scene.environment stays null so garage walls/floor keep high-contrast dark mood).
-  const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x0b1220);
+function createStudioSoftboxPMREM(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  // Pure dark studio softbox IBL baked ONCE in 1 pass at startup (< 5 ms):
+  //  - Deep studio void background (#050911)
+  //  - 3 narrow high-HDR cool-white softbox strips [3.4, 3.6, 4.0] at v in [0.68..0.76] and [0.84..0.90]
+  //  - 1 crisp cyan horizon line [0.35, 0.95, 1.35] at v ~ 0.51
+  const width = 256;
+  const height = 128;
+  const data = new Uint16Array(width * height * 4);
+  const toHalf = THREE.DataUtils.toHalfFloat;
 
-  const boxGeo = new THREE.BoxGeometry(24, 14, 24);
-  const boxMat = new THREE.MeshBasicMaterial({ color: 0x0b1220, side: THREE.BackSide });
-  envScene.add(new THREE.Mesh(boxGeo, boxMat));
+  const smooth = (e0: number, e1: number, x: number): number => {
+    const t = THREE.MathUtils.clamp((x - e0) / Math.max(1e-6, e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
 
-  // Subtle nocturnal marine horizon ring (eliminates pure #000000 side reflections when facing the dark ocean)
-  const horizGeo = new THREE.CylinderGeometry(11.4, 11.4, 3.6, 24, 1, true);
-  const horizMat = new THREE.MeshBasicMaterial({ color: 0x1c2e4a, side: THREE.BackSide });
-  const horizRing = new THREE.Mesh(horizGeo, horizMat);
-  horizRing.position.set(0, 0.9, 0);
-  envScene.add(horizRing);
+  for (let py = 0; py < height; py++) {
+    const v = (py + 0.5) / height;
 
-  // Soft overhead automotive softbox strips (clean liquid reflections along hood, shoulder chamfers & roof)
-  const stripGeo = new THREE.PlaneGeometry(1.35, 11.2);
-  stripGeo.rotateX(Math.PI * 0.5);
-  const stripMat = new THREE.MeshBasicMaterial({ color: 0x7b95b5 });
-  for (const sx of [-2.5, 2.5]) {
-    const strip = new THREE.Mesh(stripGeo, stripMat);
-    strip.position.set(sx, 6.1, 0);
-    envScene.add(strip);
+    // #050911 linear base
+    const baseR = 0.0015;
+    const baseG = 0.0028;
+    const baseB = 0.0068;
+
+    // 2 upper elevation softbox bands (v in [0.68..0.76] and [0.84..0.90])
+    const midSoftboxElev = smooth(0.68, 0.70, v) * (1 - smooth(0.74, 0.76, v));
+    const topSoftboxElev = smooth(0.84, 0.855, v) * (1 - smooth(0.885, 0.90, v));
+    // Crisp cyan horizon line at v ~ 0.51
+    const cyanHorizBand = smooth(0.495, 0.505, v) * (1 - smooth(0.515, 0.530, v));
+
+    for (let px = 0; px < width; px++) {
+      const u = (px + 0.5) / width;
+
+      // Softbox 1: long front-3/4 horizontal strip (u in [0.08..0.46], v in [0.68..0.76])
+      const sb1Az = smooth(0.08, 0.12, u) * (1 - smooth(0.42, 0.46, u));
+      // Softbox 2: rear-3/4 sculpting strip (u in [0.58..0.90], v in [0.68..0.76])
+      const sb2Az = smooth(0.58, 0.62, u) * (1 - smooth(0.86, 0.90, u));
+      // Softbox 3: overhead roof/hood key strip (u in [0.16..0.78], v in [0.84..0.90])
+      const sb3Az = smooth(0.16, 0.22, u) * (1 - smooth(0.72, 0.78, u));
+
+      const whitePower =
+        midSoftboxElev * Math.min(1.0, sb1Az + sb2Az) + topSoftboxElev * sb3Az;
+
+      const r = baseR + whitePower * 3.4 + cyanHorizBand * 0.35;
+      const g = baseG + whitePower * 3.6 + cyanHorizBand * 0.95;
+      const b = baseB + whitePower * 4.0 + cyanHorizBand * 1.35;
+
+      const idx = (py * width + px) * 4;
+      data[idx] = toHalf(r);
+      data[idx + 1] = toHalf(g);
+      data[idx + 2] = toHalf(b);
+      data[idx + 3] = toHalf(1.0);
+    }
   }
 
-  // Lateral soft bounce cards (cool moonlit ocean on -X, subtle warm sodium city glow on +X)
-  const sideCardGeo = new THREE.PlaneGeometry(12.0, 2.2);
-  const coolCardMat = new THREE.MeshBasicMaterial({ color: 0x355078, side: THREE.DoubleSide });
-  const warmCardMat = new THREE.MeshBasicMaterial({ color: 0x6b4f34, side: THREE.DoubleSide });
-  const leftCard = new THREE.Mesh(sideCardGeo, coolCardMat);
-  leftCard.position.set(-10.5, 2.2, 0);
-  leftCard.rotation.y = Math.PI * 0.5;
-  envScene.add(leftCard);
-  const rightCard = new THREE.Mesh(sideCardGeo, warmCardMat);
-  rightCard.position.set(10.5, 2.2, 0);
-  rightCard.rotation.y = -Math.PI * 0.5;
-  envScene.add(rightCard);
+  const eqTex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
+  eqTex.mapping = THREE.EquirectangularReflectionMapping;
+  eqTex.magFilter = THREE.LinearFilter;
+  eqTex.minFilter = THREE.LinearFilter;
+  eqTex.wrapS = THREE.RepeatWrapping;
+  eqTex.wrapT = THREE.ClampToEdgeWrapping;
+  eqTex.generateMipmaps = false;
+  eqTex.needsUpdate = true;
 
-  const envTarget = pmremGenerator.fromScene(envScene, 0.04);
-  boxGeo.dispose();
-  boxMat.dispose();
-  horizGeo.dispose();
-  horizMat.dispose();
-  stripGeo.dispose();
-  stripMat.dispose();
-  sideCardGeo.dispose();
-  coolCardMat.dispose();
-  warmCardMat.dispose();
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  pmremGenerator.compileEquirectangularShader();
+  const envTarget = pmremGenerator.fromEquirectangular(eqTex);
+
+  eqTex.dispose();
+  pmremGenerator.dispose();
+  return envTarget;
+}
+
+function createNightRioPMREM(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  // Nocturnal contrasted coastal Orla IBL baked ONCE in 1 pass at startup (< 5 ms, zero per-frame cost).
+  // Applied to car materials ONLY on the Track (Showroom uses createStudioSoftboxPMREM).
+  const width = 256;
+  const height = 128;
+  const data = new Uint16Array(width * height * 4);
+  const toHalf = THREE.DataUtils.toHalfFloat;
+
+  const skyTop = new THREE.Color(0x040a16);
+  const horizCool = new THREE.Color(0x1e2836);
+  const groundDark = new THREE.Color(0x04060a);
+  const amberStrip = new THREE.Color(0xffc270);
+  const moonCool = new THREE.Color(0x7fb4f0);
+
+  const smooth = (e0: number, e1: number, x: number): number => {
+    const t = THREE.MathUtils.clamp((x - e0) / Math.max(1e-6, e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let py = 0; py < height; py++) {
+    const v = (py + 0.5) / height;
+    const elev = (v - 0.5) * Math.PI;
+    const sinY = Math.sin(elev);
+
+    let baseR: number;
+    let baseG: number;
+    let baseB: number;
+    if (sinY >= 0) {
+      const skyT = Math.pow(smooth(0.0, 0.62, sinY), 0.78);
+      baseR = THREE.MathUtils.lerp(horizCool.r, skyTop.r, skyT);
+      baseG = THREE.MathUtils.lerp(horizCool.g, skyTop.g, skyT);
+      baseB = THREE.MathUtils.lerp(horizCool.b, skyTop.b, skyT);
+    } else {
+      const gndT = smooth(0.0, -0.22, sinY);
+      baseR = THREE.MathUtils.lerp(horizCool.r * 0.55, groundDark.r, gndT);
+      baseG = THREE.MathUtils.lerp(horizCool.g * 0.55, groundDark.g, gndT);
+      baseB = THREE.MathUtils.lerp(horizCool.b * 0.55, groundDark.b, gndT);
+    }
+
+    const bandMain = smooth(0.18, 0.21, sinY) * (1 - smooth(0.27, 0.32, sinY));
+    const bandCore = smooth(0.21, 0.235, sinY) * (1 - smooth(0.255, 0.285, sinY));
+    const upperCoolRim = smooth(0.54, 0.58, sinY) * (1 - smooth(0.61, 0.66, sinY));
+
+    for (let px = 0; px < width; px++) {
+      const u = (px + 0.5) / width;
+      const az = u * Math.PI * 2;
+
+      const lampWave = Math.pow(Math.max(0, Math.sin(az * 7.0)), 10.0);
+      const wideFacade = smooth(0.10, 0.65, Math.cos(az - 0.6)) * 0.24;
+      const amberPower = bandMain * (0.08 + wideFacade) + bandCore * (2.15 * lampWave);
+
+      const moonAz = Math.pow(Math.max(0, Math.cos(az + 2.35)), 16.0);
+      const moonEl = smooth(0.32, 0.42, sinY) * (1 - smooth(0.46, 0.56, sinY));
+      const coolPower = upperCoolRim * 0.22 + moonAz * moonEl * 1.45;
+
+      const r = baseR + amberStrip.r * amberPower + moonCool.r * coolPower;
+      const g = baseG + amberStrip.g * amberPower + moonCool.g * coolPower;
+      const b = baseB + amberStrip.b * amberPower + moonCool.b * coolPower;
+
+      const idx = (py * width + px) * 4;
+      data[idx] = toHalf(r);
+      data[idx + 1] = toHalf(g);
+      data[idx + 2] = toHalf(b);
+      data[idx + 3] = toHalf(1.0);
+    }
+  }
+
+  const eqTex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
+  eqTex.mapping = THREE.EquirectangularReflectionMapping;
+  eqTex.magFilter = THREE.LinearFilter;
+  eqTex.minFilter = THREE.LinearFilter;
+  eqTex.wrapS = THREE.RepeatWrapping;
+  eqTex.wrapT = THREE.ClampToEdgeWrapping;
+  eqTex.generateMipmaps = false;
+  eqTex.needsUpdate = true;
+
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  pmremGenerator.compileEquirectangularShader();
+  const envTarget = pmremGenerator.fromEquirectangular(eqTex);
+
+  eqTex.dispose();
   pmremGenerator.dispose();
   return envTarget;
 }
@@ -697,55 +799,52 @@ function createTurntableRoughnessTexture(maxAnisotropy: number): THREE.CanvasTex
     const cx = size * 0.5;
     const cy = size * 0.5;
 
-    // Linear roughness values strictly mapped inside [0.28..0.62] -> [71..158]
-    const grad = ctx.createRadialGradient(cx, cy, 16, cx, cy, size * 0.5);
-    grad.addColorStop(0.0, 'rgb(138, 138, 138)'); // ~0.54 satin center
-    grad.addColorStop(0.58, 'rgb(112, 112, 112)'); // ~0.44 mid deck
-    grad.addColorStop(0.86, 'rgb(84, 84, 84)'); // ~0.33 glossy perimeter band catching cyan neon ring
-    grad.addColorStop(1.0, 'rgb(96, 96, 96)'); // ~0.38 rim edge
+    // Linear roughness strictly mapped inside [0.18..0.38] -> [46..97] (brushed radial studio metal/epoxy!)
+    const grad = ctx.createRadialGradient(cx, cy, 12, cx, cy, size * 0.5);
+    grad.addColorStop(0.0, 'rgb(52, 52, 52)'); // ~0.20 glossy center reflecting softboxes
+    grad.addColorStop(0.55, 'rgb(74, 74, 74)'); // ~0.29 mid brushed ring
+    grad.addColorStop(0.84, 'rgb(58, 58, 58)'); // ~0.23 perimeter sheen ring
+    grad.addColorStop(1.0, 'rgb(88, 88, 88)'); // ~0.34 rim edge
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
 
-    // Deterministic subtle circular brushed grain + dark garage asphalt roughness micro-variation
+    // Deterministic concentric brushed machining rings reflecting softboxes as crisp circular halos
     let seed = 0x51a7c3;
     const nextRand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
 
-    for (let i = 0; i < 160; i++) {
-      const r = 24 + nextRand() * (size * 0.46);
+    for (let r = 10; r < size * 0.5; r += 3) {
+      const wave = 0.5 + 0.5 * Math.sin(r * 0.34);
+      const v = Math.round(50 + wave * 34 + nextRand() * 8); // strictly [50..92] => [0.20..0.36]
+      ctx.strokeStyle = `rgba(${v}, ${v}, ${v}, 0.40)`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Subtle arc scratches inside brushed [0.18..0.38] range
+    for (let i = 0; i < 120; i++) {
+      const r = 18 + nextRand() * (size * 0.46);
       const a0 = nextRand() * Math.PI * 2;
-      const span = 0.25 + nextRand() * 1.45;
-      const v = Math.round(74 + nextRand() * 82); // 0.29..0.61
-      ctx.strokeStyle = `rgba(${v}, ${v}, ${v}, ${(0.18 + nextRand() * 0.22).toFixed(2)})`;
-      ctx.lineWidth = 0.8 + nextRand() * 2.2;
+      const span = 0.35 + nextRand() * 1.8;
+      const v = Math.round(48 + nextRand() * 44);
+      ctx.strokeStyle = `rgba(${v}, ${v}, ${v}, 0.22)`;
+      ctx.lineWidth = 0.9 + nextRand() * 1.4;
       ctx.beginPath();
       ctx.arc(cx, cy, r, a0, a0 + span);
       ctx.stroke();
     }
 
-    // Subtle matte asphalt micro-speckle within 0.28..0.62
-    for (let i = 0; i < 1600; i++) {
-      const x = nextRand() * size;
-      const y = nextRand() * size;
-      const v = Math.round(72 + nextRand() * 86); // 0.28..0.62
-      ctx.fillStyle = `rgba(${v}, ${v}, ${v}, 0.22)`;
-      ctx.fillRect(x, y, 2, 2);
-    }
-
-    // Slightly rougher matte tire lane tracks matching turntable deck artwork (~0.59)
-    ctx.fillStyle = 'rgba(152, 152, 152, 0.55)';
-    ctx.fillRect(cx - 72, cy - 132, 28, 264);
-    ctx.fillRect(cx + 44, cy - 132, 28, 264);
-
-    // Subtle glossier machined ring channels catching dark studio specular highlights (~0.29)
-    ctx.strokeStyle = 'rgba(74, 74, 74, 0.65)';
-    ctx.lineWidth = 4;
+    // Subtle machined concentric accent grooves (~0.19)
+    ctx.strokeStyle = 'rgba(48, 48, 48, 0.85)';
+    ctx.lineWidth = 3.0;
     ctx.beginPath();
     ctx.arc(cx, cy, 224, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.0;
     ctx.beginPath();
     ctx.arc(cx, cy, 166, 0, Math.PI * 2);
     ctx.stroke();
@@ -753,6 +852,63 @@ function createTurntableRoughnessTexture(maxAnisotropy: number): THREE.CanvasTex
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = Math.min(4, maxAnisotropy);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createShowroomFloorReflectionTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+
+    // Diffuse soft body reflection patch (Gol GTI Colorado Red bounce directly beneath chassis)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(0.56, 1.0);
+    const bodyRefl = ctx.createRadialGradient(0, 0, 14, 0, 0, 108);
+    bodyRefl.addColorStop(0.0, 'rgba(176, 28, 34, 0.72)');
+    bodyRefl.addColorStop(0.52, 'rgba(148, 22, 28, 0.42)');
+    bodyRefl.addColorStop(0.84, 'rgba(92, 16, 24, 0.12)');
+    bodyRefl.addColorStop(1.0, 'rgba(40, 8, 12, 0.0)');
+    ctx.fillStyle = bodyRefl;
+    ctx.beginPath();
+    ctx.arc(0, 0, 108, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Warm halogen reflection pools under front headlamps (-Z -> top of canvas)
+    for (const fx of [cx - 34, cx + 34]) {
+      const fPool = ctx.createRadialGradient(fx, 44, 4, fx, 34, 46);
+      fPool.addColorStop(0.0, 'rgba(255, 232, 196, 0.78)');
+      fPool.addColorStop(0.45, 'rgba(255, 214, 152, 0.30)');
+      fPool.addColorStop(1.0, 'rgba(255, 200, 130, 0.0)');
+      ctx.fillStyle = fPool;
+      ctx.beginPath();
+      ctx.arc(fx, 38, 46, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Soft ruby taillight reflection pools under rear bumper (+Z -> bottom of canvas)
+    for (const rx of [cx - 32, cx + 32]) {
+      const rPool = ctx.createRadialGradient(rx, size - 40, 4, rx, size - 32, 42);
+      rPool.addColorStop(0.0, 'rgba(255, 38, 46, 0.74)');
+      rPool.addColorStop(0.48, 'rgba(220, 20, 32, 0.28)');
+      rPool.addColorStop(1.0, 'rgba(180, 0, 20, 0.0)');
+      ctx.fillStyle = rPool;
+      ctx.beginPath();
+      ctx.arc(rx, size - 36, 42, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(4, maxAnisotropy);
   tex.needsUpdate = true;
   return tex;
@@ -873,7 +1029,9 @@ export class CelShadedRenderer3D {
   private mangaSpeedLinesOverlay: HTMLDivElement | null = null;
   private lastMangaSpeedOpacity = -1;
   private mangaSpeedPulseFrame = 0;
-  private readonly envMapTarget: THREE.WebGLRenderTarget;
+  private readonly studioEnvMapTarget: THREE.WebGLRenderTarget;
+  private readonly nightRioEnvMapTarget: THREE.WebGLRenderTarget;
+  private activeCarEnvMap: THREE.Texture;
   private readonly shadowTex: THREE.CanvasTexture;
   private readonly neonUnderglowTex: THREE.CanvasTexture;
   private readonly lampHaloTex: THREE.CanvasTexture;
@@ -1155,6 +1313,7 @@ export class CelShadedRenderer3D {
   private garageTurntableGroup: THREE.Group | null = null;
   private garageTurntableRingMat: THREE.MeshBasicMaterial | null = null;
   private garageTurntableHaloMat: THREE.MeshBasicMaterial | null = null;
+  private garageFloorReflectionMesh: THREE.Mesh | null = null;
   private garageTurntableAngle = 0.62;
   private garageTurntableDragVel = 0;
   private garageIsDragging = false;
@@ -1238,8 +1397,10 @@ export class CelShadedRenderer3D {
     this.fog = new THREE.FogExp2(NIGHT_FOG_HEX, FOG_EXP2_DENSITY_NIGHT);
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(NIGHT_FOG_HEX);
-    this.envMapTarget = createDarkShowroomPMREM(this.renderer);
-    // Keep scene.environment strictly null so garage walls, tools & floor stay high-contrast dark neon (PMREM applied ONLY to cars)
+    this.studioEnvMapTarget = createStudioSoftboxPMREM(this.renderer);
+    this.nightRioEnvMapTarget = createNightRioPMREM(this.renderer);
+    this.activeCarEnvMap = this.studioEnvMapTarget.texture;
+    // Keep scene.environment strictly null so garage walls, tools & floor stay high-contrast studio/night
     this.scene.environment = null;
 
     const initW = Math.max(1, hostCanvas.clientWidth || 1280);
@@ -1918,22 +2079,22 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     }
     this.activeBuiltCar = built;
 
-    // Apply dark studio PMREM envMap EXCLUSIVELY to car materials (never to garage walls/floor)
-    const applyCarEnvMap = (root: THREE.Object3D): void => {
+    // Apply active PMREM envMap EXCLUSIVELY to car materials (initial bind compiles USE_ENVMAP once)
+    const bindCarEnvMap = (root: THREE.Object3D, envTex: THREE.Texture, firstBind: boolean): void => {
       root.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (let i = 0; i < mats.length; i++) {
           const m = mats[i];
           if (m instanceof THREE.MeshStandardMaterial) {
-            m.envMap = this.envMapTarget.texture;
-            m.needsUpdate = true;
+            m.envMap = envTex;
+            if (firstBind) m.needsUpdate = true;
           }
         }
       });
     };
-    applyCarEnvMap(built.bodyGroup);
-    applyCarEnvMap(built.wheelsGroup);
+    bindCarEnvMap(built.bodyGroup, this.activeCarEnvMap, true);
+    bindCarEnvMap(built.wheelsGroup, this.activeCarEnvMap, true);
 
     // Mount sculpted chassis on chassisGroup (suspension pitch/roll/squat) & grounded wheels on playerRoot
     this.playerGlbGroup.add(built.bodyGroup);
@@ -2010,6 +2171,27 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     return true;
   }
 
+  private applyActiveCarEnvMap(envTex: THREE.Texture): void {
+    if (this.activeCarEnvMap === envTex) return;
+    this.activeCarEnvMap = envTex;
+    const car = this.activeBuiltCar;
+    if (!car) return;
+    const assignEnv = (root: THREE.Object3D) => {
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let i = 0; i < mats.length; i++) {
+          const m = mats[i];
+          if (m instanceof THREE.MeshStandardMaterial && m.envMap !== null) {
+            m.envMap = envTex;
+          }
+        }
+      });
+    };
+    assignEnv(car.bodyGroup);
+    assignEnv(car.wheelsGroup);
+  }
+
   public setPlayerVehicle(vehicleId: PlayableVehicleId): Promise<void> {
     const prevId = this.activePlayerVehicleId;
     this.activePlayerVehicleId = vehicleId;
@@ -2067,12 +2249,14 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const turntableDeckTex = createTurntableDeckTexture(maxAniso);
     const turntableRoughnessTex = createTurntableRoughnessTexture(maxAniso);
     const turntableHaloTex = createTurntableHaloTexture();
+    const showroomFloorReflTex = createShowroomFloorReflectionTexture(maxAniso);
     const spotlightConeTex = createSpotlightConeTexture();
     const showroomBacklightTex = createShowroomBacklightTexture();
     this.disposableTextures.push(
       turntableDeckTex,
       turntableRoughnessTex,
       turntableHaloTex,
+      showroomFloorReflTex,
       spotlightConeTex,
       showroomBacklightTex
     );
@@ -2276,15 +2460,37 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         color: 0xb2c2d6,
         map: turntableDeckTex,
         roughnessMap: turntableRoughnessTex,
-        roughness: 1.0, // roughnessMap encodes exact 0.28..0.62 circular brushed / dark garage asphalt variation
-        metalness: 0.12,
-        envMapIntensity: 0.0,
+        roughness: 1.0, // roughnessMap encodes concentric brushed rings strictly in [0.18..0.38]
+        metalness: 0.42,
+        envMap: this.studioEnvMapTarget.texture,
+        envMapIntensity: 1.45,
       })
     );
     const plinthGeo = this.trackGeo(new THREE.CylinderGeometry(2.94, 3.08, 0.08, 48));
     const plinthMesh = new THREE.Mesh(plinthGeo, [deckSideMat, deckTopMat, deckSideMat]);
     plinthMesh.position.set(0, -0.04, 0);
     turntableGroup.add(plinthMesh);
+
+    // Showroom-exclusive soft floor reflection decal (y = 0.005 m, hidden on Track -> +0 draw calls on Track!)
+    const floorReflGeo = this.trackGeo(new THREE.PlaneGeometry(4.6, 5.4));
+    floorReflGeo.rotateX(-Math.PI / 2);
+    const floorReflMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: showroomFloorReflTex,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    );
+    const floorReflMesh = new THREE.Mesh(floorReflGeo, floorReflMat);
+    floorReflMesh.name = 'showroom_floorCarReflection';
+    floorReflMesh.position.set(0, 0.005, 0);
+    floorReflMesh.renderOrder = 0;
+    this.garageFloorReflectionMesh = floorReflMesh;
+    turntableGroup.add(floorReflMesh);
 
     // Glowing cyan perimeter ring on turntable bevel + inner accent hairline
     const cyanRingGeo = this.trackGeo(new THREE.TorusGeometry(3.04, 0.042, 10, 56));
@@ -3056,7 +3262,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.disposableTextures[i].dispose();
     }
     this.toonGradient.dispose();
-    this.envMapTarget.dispose();
+    this.studioEnvMapTarget.dispose();
+    this.nightRioEnvMapTarget.dispose();
     this.shadowTex.dispose();
     this.neonUnderglowTex.dispose();
     this.lampHaloTex.dispose();
@@ -3662,33 +3869,51 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       }
     }
 
-    // Grounded contact shadow anchored strictly to asphalt y = roadY + 0.025 (aligned to road slope):
+    // Grounded contact shadow anchored strictly to asphalt y = roadY + 0.014 (aligned to road slope):
+    // When built-in 256x512 AO decal is active on activeBuiltCar, hide legacy 5 shadow meshes (-5 draw calls!)
     const shadowScale = rushActive
       ? 1.0 + Math.min(0.45, jumpHeight * 0.048)
       : Math.max(0.45, 1 - jumpHeight * 0.09);
-    this.playerShadowMesh.visible = this.hasPlayerGlb;
-    this.playerShadowMesh.position.y = isShowroom ? 0.004 : -jumpHeight + 0.025;
-    this.playerShadowMesh.rotation.x = isShowroom ? 0 : -localPitch;
-    this.playerShadowMesh.scale.set(
-      this.playerShadowBaseW * (isShowroom ? 1 : shadowScale),
-      1,
-      this.playerShadowBaseL * (isShowroom ? 1 : shadowScale)
-    );
-    this.playerShadowMat.opacity = isShowroom
-      ? 0.78
-      : rushActive
-        ? THREE.MathUtils.clamp(0.68 - jumpHeight * 0.16, 0.12, 0.68)
-        : THREE.MathUtils.clamp(0.66 - jumpHeight * 0.16, 0.12, 0.66);
+    const builtShadow = this.activeBuiltCar?.groundShadowMesh ?? null;
+    const builtShadowMat = this.activeBuiltCar?.groundShadowMat ?? null;
+    if (builtShadow && builtShadowMat) {
+      this.playerShadowMesh.visible = false;
+      for (let i = 0; i < this.playerWheelShadowMeshes.length; i++) {
+        this.playerWheelShadowMeshes[i].visible = false;
+      }
+      builtShadow.visible = this.hasPlayerGlb;
+      builtShadow.position.y = isShowroom ? 0.008 : -jumpHeight + 0.014;
+      builtShadow.rotation.x = isShowroom ? 0 : -localPitch;
+      const sc = isShowroom ? 1 : shadowScale;
+      builtShadow.scale.set(sc, 1, sc);
+      builtShadowMat.opacity = isShowroom
+        ? 1.0
+        : THREE.MathUtils.clamp(0.95 - jumpHeight * 0.22, 0.16, 0.95);
+    } else {
+      this.playerShadowMesh.visible = this.hasPlayerGlb;
+      this.playerShadowMesh.position.y = isShowroom ? 0.004 : -jumpHeight + 0.025;
+      this.playerShadowMesh.rotation.x = isShowroom ? 0 : -localPitch;
+      this.playerShadowMesh.scale.set(
+        this.playerShadowBaseW * (isShowroom ? 1 : shadowScale),
+        1,
+        this.playerShadowBaseL * (isShowroom ? 1 : shadowScale)
+      );
+      this.playerShadowMat.opacity = isShowroom
+        ? 0.78
+        : rushActive
+          ? THREE.MathUtils.clamp(0.68 - jumpHeight * 0.16, 0.12, 0.68)
+          : THREE.MathUtils.clamp(0.66 - jumpHeight * 0.16, 0.12, 0.66);
 
-    const tireAoVisible = this.hasPlayerGlb && jumpHeight < 1.2;
-    this.playerWheelShadowMat.opacity = THREE.MathUtils.clamp(0.92 - jumpHeight * 0.42, 0.0, 0.92);
-    for (let i = 0; i < this.playerWheelShadowMeshes.length; i++) {
-      const wheelShadow = this.playerWheelShadowMeshes[i];
-      const spec = this.playerWheelShadowSpecs[i];
-      wheelShadow.visible = tireAoVisible;
-      if (tireAoVisible) {
-        wheelShadow.position.set(spec.x, isShowroom ? 0.003 : -jumpHeight + 0.012, spec.z);
-        wheelShadow.scale.set(spec.w * shadowScale, 1, spec.l * shadowScale);
+      const tireAoVisible = this.hasPlayerGlb && jumpHeight < 1.2;
+      this.playerWheelShadowMat.opacity = THREE.MathUtils.clamp(0.92 - jumpHeight * 0.42, 0.0, 0.92);
+      for (let i = 0; i < this.playerWheelShadowMeshes.length; i++) {
+        const wheelShadow = this.playerWheelShadowMeshes[i];
+        const spec = this.playerWheelShadowSpecs[i];
+        wheelShadow.visible = tireAoVisible;
+        if (tireAoVisible) {
+          wheelShadow.position.set(spec.x, isShowroom ? 0.003 : -jumpHeight + 0.012, spec.z);
+          wheelShadow.scale.set(spec.w * shadowScale, 1, spec.l * shadowScale);
+        }
       }
     }
 
@@ -3891,6 +4116,14 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       }
       const isReversing = isPlaying && (p.speedKmh < -0.5 || p.gear < 0);
       built.setReverseLightActive(isReversing);
+      const dynamicBrakeIntensity = isShowroom
+        ? 0.0
+        : THREE.MathUtils.clamp(
+            inspectBrake || p.isBraking ? 1.0 : p.isDecelerating ? 0.42 : 0.0,
+            0.0,
+            1.0
+          );
+      built.setLightingState(dynamicBrakeIntensity, isShowroom);
     }
 
     // Secondary race-only taillight halos (showroom uses precision per-lamp additive THREE.Sprite fake bloom)
@@ -4825,24 +5058,26 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         this.wasShowroomMode = true;
         this.raceWorldGroup.visible = false;
         this.garageShowroomGroup.visible = true;
-        this.fog.color.setHex(0x090d16);
-        this.fog.density = 0.016;
+        if (this.garageFloorReflectionMesh) this.garageFloorReflectionMesh.visible = true;
+        this.fog.color.setHex(0x050911);
+        this.fog.density = 0.014;
         if (this.scene.background instanceof THREE.Color) {
-          this.scene.background.setHex(0x090d16);
+          this.scene.background.setHex(0x050911);
         }
         this.scene.environment = null;
-        this.hemiLight.color.setHex(0x7aa2d4);
-        this.hemiLight.groundColor.setHex(0x222d3f);
-        this.hemiLight.intensity = 0.32;
-        this.dirLight.color.setHex(0xfffaf2);
-        this.dirLight.intensity = 0.95;
+        this.applyActiveCarEnvMap(this.studioEnvMapTarget.texture);
+        this.hemiLight.color.setHex(0xb8c8de);
+        this.hemiLight.groundColor.setHex(0x202836);
+        this.hemiLight.intensity = 0.36;
+        this.dirLight.color.setHex(0xfffcf6);
+        this.dirLight.intensity = 1.15;
         this.dirLight.position.set(-4.6, 5.8, 6.2);
         this.dirLight.target.position.set(0, 0.58, 0);
-        this.garageRimLight.color.setHex(0x9ce0ff);
-        this.garageRimLight.intensity = 2.8;
+        this.garageRimLight.color.setHex(0xdff2ff);
+        this.garageRimLight.intensity = 1.75;
         this.garageRimLight.position.set(2.8, 5.2, -6.6);
         this.garageRimLight.target.position.set(0, 0.85, 0.2);
-        this.renderer.toneMappingExposure = 0.78;
+        this.renderer.toneMappingExposure = 0.88;
         this.biomePaletteDirty = true;
       }
 
@@ -4855,9 +5090,11 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     if (this.wasShowroomMode) {
       this.wasShowroomMode = false;
       this.garageShowroomGroup.visible = false;
+      if (this.garageFloorReflectionMesh) this.garageFloorReflectionMesh.visible = false;
       this.raceWorldGroup.visible = true;
       this.garageIsDragging = false;
       this.garageTurntableDragVel = 0;
+      this.applyActiveCarEnvMap(this.nightRioEnvMapTarget.texture);
       this.hemiLight.color.setHex(0xd4e6fa);
       this.hemiLight.groundColor.setHex(0x1b2436);
       this.hemiLight.intensity = 0.56;
