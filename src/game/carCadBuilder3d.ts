@@ -235,12 +235,13 @@ function setGeometryUvRect(
 function tagSaiaTrimPart(
   geom: THREE.BufferGeometry,
   hex: number,
-  band: 'silver' | 'satin' | 'matte'
+  band: 'silver' | 'satin' | 'matte' | 'interior'
 ): THREE.BufferGeometry {
   const colored = paintGeometryColor(geom, hex);
   if (band === 'silver') return setGeometryUvRect(colored, 0.04, 0.1, 0.28, 0.9);
   if (band === 'satin') return setGeometryUvRect(colored, 0.38, 0.1, 0.62, 0.9);
-  return setGeometryUvRect(colored, 0.72, 0.1, 0.96, 0.9);
+  if (band === 'interior') return setGeometryUvRect(colored, 0.86, 0.1, 0.98, 0.9);
+  return setGeometryUvRect(colored, 0.68, 0.1, 0.82, 0.9);
 }
 
 function mergeGeometriesUint16(
@@ -888,27 +889,33 @@ function createProceduralCarTextures(
   paintNormalMap.colorSpace = THREE.NoColorSpace;
   paintNormalMap.anisotropy = aniso;
 
-  // --- 0B. Saia e Blusa + Trim + Wheel-Well PBR Maps (128x16, 3 faixas em U):
+  // --- 0B. Saia e Blusa + Trim + Wheel-Well + Ultra-Matte Interior PBR Maps (128x16, 4 faixas em U):
   //     [u: 0.00..0.33] = Grafite Automotivo Escuro S2-C.07 (roughness 0.34, metalness 0.18)
-  //     [u: 0.33..0.67] = Preto Acetinado frisos/filete/aerofólio (roughness 0.54, metalness 0.08)
-  //     [u: 0.67..1.00] = Núcleo estrutural & caixas de roda (roughness 0.86, metalness 0.00)
+  //     [u: 0.33..0.66] = Preto Acetinado frisos/filete/aerofólio (roughness 0.42–0.54, metalness 0.06)
+  //     [u: 0.66..0.84] = Núcleo estrutural & caixas de roda (roughness 0.86, metalness 0.00)
+  //     [u: 0.84..1.00] = Interior carvão ultra-fosco S2-C.09 (#090b0f, roughness 0.94, metalness 0.00, envMap ≈ 0.15)
   const [stRoughC, stRCtx] = makeCanvas(128, 16);
   const [stMetalC, stMCtx] = makeCanvas(128, 16);
   if (stRCtx && stMCtx) {
     stRCtx.fillStyle = 'rgb(87,87,87)'; // 0.341 — grafite automotivo escuro acetinado!
-    stRCtx.fillRect(0, 0, 43, 16);
+    stRCtx.fillRect(0, 0, 42, 16);
     stMCtx.fillStyle = 'rgb(46,46,46)'; // 0.180 — sem aspecto cromado/metálico excessivo
-    stMCtx.fillRect(0, 0, 43, 16);
+    stMCtx.fillRect(0, 0, 42, 16);
 
-    stRCtx.fillStyle = 'rgb(138,138,138)'; // 0.541
-    stRCtx.fillRect(43, 0, 43, 16);
-    stMCtx.fillStyle = 'rgb(20,20,20)'; // 0.078
-    stMCtx.fillRect(43, 0, 43, 16);
+    stRCtx.fillStyle = 'rgb(122,122,122)'; // 0.478
+    stRCtx.fillRect(42, 0, 42, 16);
+    stMCtx.fillStyle = 'rgb(16,16,16)'; // 0.063
+    stMCtx.fillRect(42, 0, 42, 16);
 
     stRCtx.fillStyle = 'rgb(219,219,219)'; // 0.859 — Núcleo estrutural escuro / caixas de roda
-    stRCtx.fillRect(86, 0, 42, 16);
+    stRCtx.fillRect(84, 0, 23, 16);
     stMCtx.fillStyle = 'rgb(0,0,0)';
-    stMCtx.fillRect(86, 0, 42, 16);
+    stMCtx.fillRect(84, 0, 23, 16);
+
+    stRCtx.fillStyle = 'rgb(240,240,240)'; // 0.941 — Interior carvão ultra-fosco!
+    stRCtx.fillRect(107, 0, 21, 16);
+    stMCtx.fillStyle = 'rgb(0,0,0)';
+    stMCtx.fillRect(107, 0, 21, 16);
   }
   const saiaTrimRoughMap = new THREE.CanvasTexture(stRoughC);
   saiaTrimRoughMap.colorSpace = THREE.NoColorSpace;
@@ -1158,54 +1165,55 @@ function createProceduralCarTextures(
     fobEmCtx.fillStyle = mE;
     fobEmCtx.beginPath(); fobEmCtx.arc(471, 128, 64, 0, Math.PI * 2); fobEmCtx.fill();
 
-    // 3. Pisca Âmbar envolvente S2-C.08 (#8f3e08 -> #e07b18) com estrias verticais escuras e emissivo calibrado (~0.28 showroom / ~0.55 pista)
-    fobCtx.fillStyle = '#180c04';
+    // 3. Pisca Âmbar cristalino translúcido escuro S2-C.09 (#7a3206 bordas/estrias -> #d46e14 miolo)
+    fobCtx.fillStyle = '#140802';
     fobCtx.fillRect(553, 0, 164, 256);
     const aG = fobCtx.createLinearGradient(553, 0, 717, 256);
-    aG.addColorStop(0.0, '#e07b18');
-    aG.addColorStop(0.50, '#c25d0f');
-    aG.addColorStop(1.0, '#8f3e08');
+    aG.addColorStop(0.0, '#7a3206');
+    aG.addColorStop(0.28, '#c66210');
+    aG.addColorStop(0.52, '#d46e14');
+    aG.addColorStop(0.76, '#b5540c');
+    aG.addColorStop(1.0, '#7a3206');
     fobCtx.fillStyle = aG;
     fobCtx.fillRect(557, 6, 156, 244);
-    for (let x = 562; x < 712; x += 10) {
-      fobCtx.fillStyle = 'rgba(48,16,2,0.52)';
+    for (let x = 562; x < 712; x += 9) {
+      fobCtx.fillStyle = 'rgba(42,14,2,0.62)';
       fobCtx.fillRect(x, 6, 3, 244);
-      fobCtx.fillStyle = 'rgba(255,200,115,0.20)';
+      fobCtx.fillStyle = 'rgba(255,195,110,0.18)';
       fobCtx.fillRect(x + 4, 6, 2, 244);
     }
-    fobCtx.strokeStyle = 'rgba(42,14,2,0.44)';
+    fobCtx.strokeStyle = 'rgba(34,10,1,0.52)';
     fobCtx.lineWidth = 2;
-    for (let y = 26; y < 248; y += 28) {
+    for (let y = 26; y < 248; y += 26) {
       fobCtx.beginPath(); fobCtx.moveTo(557, y); fobCtx.lineTo(713, y); fobCtx.stroke();
     }
-    fobRCtx.fillStyle = 'rgb(34,34,34)';
+    fobRCtx.fillStyle = 'rgb(30,30,30)';
     fobRCtx.fillRect(553, 0, 164, 256);
-    fobMCtx.fillStyle = 'rgb(45,45,45)';
+    fobMCtx.fillStyle = 'rgb(65,65,65)';
     fobMCtx.fillRect(553, 0, 164, 256);
-    // Emissivo retangular âmbar contido (~42% da luminância do farol -> 0.28 showroom / 0.50 pista)
-    fobEmCtx.fillStyle = '#140902';
+    // Emissivo calibrado para visual vítreo translúcido (0.22 showroom / 0.50 pista)
+    fobEmCtx.fillStyle = '#0e0501';
     fobEmCtx.fillRect(553, 0, 164, 256);
     const aEm = fobEmCtx.createLinearGradient(557, 0, 713, 0);
-    aEm.addColorStop(0.0, '#442006');
-    aEm.addColorStop(0.5, '#7c4010');
-    aEm.addColorStop(1.0, '#442006');
+    aEm.addColorStop(0.0, '#321504');
+    aEm.addColorStop(0.5, '#6e340b');
+    aEm.addColorStop(1.0, '#321504');
     fobEmCtx.fillStyle = aEm;
     fobEmCtx.fillRect(561, 22, 148, 212);
 
-    // 4. Emblema circular VW cromado sobre disco preto nítido (px 717..881, cy: 0..256) — zero emissivo!
+    // 4. Emblema circular "GL" cromado sobre disco preto nítido (px 717..881, cy: 0..256) — zero emissivo!
     fobCtx.fillStyle = '#0c0f14';
     fobCtx.fillRect(717, 0, 164, 256);
-    fobCtx.fillStyle = '#0d1016';
+    fobCtx.fillStyle = '#0c0f14';
     fobCtx.beginPath(); fobCtx.arc(799, 128, 78, 0, Math.PI * 2); fobCtx.fill();
     fobCtx.strokeStyle = '#eef3f8';
     fobCtx.lineWidth = 12;
     fobCtx.beginPath(); fobCtx.arc(799, 128, 68, 0, Math.PI * 2); fobCtx.fill(); fobCtx.stroke();
-    fobCtx.lineWidth = 13;
-    fobCtx.lineJoin = 'round';
-    fobCtx.beginPath();
-    fobCtx.moveTo(762, 74); fobCtx.lineTo(799, 124); fobCtx.lineTo(836, 74);
-    fobCtx.moveTo(752, 102); fobCtx.lineTo(778, 178); fobCtx.lineTo(799, 134); fobCtx.lineTo(820, 178); fobCtx.lineTo(846, 102);
-    fobCtx.stroke();
+    fobCtx.font = '900 72px sans-serif';
+    fobCtx.fillStyle = '#f0f5fa';
+    fobCtx.textAlign = 'center';
+    fobCtx.textBaseline = 'middle';
+    fobCtx.fillText('GL', 799, 132);
     fobRCtx.fillStyle = 'rgb(34,34,34)';
     fobRCtx.fillRect(717, 0, 164, 256);
     fobMCtx.fillStyle = 'rgb(235,235,235)';
@@ -1225,103 +1233,141 @@ function createProceduralCarTextures(
     fobMCtx.fillStyle = 'rgb(232,232,232)';
     fobMCtx.fillRect(881, 0, 143, 256);
 
-    // 6. Farol de neblina inferior retangular brilhante — refletor #dce4ee + emissivo #ffe4b3 ~0.65!
+    // 6. Farol de neblina inferior retangular brilhante — refletor #e0e8f2 + brilho halógeno nítido (0xffe6b8 @ 0.70)!
     fobCtx.fillStyle = '#0c0f14';
     fobCtx.fillRect(0, 256, 389, 256);
     const fgG = fobCtx.createLinearGradient(0, 266, 0, 502);
-    fgG.addColorStop(0.0, '#a8b4c2');
-    fgG.addColorStop(0.5, '#dce4ee');
-    fgG.addColorStop(1.0, '#9aa6b4');
+    fgG.addColorStop(0.0, '#b6c2d0');
+    fgG.addColorStop(0.5, '#eef4fa');
+    fgG.addColorStop(1.0, '#a6b2c0');
     fobCtx.fillStyle = fgG;
     fobCtx.fillRect(10, 266, 369, 236);
-    fobCtx.strokeStyle = 'rgba(20,24,30,0.28)';
+    fobCtx.strokeStyle = 'rgba(20,24,30,0.22)';
     fobCtx.lineWidth = 4;
     for (let x = 32; x < 365; x += 24) {
       fobCtx.beginPath(); fobCtx.moveTo(x, 270); fobCtx.lineTo(x, 498); fobCtx.stroke();
     }
-    fobRCtx.fillStyle = 'rgb(34,34,34)';
+    fobRCtx.fillStyle = 'rgb(30,30,30)';
     fobRCtx.fillRect(10, 266, 369, 236);
-    fobMCtx.fillStyle = 'rgb(220,220,220)';
+    fobMCtx.fillStyle = 'rgb(230,230,230)';
     fobMCtx.fillRect(10, 266, 369, 236);
     fobEmCtx.fillStyle = '#0e1116';
     fobEmCtx.fillRect(0, 256, 389, 256);
-    fobEmCtx.fillStyle = '#a89268';
-    fobEmCtx.fillRect(18, 280, 353, 208);
+    fobEmCtx.fillStyle = '#ffe6b8';
+    fobEmCtx.fillRect(18, 278, 353, 212);
 
-    // 7. Placa brasileira GTI-1993 de alto contraste (fundo #e2e6ec, borda preta, RJ - RIO DE JANEIRO, letras grossas #111317, rough ~0.45!)
-    const [plHiC, plHiCtx] = makeCanvas(512, 160);
+    // 7. Placa carioca autêntica "RJ • RIO DE JANEIRO / GLG-1993" (512×192 SRGBColorSpace, alumínio escovado #e2e7ee!)
+    const [plHiC, plHiCtx] = makeCanvas(512, 192);
     if (plHiCtx) {
-      plHiCtx.fillStyle = '#e2e6ec';
-      plHiCtx.fillRect(0, 0, 512, 160);
+      const aluG = plHiCtx.createLinearGradient(0, 0, 512, 192);
+      aluG.addColorStop(0.0, '#e6ebf2');
+      aluG.addColorStop(0.5, '#dce2ea');
+      aluG.addColorStop(1.0, '#d2d9e2');
+      plHiCtx.fillStyle = aluG;
+      plHiCtx.fillRect(0, 0, 512, 192);
+      // Borda preta estampada externa + linha fina interna
       plHiCtx.strokeStyle = '#111317';
-      plHiCtx.lineWidth = 10;
-      plHiCtx.strokeRect(5, 5, 502, 150);
-      // Tarja superior limpa
-      plHiCtx.fillStyle = '#cfd5de';
-      plHiCtx.fillRect(12, 12, 488, 34);
-      plHiCtx.fillStyle = '#111317';
-      plHiCtx.font = 'bold 24px monospace';
+      plHiCtx.lineWidth = 12;
+      plHiCtx.strokeRect(6, 6, 500, 180);
+      // Tarja superior grafite "RJ • RIO DE JANEIRO"
+      plHiCtx.fillStyle = '#2d333d';
+      plHiCtx.fillRect(12, 12, 488, 44);
+      // Mini-brasão / lacre à esquerda da tarja
+      plHiCtx.fillStyle = '#d4dde8';
+      plHiCtx.beginPath(); plHiCtx.arc(46, 34, 13, 0, Math.PI * 2); plHiCtx.fill();
+      plHiCtx.fillStyle = '#1e4b82';
+      plHiCtx.fillRect(38, 28, 16, 12);
+      plHiCtx.fillStyle = '#f2f5f9';
+      plHiCtx.font = 'bold 26px sans-serif';
       plHiCtx.textAlign = 'center';
       plHiCtx.textBaseline = 'middle';
-      plHiCtx.fillText('RJ - RIO DE JANEIRO', 256, 30);
-      // Caracteres grossos #111317 de alto contraste
-      plHiCtx.font = '900 84px monospace';
+      plHiCtx.fillText('RJ • RIO DE JANEIRO', 268, 35);
+      // 2 parafusos metálicos nos cantos
+      for (const sx of [32, 480]) {
+        plHiCtx.fillStyle = '#7c8592';
+        plHiCtx.beginPath(); plHiCtx.arc(sx, 74, 7, 0, Math.PI * 2); plHiCtx.fill();
+        plHiCtx.strokeStyle = '#181c22';
+        plHiCtx.lineWidth = 2;
+        plHiCtx.beginPath(); plHiCtx.moveTo(sx - 4, 74); plHiCtx.lineTo(sx + 4, 74); plHiCtx.stroke();
+      }
+      // Caracteres grossos em relevo escuro GLG-1993
+      plHiCtx.font = '900 94px monospace';
+      plHiCtx.fillStyle = 'rgba(255,255,255,0.65)';
+      plHiCtx.fillText(plateText, 258, 126);
       plHiCtx.fillStyle = '#111317';
-      plHiCtx.fillText(plateText, 256, 102);
+      plHiCtx.fillText(plateText, 256, 124);
       fobCtx.drawImage(plHiC, 389, 256, 328, 256);
     }
-    fobRCtx.fillStyle = 'rgb(115,115,115)'; // roughness ~0.45!
+    fobRCtx.fillStyle = 'rgb(112,112,112)'; // roughness ~0.44
     fobRCtx.fillRect(389, 256, 328, 256);
-    fobMCtx.fillStyle = 'rgb(28,28,28)';
+    fobMCtx.fillStyle = 'rgb(34,34,34)';
     fobMCtx.fillRect(389, 256, 328, 256);
-    // Sem lavagem cinza/sépia: apenas luz neutra super sutil sobre o fundo #e2e6ec
+    // Iluminação neutra sutil (~0.22 no fundo claro, sem lavagem cinza/sépia)
     fobEmCtx.fillStyle = '#1c1f24';
     fobEmCtx.fillRect(389, 256, 328, 256);
-    fobEmCtx.fillStyle = '#2c3038';
+    fobEmCtx.fillStyle = '#383d46';
     fobEmCtx.fillRect(399, 272, 308, 224);
 
-    // 8. Badges nítidos S2-C.08 (emissivo ZERO -> sem borrão!):
-    //    Metade superior [v: 0.25..0.50, py: 256..384]: placa traseira "GTI 2000" (fundo preto fosco + GTI prata + detalhe vermelho!)
-    //    Metade inferior [v: 0.00..0.25, py: 384..512]: emblema dianteiro grade "GTI"
-    fobCtx.fillStyle = '#0f1217';
+    // 8. Badges nítidos S2-C.09 (256×64, emissivo ZERO -> sem borrão!):
+    //    [v: 0.34..0.50, py: 256..340] "GT1 2.0" (GT prata + 1 vermelho #e61920 + 2.0 prata)
+    //    [v: 0.17..0.33, py: 342..426] "GL" traseiro cromado
+    //    [v: 0.00..0.16, py: 428..512] "GT1" lateral no borrachão
+    fobCtx.fillStyle = '#0e1116';
     fobCtx.fillRect(717, 256, 164, 256);
-    const [bRearC, bRearCtx] = makeCanvas(328, 76);
+    const [bRearC, bRearCtx] = makeCanvas(256, 64);
     if (bRearCtx) {
-      bRearCtx.fillStyle = '#0f1217';
-      bRearCtx.fillRect(0, 0, 328, 76);
-      bRearCtx.strokeStyle = '#2a303a';
+      bRearCtx.fillStyle = '#0e1116';
+      bRearCtx.fillRect(0, 0, 256, 64);
+      bRearCtx.strokeStyle = '#303642';
       bRearCtx.lineWidth = 3;
-      bRearCtx.strokeRect(2, 2, 324, 72);
+      bRearCtx.strokeRect(2, 2, 252, 60);
       bRearCtx.textBaseline = 'middle';
       bRearCtx.textAlign = 'left';
-      bRearCtx.font = '900 italic 58px sans-serif';
-      bRearCtx.fillStyle = '#eef3f8';
-      bRearCtx.fillText('GT', 14, 41);
-      bRearCtx.fillStyle = '#e01b22';
-      bRearCtx.fillText('I', 100, 41);
-      bRearCtx.fillStyle = '#e01b22';
-      bRearCtx.fillRect(130, 18, 6, 42);
-      bRearCtx.font = '800 50px monospace';
+      bRearCtx.font = '900 italic 44px sans-serif';
+      bRearCtx.fillStyle = '#edf2f7';
+      bRearCtx.fillText('GT', 14, 34);
+      bRearCtx.fillStyle = '#e61920';
+      bRearCtx.fillText('1', 80, 34);
+      bRearCtx.fillStyle = '#e61920';
+      bRearCtx.fillRect(114, 14, 5, 36);
+      bRearCtx.font = '800 42px monospace';
       bRearCtx.fillStyle = '#e2e8f0';
-      bRearCtx.fillText('2000', 148, 41);
-      fobCtx.drawImage(bRearC, 717, 256, 164, 128);
+      bRearCtx.fillText('2.0', 128, 34);
+      fobCtx.drawImage(bRearC, 717, 256, 164, 84);
     }
-    const [bFrontC, bFrontCtx] = makeCanvas(192, 68);
-    if (bFrontCtx) {
-      bFrontCtx.fillStyle = '#0f1217';
-      bFrontCtx.fillRect(0, 0, 192, 68);
-      bFrontCtx.textBaseline = 'middle';
-      bFrontCtx.textAlign = 'center';
-      bFrontCtx.font = '900 italic 56px sans-serif';
-      bFrontCtx.fillStyle = '#f2f6fb';
-      bFrontCtx.fillText('GT', 72, 36);
-      bFrontCtx.fillStyle = '#e61920';
-      bFrontCtx.fillText('i', 142, 36);
-      fobCtx.drawImage(bFrontC, 717, 384, 164, 128);
+    const [bGlC, bGlCtx] = makeCanvas(256, 64);
+    if (bGlCtx) {
+      bGlCtx.fillStyle = '#0e1116';
+      bGlCtx.fillRect(0, 0, 256, 64);
+      bGlCtx.strokeStyle = '#303642';
+      bGlCtx.lineWidth = 3;
+      bGlCtx.strokeRect(2, 2, 252, 60);
+      bGlCtx.textBaseline = 'middle';
+      bGlCtx.textAlign = 'center';
+      bGlCtx.font = '900 48px sans-serif';
+      bGlCtx.fillStyle = '#f2f6fb';
+      bGlCtx.fillText('GL', 128, 34);
+      fobCtx.drawImage(bGlC, 717, 342, 164, 84);
     }
-    fobRCtx.fillStyle = 'rgb(140,140,140)';
+    const [bSideC, bSideCtx] = makeCanvas(256, 64);
+    if (bSideCtx) {
+      bSideCtx.fillStyle = '#0e1116';
+      bSideCtx.fillRect(0, 0, 256, 64);
+      bSideCtx.strokeStyle = '#2d333d';
+      bSideCtx.lineWidth = 3;
+      bSideCtx.strokeRect(2, 2, 252, 60);
+      bSideCtx.textBaseline = 'middle';
+      bSideCtx.textAlign = 'center';
+      bSideCtx.font = '900 italic 48px sans-serif';
+      bSideCtx.fillStyle = '#edf2f7';
+      bSideCtx.fillText('GT', 96, 34);
+      bSideCtx.fillStyle = '#e61920';
+      bSideCtx.fillText('1', 168, 34);
+      fobCtx.drawImage(bSideC, 717, 428, 164, 84);
+    }
+    fobRCtx.fillStyle = 'rgb(120,120,120)';
     fobRCtx.fillRect(717, 256, 164, 256);
-    fobMCtx.fillStyle = 'rgb(180,180,180)';
+    fobMCtx.fillStyle = 'rgb(205,205,205)';
     fobMCtx.fillRect(717, 256, 164, 256);
     fobEmCtx.fillStyle = '#000000';
     fobEmCtx.fillRect(717, 256, 164, 256);
@@ -1354,47 +1400,47 @@ function createProceduralCarTextures(
   const [rOptC, rCtx] = makeCanvas(256, 128);
   const [rEmC, rEmCtx] = makeCanvas(256, 128);
   if (rCtx && rEmCtx) {
-    // Base escura fumê (#181c22)
-    rCtx.fillStyle = '#181c22'; rCtx.fillRect(0, 0, 256, 61);
-    // Câmara de ré cristal cinza moderado (#646e7a) perto da placa (u: 0..0.40)
+    // Base escura fumê (#161a20)
+    rCtx.fillStyle = '#161a20'; rCtx.fillRect(0, 0, 256, 61);
+    // Câmara de ré cristal cinza moderado (#5d6672) perto da placa (u: 0..0.40)
     const revG = rCtx.createLinearGradient(0, 6, 0, 58);
-    revG.addColorStop(0.0, '#707a86');
-    revG.addColorStop(0.5, '#646e7a');
-    revG.addColorStop(1.0, '#464e58');
+    revG.addColorStop(0.0, '#69727e');
+    revG.addColorStop(0.5, '#5d6672');
+    revG.addColorStop(1.0, '#414852');
     rCtx.fillStyle = revG;
     rCtx.fillRect(6, 7, 102, 50);
-    // Câmara intermediária fumê escura (#181c22)
-    rCtx.fillStyle = '#181c22';
+    // Câmara intermediária fumê escura (#161a20)
+    rCtx.fillStyle = '#161a20';
     rCtx.fillRect(112, 7, 48, 50);
-    // Canto pisca âmbar fumê profundo (#592e0d) dobrando pela lateral (u: 0.64..1.0)
+    // Canto pisca âmbar fumê profundo (#4e260c) dobrando pela lateral (u: 0.64..1.0)
     const sigG = rCtx.createLinearGradient(164, 7, 250, 57);
-    sigG.addColorStop(0.0, '#4a240a');
-    sigG.addColorStop(0.55, '#592e0d');
-    sigG.addColorStop(1.0, '#361a07');
+    sigG.addColorStop(0.0, '#442009');
+    sigG.addColorStop(0.55, '#4e260c');
+    sigG.addColorStop(1.0, '#2e1606');
     rCtx.fillStyle = sigG;
     rCtx.fillRect(164, 7, 86, 50);
     // Estrias prismáticas verticais sutis na metade superior
     rCtx.fillStyle = 'rgba(255,255,255,0.06)';
     for (let x = 10; x < 248; x += 9) rCtx.fillRect(x, 7, 2, 50);
-    rCtx.fillStyle = 'rgba(0,0,0,0.28)';
+    rCtx.fillStyle = 'rgba(0,0,0,0.32)';
     for (let x = 14; x < 248; x += 9) rCtx.fillRect(x, 7, 2, 50);
 
     // Divisória horizontal preta 4 px
     rCtx.fillStyle = '#07080b';
     rCtx.fillRect(0, 61, 256, 4);
 
-    // Metade inferior: 2 câmaras rubi profundo saturado (#66060b -> #b80a12) — zero rosa/salmão!
-    rCtx.fillStyle = '#140305';
+    // Metade inferior: 2 câmaras rubi fumê profundo saturado (#5e050a -> #b50a12) — zero rosa/salmão!
+    rCtx.fillStyle = '#120204';
     rCtx.fillRect(0, 65, 256, 63);
     for (const [rx, rw] of [[6, 118], [130, 120]] as const) {
       const rubGrad = rCtx.createLinearGradient(rx, 68, rx, 123);
-      rubGrad.addColorStop(0.0, '#8c080e');
-      rubGrad.addColorStop(0.5, '#b80a12');
-      rubGrad.addColorStop(1.0, '#66060b');
+      rubGrad.addColorStop(0.0, '#85070c');
+      rubGrad.addColorStop(0.5, '#b50a12');
+      rubGrad.addColorStop(1.0, '#5e050a');
       rCtx.fillStyle = rubGrad;
       rCtx.fillRect(rx, 68, rw, 54);
       // Estrias prismáticas internas horizontais/verticais
-      rCtx.fillStyle = 'rgba(22,1,3,0.38)';
+      rCtx.fillStyle = 'rgba(20,1,3,0.42)';
       for (let y = 76; y < 120; y += 9) rCtx.fillRect(rx, y, rw, 2);
       for (let x = rx + 10; x < rx + rw - 6; x += 12) rCtx.fillRect(x, 68, 2, 54);
     }
@@ -1426,15 +1472,15 @@ function createProceduralCarTextures(
   rearOpticsEmissiveMap.colorSpace = THREE.SRGBColorSpace;
   rearOpticsEmissiveMap.anisotropy = aniso;
 
-  // --- D. Atlas Único 256x128: Vidros Fumê Fresnel limpos (#04070d, 0.62 lateral / 0.52 para-brisa) + Lente Cristal (0.24):
+  // --- D. Atlas Único 256x128: Vidros Fumê Fresnel limpos S2-C.09 (#03060c, 0.66 lateral / 0.54 para-brisa) + Lente Cristal (0.24):
   const [glC, glCtx] = makeCanvas(256, 128);
   if (glCtx) {
     glCtx.clearRect(0, 0, 256, 128);
-    // Faixa 1: Laterais/Vigia fumê escuro (#04070d, alpha 1.0 -> opacity 0.62)
-    glCtx.fillStyle = 'rgba(4, 7, 13, 1.0)';
+    // Faixa 1: Laterais/Vigia fumê escuro (#03060c, alpha 1.0 -> opacity 0.66)
+    glCtx.fillStyle = 'rgba(3, 6, 12, 1.0)';
     glCtx.fillRect(0, 0, 86, 128);
-    // Faixa 2: Para-brisa fumê (#04070d, alpha 0.839 -> opacity 0.52)
-    glCtx.fillStyle = 'rgba(4, 7, 13, 0.839)';
+    // Faixa 2: Para-brisa fumê (#03060c, alpha 0.818 -> opacity 0.54)
+    glCtx.fillStyle = 'rgba(3, 6, 12, 0.818)';
     glCtx.fillRect(86, 0, 84, 128);
     // Faixa 3: Vidro Óptico Cristal Estriado (#eef5ff -> opacity controlada por shader em 0.24!)
     const crG = glCtx.createLinearGradient(170, 0, 256, 128);
@@ -1501,14 +1547,14 @@ function createProceduralCarTextures(
   const [aoC, aoCtx] = makeCanvas(256, 512);
   if (aoCtx) {
     aoCtx.clearRect(0, 0, 256, 512);
-    // Sombra radial alongada sob a carroceria/assoalho (alpha max 0.78)
+    // Sombra radial alongada sob a carroceria/assoalho (alpha max 0.86)
     aoCtx.save();
     aoCtx.translate(128, 256);
     aoCtx.scale(0.84, 1.82);
     const bellyG = aoCtx.createRadialGradient(0, 0, 22, 0, 0, 146);
-    bellyG.addColorStop(0.0, 'rgba(2, 4, 8, 0.78)');
-    bellyG.addColorStop(0.54, 'rgba(2, 4, 8, 0.64)');
-    bellyG.addColorStop(0.82, 'rgba(3, 5, 10, 0.24)');
+    bellyG.addColorStop(0.0, 'rgba(1, 2, 4, 0.86)');
+    bellyG.addColorStop(0.56, 'rgba(1, 2, 5, 0.72)');
+    bellyG.addColorStop(0.84, 'rgba(2, 4, 8, 0.28)');
     bellyG.addColorStop(1.0, 'rgba(4, 7, 14, 0.0)');
     aoCtx.fillStyle = bellyG;
     aoCtx.beginPath();
@@ -1516,7 +1562,7 @@ function createProceduralCarTextures(
     aoCtx.fill();
     aoCtx.restore();
 
-    // 4 manchas mais densas exatamente sob os 4 pneus largos FLUSH (alpha 0.94)
+    // 4 manchas extra-densas exatamente sob os 4 pneus largos FLUSH (alpha 0.96)
     const wheelPoints: Array<[number, number]> = [
       [-1.485 * 0.5, zFrontAxle],
       [1.485 * 0.5, zFrontAxle],
@@ -1529,14 +1575,14 @@ function createProceduralCarTextures(
       const cy = (0.5 + wz / shadowL) * 512;
       aoCtx.save();
       aoCtx.translate(cx, cy);
-      aoCtx.scale(0.66, 1.28);
-      const wg = aoCtx.createRadialGradient(0, 0, 4, 0, 0, 32);
-      wg.addColorStop(0.0, 'rgba(1, 2, 5, 0.92)');
-      wg.addColorStop(0.55, 'rgba(1, 2, 5, 0.62)');
+      aoCtx.scale(0.70, 1.32);
+      const wg = aoCtx.createRadialGradient(0, 0, 4, 0, 0, 34);
+      wg.addColorStop(0.0, 'rgba(0, 1, 3, 0.96)');
+      wg.addColorStop(0.58, 'rgba(1, 2, 4, 0.72)');
       wg.addColorStop(1.0, 'rgba(2, 4, 8, 0.0)');
       aoCtx.fillStyle = wg;
       aoCtx.beginPath();
-      aoCtx.arc(0, 0, 32, 0, Math.PI * 2);
+      aoCtx.arc(0, 0, 34, 0, Math.PI * 2);
       aoCtx.fill();
       aoCtx.restore();
     }
@@ -1717,9 +1763,9 @@ function applyGlassSpecularAA<T extends THREE.MeshStandardMaterial>(mat: T, cach
         `float glassIsLens = step(0.66, vGlassUv.x);
         float glassNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
         float glassFresnel = pow(1.0 - glassNdv, 3.0);
-        float cabinAlpha = clamp(mix(diffuseColor.a, 0.88, glassFresnel), 0.50, 0.90);
+        float cabinAlpha = clamp(mix(diffuseColor.a, 0.86, glassFresnel), 0.54, 0.88);
         diffuseColor.a = mix(cabinAlpha, 0.24, glassIsLens);
-        outgoingLight += vec3(0.55, 0.68, 0.86) * glassFresnel * (1.0 - glassIsLens) * 0.22;
+        outgoingLight += vec3(0.55, 0.70, 0.90) * glassFresnel * (1.0 - glassIsLens) * 0.15;
         #include <opaque_fragment>`
       );
   };
@@ -1733,7 +1779,8 @@ function applyCarWorldLightmapBath<T extends THREE.MeshStandardMaterial>(
   specSheenGain: number,
   skyRimGain: number,
   shadowAmbientLift: number,
-  enableMetallicFlake = false
+  enableMetallicFlake = false,
+  dampUltraMatteInterior = false
 ): T {
   mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
@@ -1824,6 +1871,15 @@ function applyCarWorldLightmapBath<T extends THREE.MeshStandardMaterial>(
 
           // 4. Rim Fresnel sutil neutro/quente preservando 100% da cor da carroceria no Showroom
           reflectedLight.indirectSpecular += mix(vec3(0.22, 0.24, 0.28), vec3(0.16, 0.26, 0.44), trackActivity) * (fresSoft * ${skyRimGain.toFixed(3)});
+          ${
+            dampUltraMatteInterior
+              ? `{
+            float cadIsInterior = step(0.84, vCadFlakeUv.x);
+            reflectedLight.indirectDiffuse *= mix(1.0, 0.15, cadIsInterior);
+            reflectedLight.indirectSpecular *= mix(1.0, 0.08, cadIsInterior);
+          }`
+              : ''
+          }
         }`
       );
   };
@@ -2791,7 +2847,7 @@ export function buildCadCar3D(
   const shadowW = W_FLARES + 0.48;
   const shadowL = L + 0.55;
   const texBundle = createProceduralCarTextures(
-    spec.defaultPlateText,
+    'GLG-1993',
     options.maxAnisotropy ?? 4,
     spec,
     shadowW,
@@ -2833,14 +2889,16 @@ export function buildCadCar3D(
       envMapIntensity: 1.35,
       side: THREE.FrontSide,
     }),
-    'cad_car_saia_trim_gti93_s2c07',
+    'cad_car_saia_trim_gti93_s2c09',
     0.24,
     0.28,
     0.12,
-    0.04
+    0.04,
+    false,
+    true
   );
 
-  // Vidros fumê Fresnel limpos (#04070d, 0.62 lateral / 0.52 para-brisa, Fresnel 0.22) + lentes cristal estriadas (0.24, 0 emissive, 0 transmission!)
+  // Vidros fumê Fresnel limpos S2-C.09 (#03060c, 0.66 lateral / 0.54 para-brisa, Fresnel 0.15) + lentes cristal estriadas (0.24, 0 emissive, 0 transmission!)
   const glassMaterial = applyGlassSpecularAA(
     new THREE.MeshStandardMaterial({
       map: texBundle.glassLensTex,
@@ -2848,14 +2906,14 @@ export function buildCadCar3D(
       normalScale: new THREE.Vector2(1.05, 0.35),
       color: 0xffffff,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.66,
       depthWrite: false,
       roughness: 0.095,
       metalness: 0.10,
-      envMapIntensity: 2.00,
+      envMapIntensity: 1.75,
       side: THREE.FrontSide,
     }),
-    'car-glass-fresnel-v2'
+    'car-glass-fresnel-v3'
   );
 
   const frontLightMat = new THREE.MeshStandardMaterial({
@@ -2913,7 +2971,7 @@ export function buildCadCar3D(
   const rearOpticsParts: THREE.BufferGeometry[] = [];
   let interiorTriangles = 0;
 
-  const addInterior = (g: THREE.BufferGeometry, hex: number, band: 'satin' | 'matte' = 'matte') => {
+  const addInterior = (g: THREE.BufferGeometry, hex: number, band: 'satin' | 'matte' | 'interior' = 'interior') => {
     const t = g.index ? Math.round(g.index.count / 3) : Math.round(g.getAttribute('position').count / 3);
     interiorTriangles += t;
     saiaTrimParts.push(tagSaiaTrimPart(g, hex, band));
@@ -3015,7 +3073,7 @@ export function buildCadCar3D(
     })
   );
 
-  // Churrasqueira / grelha de ventilação do para-brisa entre capô e vidro dianteiro
+  // Churrasqueira / grelha de ventilação do para-brisa com aletas finas (S2-C.09)
   saiaTrimParts.push(
     tagSaiaTrimPart(
       buildChamferedPrismBounds(-0.72, 0.72, 0.822, 0.842, sToZ(sHoodRear + 0.005), sToZ(sCowl - 0.06), 0.005),
@@ -3023,6 +3081,15 @@ export function buildCadCar3D(
       'matte'
     )
   );
+  for (const cx of [-0.42, -0.14, 0.14, 0.42]) {
+    saiaTrimParts.push(
+      tagSaiaTrimPart(
+        buildChamferedPrismBounds(cx - 0.10, cx + 0.10, 0.840, 0.845, sToZ(sHoodRear + 0.002), sToZ(sCowl - 0.014), 0.001),
+        0x181c22,
+        'satin'
+      )
+    );
+  }
 
   // 2. TETO INDEPENDENTE (dupla curvatura +3.0 cm transversal, +0.6 cm longitudinal)
   paintParts.push(
@@ -3225,7 +3292,9 @@ export function buildCadCar3D(
   };
 
   // S2-C.08: Cortes físicos reais nos 4 cantos (pisca âmbar 9.5 cm, lanterna traseira 9.0 cm!)
-  const sFenderOpticCut = sNose - 0.095; // 1.785 m — para-lama para exatamente no pisca âmbar envolvente (9.5 cm)!
+  const sFenderOpticCut = sNose - 0.075; // 1.805 m — S2-C.09: pisca âmbar enxugado dobrando 7.5 cm pela lateral!
+  // Referencial dextrogiro validado: F = (0,0,-1) [sToZ(s)=zMidWB-s], U = (0,1,0) => R = normalize(F × U) = (+1,0,0)!
+  const rightSign: -1 | 1 = 1;
   const sRearOpticCut = sRearPanel + 0.090; // -1.690 m — lateral traseira abre vão real para a lanterna curva!
 
   // 3. LATERAIS: PARA-LAMAS, PORTAS, MAÇANETAS, RETROVISORES, TAMPA DE COMBUSTÍVEL, SAIA "SAIA E BLUSA"
@@ -3334,18 +3403,18 @@ export function buildCadCar3D(
       )
     );
 
-    // Nicho recuado (-1.8 cm) + maçaneta 3D preta acompanhando Coluna B (-0.20 m): s = sDoorRear + 0.10 = -0.35 m
+    // S2-C.09: Maçanetas 3D (15 × 2.8 cm, +2.0 cm proud) + nicho (-1.4 cm) + fechadura cromada real (r = 0.010 m + fenda!)
     const sDoorHandle = sDoorRear + 0.10;
-    const xDoorS = evalSideX(sDoorHandle, 0.76);
+    const xDoorS = evalSideX(sDoorHandle, 0.745);
     saiaTrimParts.push(
       tagSaiaTrimPart(
         buildRecessedCavity({
           cx: side * (xDoorS + 0.001),
-          cy: 0.760,
+          cy: 0.745,
           cz: sToZ(sDoorHandle),
-          width: 0.135,
-          height: 0.042,
-          depth: 0.018,
+          width: 0.140,
+          height: 0.046,
+          depth: 0.014,
           wallBevel: 0.004,
           facing: side > 0 ? '+x' : '-x',
           lipThickness: 0.003,
@@ -3357,20 +3426,41 @@ export function buildCadCar3D(
     saiaTrimParts.push(
       tagSaiaTrimPart(
         buildChamferedPrismBounds(
-          Math.min(side * (xDoorS - 0.004), side * (xDoorS + 0.012)),
-          Math.max(side * (xDoorS - 0.004), side * (xDoorS + 0.012)),
-          0.752,
-          0.768,
-          sToZ(sDoorHandle + 0.052),
-          sToZ(sDoorHandle - 0.052),
-          0.003
+          Math.min(side * (xDoorS - 0.002), side * (xDoorS + 0.020)),
+          Math.max(side * (xDoorS - 0.002), side * (xDoorS + 0.020)),
+          0.731,
+          0.759,
+          sToZ(sDoorHandle + 0.075),
+          sToZ(sDoorHandle - 0.075),
+          0.004
         ),
         beltMoldingHex,
         'satin'
       )
     );
+    // Cilindro metálico cromado da fechadura (r = 0.010 m) na extremidade traseira da maçaneta + fenda preta vertical
+    const zLockD = sToZ(sDoorHandle - 0.056);
+    const doorLockCyl = new THREE.CylinderGeometry(0.010, 0.010, 0.005, 14);
+    doorLockCyl.rotateZ(Math.PI * 0.5);
+    doorLockCyl.translate(side * (xDoorS + 0.021), 0.745, zLockD);
+    frontOpticsParts.push(setGeometryUvRect(doorLockCyl, 0.87, 0.52, 0.99, 0.98));
+    saiaTrimParts.push(
+      tagSaiaTrimPart(
+        buildChamferedPrismBounds(
+          Math.min(side * (xDoorS + 0.022), side * (xDoorS + 0.025)),
+          Math.max(side * (xDoorS + 0.022), side * (xDoorS + 0.025)),
+          0.739,
+          0.751,
+          zLockD - 0.0014,
+          zLockD + 0.0014,
+          0.0004
+        ),
+        coreDarkHex,
+        'matte'
+      )
+    );
 
-    // Retrovisor aerodinâmico em cunha S2-C.08 (varredura 22° em planta, altura 7.8 -> 6.2 cm, borda frontal chanfrada r = 1.4 cm)
+    // Retrovisor aerodinâmico em cunha S2-C.09 (varredura 24° em planta, largura 14 cm, altura 7.8 -> 5.8 cm, borda frontal r = 1.6 cm)
     const xMirBase = evalSideX(0.67, 0.855);
     const triBaseShape = new THREE.Shape();
     triBaseShape.moveTo(-sToZ(0.715), 0.840);
@@ -3385,41 +3475,41 @@ export function buildCadCar3D(
     const zMir = sToZ(0.655);
     const mirRows: Pt3[][] = [];
     const mirSegs = 6;
-    const mirSpan = 0.145;
-    const sweepTotal = mirSpan * Math.tan(THREE.MathUtils.degToRad(22)); // 22° exatos em planta!
+    const mirSpan = 0.140;
+    const sweepTotal = mirSpan * Math.tan(THREE.MathUtils.degToRad(24)); // 24° exatos em planta!
     for (let k = 0; k <= mirSegs; k++) {
       const t = k / mirSegs;
       const mx = side * (xMirBase - 0.006 + t * mirSpan);
-      const hHalf = THREE.MathUtils.lerp(0.039, 0.031, t); // 7.8 cm base -> 6.2 cm ponta!
+      const hHalf = THREE.MathUtils.lerp(0.039, 0.029, t); // 7.8 cm base -> 5.8 cm ponta!
       const yMid = 0.896 + t * 0.006;
       const zSweep = t * sweepTotal;
       const zLead = zMir - 0.052 + zSweep;
-      const zTrail = zMir + 0.034 + zSweep * 0.78;
-      // Borda dianteira chanfrada suave (r = 1.4 cm)
+      const zTrail = zMir + 0.034 + zSweep * 0.76;
+      // Borda dianteira arredondada (r = 1.6 cm)
       mirRows.push([
         [mx, yMid - hHalf, zTrail],
-        [mx, yMid - hHalf * 0.86, zLead + 0.014],
+        [mx, yMid - hHalf * 0.84, zLead + 0.016],
         [mx, yMid - hHalf * 0.25, zLead],
         [mx, yMid + hHalf * 0.25, zLead],
-        [mx, yMid + hHalf * 0.86, zLead + 0.014],
+        [mx, yMid + hHalf * 0.84, zLead + 0.016],
         [mx, yMid + hHalf, zTrail],
         [mx, yMid - hHalf, zTrail],
       ]);
     }
     paintParts.push(buildClosedTubeFromRings(mirRows, true));
-    // Face traseira espelhada embutida na carcaça
+    // Face traseira espelhada escura embutida na carcaça
     saiaTrimParts.push(
       tagSaiaTrimPart(
         buildChamferedPrismBounds(
-          Math.min(side * (xMirBase + 0.030), side * (xMirBase + 0.132)),
-          Math.max(side * (xMirBase + 0.030), side * (xMirBase + 0.132)),
-          0.868,
-          0.922,
-          zMir + 0.050 + sweepTotal * 0.42,
-          zMir + 0.056 + sweepTotal * 0.42,
+          Math.min(side * (xMirBase + 0.028), side * (xMirBase + 0.128)),
+          Math.max(side * (xMirBase + 0.028), side * (xMirBase + 0.128)),
+          0.869,
+          0.921,
+          zMir + 0.049 + sweepTotal * 0.42,
+          zMir + 0.055 + sweepTotal * 0.42,
           0.002
         ),
-        0x708090,
+        0x222933,
         'silver'
       )
     );
@@ -3482,44 +3572,48 @@ export function buildCadCar3D(
       )
     );
 
-    // Tampa redonda externa preta de combustível 100% visível na lateral DIREITA (side === 1, s = sRearAxle - 0.16, y = 0.725 m!)
-    if (side === 1) {
+    // Tampa redonda externa preta de combustível na lateral DIREITA REAL (rightSign = +1 via R = normalize(F × U)!)
+    if (side === rightSign) {
       const sFuel = sRearAxle - 0.16;
       const zFuel = sToZ(sFuel);
       const yFuel = 0.725;
-      const fuelSurf = evalSideSurface(sFuel, yFuel, 1);
-      const xFuel = fuelSurf.pos.x;
+      const fuelSurf = evalSideSurface(sFuel, yFuel, rightSign);
       const nFuel = fuelSurf.normal.clone();
+      const xFuel = rightSign * (Math.abs(fuelSurf.pos.x) + 0.002); // face externa real (+2 mm)!
       const qFuel = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), nFuel);
 
-      // Bocal circular escuro (r = 0.050 m, #090b0f, recuo -4 mm)
+      // Bocal circular escuro (r = 0.050 m, #090b0f)
       const wellGeo = new THREE.CylinderGeometry(0.050, 0.050, 0.008, 22);
       wellGeo.applyQuaternion(qFuel);
-      wellGeo.translate(xFuel - nFuel.x * 0.004, yFuel - nFuel.y * 0.004, zFuel - nFuel.z * 0.004);
+      wellGeo.translate(xFuel - nFuel.x * 0.003, yFuel - nFuel.y * 0.003, zFuel - nFuel.z * 0.003);
       saiaTrimParts.push(tagSaiaTrimPart(wellGeo, 0x090b0f, 'matte'));
 
-      // Tampa redonda externa preta fosca saliente (+1.1 cm proud, r = 0.044 m, #15181e)
-      const capGeo = new THREE.CylinderGeometry(0.043, 0.044, 0.015, 22);
+      // Tampa redonda externa preto fosco bem saliente (+1.2 cm proud, r = 0.045 m, #14171d)
+      const capGeo = new THREE.CylinderGeometry(0.044, 0.045, 0.016, 24);
       capGeo.applyQuaternion(qFuel);
-      capGeo.translate(xFuel + nFuel.x * 0.0035, yFuel + nFuel.y * 0.0035, zFuel + nFuel.z * 0.0035);
-      saiaTrimParts.push(tagSaiaTrimPart(capGeo, 0x15181e, 'satin'));
+      capGeo.translate(xFuel + nFuel.x * 0.004, yFuel + nFuel.y * 0.004, zFuel + nFuel.z * 0.004);
+      saiaTrimParts.push(tagSaiaTrimPart(capGeo, 0x14171d, 'satin'));
 
-      // Pega central horizontal chanfrada (6.4 × 1.5 cm, +5 mm extra) rotacionada por qFuel!
-      const gripGeo = buildChamferedPrismBounds(-0.032, 0.032, -0.004, 0.005, -0.0075, 0.0075, 0.002);
+      // Pega central horizontal chanfrada (6.6 × 1.6 cm, +5 mm extra)
+      const gripGeo = buildChamferedPrismBounds(-0.033, 0.033, -0.004, 0.005, -0.008, 0.008, 0.002);
       gripGeo.rotateY(Math.PI * 0.5);
       gripGeo.applyQuaternion(qFuel);
-      gripGeo.translate(xFuel + nFuel.x * 0.012, yFuel + nFuel.y * 0.012, zFuel + nFuel.z * 0.012);
+      gripGeo.translate(xFuel + nFuel.x * 0.013, yFuel + nFuel.y * 0.013, zFuel + nFuel.z * 0.013);
       saiaTrimParts.push(tagSaiaTrimPart(gripGeo, 0x1c2028, 'satin'));
 
-      // Miolo metálico prata da chave (r = 0.008 m, #cdd5de -> atlas cromo)
+      // Miolo metálico cromado (r = 0.008 m) + fenda preta da chave
       const lockGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.005, 14);
       lockGeo.applyQuaternion(qFuel);
-      lockGeo.translate(xFuel + nFuel.x * 0.017, yFuel + nFuel.y * 0.017, zFuel + nFuel.z * 0.017);
+      lockGeo.translate(xFuel + nFuel.x * 0.018, yFuel + nFuel.y * 0.018, zFuel + nFuel.z * 0.018);
       frontOpticsParts.push(setGeometryUvRect(lockGeo, 0.87, 0.52, 0.99, 0.98));
+      const slotGeo = buildChamferedPrismBounds(-0.0045, 0.0045, -0.001, 0.002, -0.0012, 0.0012, 0.0002);
+      slotGeo.applyQuaternion(qFuel);
+      slotGeo.translate(xFuel + nFuel.x * 0.0205, yFuel + nFuel.y * 0.0205, zFuel + nFuel.z * 0.0205);
+      saiaTrimParts.push(tagSaiaTrimPart(slotGeo, coreDarkHex, 'matte'));
     }
 
-    // S2-C.08: Friso preto, filete vermelho GTI e saia grafite (y = 0.140..0.455 m) divididos em 3 BLOCOS INDEPENDENTES
-    //          (frente, porta, traseira) deixando fendas físicas contínuas de 6 mm em sDoorFront e sDoorRear até y = 0.140 m!
+    // S2-C.09: Friso preto, filete vermelho GTI e saia grafite (y = 0.140..0.455 m) divididos em 3 BLOCOS INDEPENDENTES
+    //          com fenda física nítida de 8 mm em sDoorFront e sDoorRear + batente preto recuado até y = 0.140 m!
     const sSkirtF = sFrontAxle - arch.archRadiusM + 0.01;
     const sSkirtR = sRearAxle + arch.archRadiusM - 0.01;
     const orientSide = (arr: THREE.Vector3[]) => (side > 0 ? arr.reverse() : arr);
@@ -3534,10 +3628,28 @@ export function buildCadCar3D(
       [-0.070, 0.140 - 0.445 + 0.02],
     ];
     const sideSegments: Array<[number, number]> = [
-      [sSkirtF, sDoorFront + 0.003],
-      [sDoorFront - 0.003, sDoorRear + 0.003],
-      [sDoorRear - 0.003, sSkirtR],
+      [sSkirtF, sDoorFront + 0.0045],
+      [sDoorFront - 0.0045, sDoorRear + 0.0045],
+      [sDoorRear - 0.0045, sSkirtR],
     ];
+    // Fundo preto recuado (-0.008 m) atrás de cada fenda da saia/borrachão até y = 0.140 m (leitura nítida!)
+    for (const sGap of [sDoorFront, sDoorRear]) {
+      saiaTrimParts.push(
+        tagSaiaTrimPart(
+          buildChamferedPrismBounds(
+            Math.min(side * (halfWDoor - 0.022), side * (halfWDoor - 0.003)),
+            Math.max(side * (halfWDoor - 0.022), side * (halfWDoor - 0.003)),
+            0.140,
+            0.472,
+            sToZ(sGap) - 0.006,
+            sToZ(sGap) + 0.006,
+            0.001
+          ),
+          coreDarkHex,
+          'matte'
+        )
+      );
+    }
     for (const [segA, segB] of sideSegments) {
       if (segA <= segB + 0.004) continue;
       const moldPts = orientSide([
@@ -3558,6 +3670,11 @@ export function buildCadCar3D(
       ]);
       saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(skirtPts, skirtProf, { upHint: [0, 1, 0], capEnds: true }), skirtTitanHex, 'silver'));
     }
+    // Badge lateral "GT1" (10 × 2.4 cm) no borrachão logo atrás do corte traseiro da porta (s = -0.56 m)
+    const sideBadge = new THREE.PlaneGeometry(0.100, 0.024);
+    sideBadge.rotateY(side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+    sideBadge.translate(side * (halfWDoor + 0.034), 0.455, sToZ(-0.56));
+    frontOpticsParts.push(setGeometryUvRect(sideBadge, 0.70, 0.01, 0.86, 0.16));
 
     // Prolongamentos da saia antes do arco dianteiro e depois do arco traseiro
     const addCornerSkirt = (sA: number, sB: number) => {
@@ -3589,7 +3706,7 @@ export function buildCadCar3D(
     [0.002, 0.012],   // borda superior chanfrada r = 2.0 cm
     [-0.068, 0.014],
   ];
-  const bmpFrontPath = buildRoundedUPathXZ(halfWDoor + 0.006, zNose + 0.24, zFrontBmpTip + 0.022, 0.120, true, 0.014, 6);
+  const bmpFrontPath = buildRoundedUPathXZ(halfWDoor + 0.006, zNose + 0.24, zFrontBmpTip + 0.022, 0.110, true, 0.014, 7);
   const bmpFrontPts = bmpFrontPath.map((p) => new THREE.Vector3(p[0], 0.455, p[1])).reverse();
   saiaTrimParts.push(
     tagSaiaTrimPart(buildSweptStrip(bmpFrontPts, bmpFrontProf, { upHint: [0, 1, 0], capEnds: true }), skirtTitanHex, 'silver')
@@ -3609,15 +3726,15 @@ export function buildCadCar3D(
     tagSaiaTrimPart(buildSweptStrip(bmpFrontPts, fLipProf, { upHint: [0, 1, 0], capEnds: true }), beltMoldingHex, 'matte')
   );
 
-  // S2-C.08: Entrada de ar central ampla (0.72 × 0.090 m, recuo -4.5 cm, 2 aletas pretas!)
+  // S2-C.09: Entrada de ar central ampla (0.70 × 0.088 m, recuo -4.5 cm, 2 aletas pretas!)
   saiaTrimParts.push(
     tagSaiaTrimPart(
       buildRecessedCavity({
         cx: 0,
         cy: 0.240,
         cz: zBumpFaceF + 0.038,
-        width: 0.72,
-        height: 0.090,
+        width: 0.70,
+        height: 0.088,
         depth: 0.045,
         wallBevel: 0.005,
         facing: '-z',
@@ -3630,7 +3747,7 @@ export function buildCadCar3D(
   for (const slatY of [0.222, 0.258]) {
     saiaTrimParts.push(
       tagSaiaTrimPart(
-        buildChamferedPrismBounds(-0.345, 0.345, slatY - 0.005, slatY + 0.005, zBumpFaceF + 0.024, zBumpFaceF + 0.050, 0.002),
+        buildChamferedPrismBounds(-0.335, 0.335, slatY - 0.005, slatY + 0.005, zBumpFaceF + 0.024, zBumpFaceF + 0.050, 0.002),
         beltMoldingHex,
         'satin'
       )
@@ -3653,20 +3770,21 @@ export function buildCadCar3D(
         'satin'
       )
     );
-    // Cavidades laterais dos faróis de neblina inferiores (x = ±0.53 m, y = 0.235 m)
+    // Moldura fina preta (6 mm) + cavidade dos faróis de neblina inferiores (x = ±0.56 m, y = 0.235 m, 14 × 5.2 cm)
     saiaTrimParts.push(
       tagSaiaTrimPart(
         buildRecessedCavity({
-          cx: side * 0.530,
+          cx: side * 0.560,
           cy: 0.235,
           cz: zBumpFaceF + 0.038,
-          width: 0.156,
-          height: 0.072,
+          width: 0.146,
+          height: 0.058,
           depth: 0.032,
-          wallBevel: 0.004,
+          wallBevel: 0.003,
           facing: '-z',
+          lipThickness: 0.006,
         }),
-        coreDarkHex,
+        0x0c0f14,
         'matte'
       )
     );
@@ -3760,17 +3878,18 @@ export function buildCadCar3D(
 
     paintParts.push(buildClosedTubeFromRings([ringP0, ringP1, ringP2, ringP3], true));
 
-    // Quebra-vento basculante (s = +0.71 -> +0.46 m): haste vertical preta nítida (2.2 cm × 1.6 cm) + trava!
-    const tMul = THREE.MathUtils.clamp((sCowl - 0.460) / (sCowl - sRoofFront), 0, 1);
+    // Quebra-vento basculante S2-C.09: haste vertical divisória preta (2.4 × 1.8 cm) em s = sDoorFront - 0.24 m = 0.490 m!
+    const sVentDiv = sDoorFront - 0.24;
+    const tMul = THREE.MathUtils.clamp((sCowl - sVentDiv) / (sCowl - sRoofFront), 0, 1);
     const mulXTop = THREE.MathUtils.lerp(P0[0], P1[0], tMul) - side * 0.018;
     const mulYTop = THREE.MathUtils.lerp(P0[1], P1[1] - hRail, tMul);
-    const mulBot = new THREE.Vector3(side * (evalSideX(0.460, 0.842) - 0.026), 0.842, sToZ(0.460));
-    const mulTop = new THREE.Vector3(mulXTop, mulYTop, sToZ(0.460));
+    const mulBot = new THREE.Vector3(side * (evalSideX(sVentDiv, 0.842) - 0.022), 0.842, sToZ(sVentDiv));
+    const mulTop = new THREE.Vector3(mulXTop, mulYTop, sToZ(sVentDiv));
     saiaTrimParts.push(
-      tagSaiaTrimPart(buildSweptStrip([mulBot, mulTop], [[-0.011, -0.008], [0.011, -0.008], [0.011, 0.008], [-0.011, 0.008]]), windowTrimHex, 'matte')
+      tagSaiaTrimPart(buildSweptStrip([mulBot, mulTop], [[-0.012, -0.009], [0.012, -0.009], [0.012, 0.009], [-0.012, 0.009]]), windowTrimHex, 'matte')
     );
-    // Trinco/trava basculante preto no canto interno inferior traseiro do quebra-vento (s = +0.48 m)
-    const xLatch = evalSideX(0.48, 0.878) - 0.030;
+    // Trinco/trava basculante preto no canto interno inferior traseiro do quebra-vento
+    const xLatch = evalSideX(sVentDiv + 0.02, 0.878) - 0.030;
     saiaTrimParts.push(
       tagSaiaTrimPart(
         buildChamferedPrismBounds(
@@ -3778,8 +3897,8 @@ export function buildCadCar3D(
           Math.max(side * (xLatch - 0.010), side * (xLatch + 0.012)),
           0.868,
           0.892,
-          sToZ(0.495),
-          sToZ(0.468),
+          sToZ(sVentDiv + 0.032),
+          sToZ(sVentDiv + 0.006),
           0.003
         ),
         0x0d1015,
@@ -3799,7 +3918,7 @@ export function buildCadCar3D(
       tagSaiaTrimPart(buildSweptStrip([bBot, bTop], [[-0.026, -0.012], [0.026, -0.012], [0.026, 0.012], [-0.026, 0.012]]), windowTrimHex, 'matte')
     );
 
-    // Guarnição de borracha preta fosca em relevo (1.6–1.8 cm) contornando as janelas + base inferior
+    // Guarnições grossas de borracha preta fosca (1.8 cm) em todas as aberturas laterais
     const winFramePts = [
       new THREE.Vector3(P0[0] - side * 0.024, 0.846, P0[2] + 0.022),
       new THREE.Vector3(P1[0] - side * 0.022, 1.205, P1[2] + 0.022),
@@ -3807,7 +3926,21 @@ export function buildCadCar3D(
       new THREE.Vector3(side * (xCBase - 0.020), 0.858, sToZ(-1.25)),
       new THREE.Vector3(P0[0] - side * 0.024, 0.846, P0[2] + 0.022),
     ];
-    saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(winFramePts, frameProf), windowTrimHex, 'matte'));
+    saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(winFramePts, [[-0.009, -0.009], [0.009, -0.009], [0.009, 0.009], [-0.009, 0.009]]), windowTrimHex, 'matte'));
+    // Pestana horizontal externa de borracha contínua (altura 2.0 cm, saliência +9 mm) sobre a linha de cintura!
+    const beltSealPts = [
+      new THREE.Vector3(side * (evalSideX(0.715, 0.843) - 0.014), 0.849, sToZ(0.715)),
+      new THREE.Vector3(side * (evalSideX(0.0, 0.853) - 0.014), 0.856, sToZ(0.0)),
+      new THREE.Vector3(side * (evalSideX(-0.65, 0.859) - 0.014), 0.861, sToZ(-0.65)),
+      new THREE.Vector3(side * (xCBase - 0.012), 0.863, sToZ(-1.25)),
+    ];
+    saiaTrimParts.push(
+      tagSaiaTrimPart(
+        buildSweptStrip(beltSealPts, [[-0.009, -0.010], [0.010, -0.010], [0.010, 0.010], [-0.009, 0.010]], { upHint: [0, 1, 0], capEnds: true }),
+        windowTrimHex,
+        'matte'
+      )
+    );
 
     // Vidro lateral fumê esportivo (S2-C.08: porta 1.16m / total 1.96m = 59.2% porta / 40.8% vigia traseiro!)
     const glassSideRows: Pt3[][] = [];
@@ -3851,7 +3984,7 @@ export function buildCadCar3D(
     ]);
   }
   glassPart(orientOutward(buildOrientedQuadStrip(wsPts, false), [0, 0.65, -0.75]), 0.35, 0.1, 0.64, 0.9);
-  // Borda serigrafada/borracha preta fosca (1.8 cm / 2.8 cm) no para-brisa + 2 limpadores
+  // Moldura perimetral grossa de borracha preta fosca (largura 2.4 cm, +7 mm sobre o vidro!) + 2 limpadores
   const wsSealPts = [
     new THREE.Vector3(-xCowlWS, 0.844, sToZ(sCowl - 0.014)),
     new THREE.Vector3(-0.604, 1.212, p1Z + 0.018),
@@ -3859,8 +3992,8 @@ export function buildCadCar3D(
     new THREE.Vector3(xCowlWS, 0.844, sToZ(sCowl - 0.014)),
     new THREE.Vector3(-xCowlWS, 0.844, sToZ(sCowl - 0.014)),
   ];
-  saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(wsSealPts, [[-0.014, -0.014], [0.014, -0.014], [0.014, 0.010], [-0.014, 0.010]]), windowTrimHex, 'matte'));
-  // 2 limpadores dianteiros pretos nítidos (#12151a, espessura 1.2 cm, +6 mm sobre o vidro!)
+  saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(wsSealPts, [[-0.012, -0.012], [0.012, -0.012], [0.012, 0.008], [-0.012, 0.008]]), windowTrimHex, 'matte'));
+  // 2 limpadores dianteiros pretos nítidos (#101318, espessura 1.2 cm, +6 mm sobre o vidro!)
   for (const wx of [-0.42, 0.10]) {
     saiaTrimParts.push(
       tagSaiaTrimPart(
@@ -3868,13 +4001,13 @@ export function buildCadCar3D(
           new THREE.Vector3(wx, 0.858, sToZ(sCowl + 0.002)),
           new THREE.Vector3(wx + 0.42, 0.896, sToZ(sCowl - 0.044)),
         ], [[-0.006, -0.006], [0.006, -0.006], [0.006, 0.006], [-0.006, 0.006]], { capEnds: true }),
-        0x12151a,
+        0x101318,
         'matte'
       )
     );
   }
 
-  // Vigia traseiro fumê esportivo (Fresnel Schlick -> faixa u ∈ [0.02..0.31]) + borracha/serigrafia + limpador traseiro!
+  // Vigia traseiro fumê esportivo (Fresnel Schlick -> faixa u ∈ [0.02..0.31]) + borracha 2.4 cm + limpador traseiro 34 cm!
   const rgPts: Pt3[][] = [];
   for (let i = 0; i <= 8; i++) {
     const t = i / 8;
@@ -3883,34 +4016,38 @@ export function buildCadCar3D(
     const curve = (1 - Math.pow(t * 2 - 1, 2)) * 0.018;
     rgPts.push([
       [xTop, 1.209, p2Z - 0.016 + curve * 0.5],
-      [xBot, 0.865, sToZ(sHatchGlassEnd - curve)],
+      [xBot, 0.862, sToZ(sHatchGlassEnd - curve)],
     ]);
   }
   glassPart(orientOutward(buildOrientedQuadStrip(rgPts, false), [0, 0.62, 0.78]), 0.02, 0.1, 0.31, 0.9);
   const rgSealPts = [
-    new THREE.Vector3(-0.702, 0.865, sToZ(sHatchGlassEnd)),
+    new THREE.Vector3(-0.702, 0.862, sToZ(sHatchGlassEnd)),
     new THREE.Vector3(-0.600, 1.209, p2Z - 0.016),
     new THREE.Vector3(0.600, 1.209, p2Z - 0.016),
-    new THREE.Vector3(0.702, 0.865, sToZ(sHatchGlassEnd)),
-    new THREE.Vector3(-0.702, 0.865, sToZ(sHatchGlassEnd)),
+    new THREE.Vector3(0.702, 0.862, sToZ(sHatchGlassEnd)),
+    new THREE.Vector3(-0.702, 0.862, sToZ(sHatchGlassEnd)),
   ];
-  saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(rgSealPts, [[-0.014, -0.014], [0.014, -0.014], [0.014, 0.010], [-0.014, 0.010]]), windowTrimHex, 'matte'));
-  // Limpador traseiro nítido (#12151a): pivô central + braço inclinado 22° para esquerda + palheta 32 cm horizontal!
+  saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(rgSealPts, [[-0.012, -0.012], [0.012, -0.012], [0.012, 0.008], [-0.012, 0.008]]), windowTrimHex, 'matte'));
+  // Limpador traseiro nítido (#101318): pivô central r=0.014 m + braço 18° à esquerda + palheta 34 cm (+7 mm)!
+  const rwPivot = new THREE.CylinderGeometry(0.014, 0.015, 0.018, 12);
+  rwPivot.rotateX(Math.PI * 0.32);
+  rwPivot.translate(0.00, 0.874, sToZ(sHatchGlassEnd - 0.010));
+  saiaTrimParts.push(tagSaiaTrimPart(rwPivot, 0x101318, 'matte'));
   saiaTrimParts.push(
     tagSaiaTrimPart(
       buildSweptStrip([
-        new THREE.Vector3(0.00, 0.878, sToZ(sHatchGlassEnd - 0.014)),
-        new THREE.Vector3(-0.18, 0.952, sToZ(sHatchGlassEnd - 0.102)),
+        new THREE.Vector3(0.00, 0.880, sToZ(sHatchGlassEnd - 0.018)),
+        new THREE.Vector3(-0.18, 0.948, sToZ(sHatchGlassEnd - 0.098)),
       ], [[-0.006, -0.006], [0.006, -0.006], [0.006, 0.006], [-0.006, 0.006]], { capEnds: true }),
-      0x12151a,
+      0x101318,
       'matte'
     ),
     tagSaiaTrimPart(
       buildSweptStrip([
-        new THREE.Vector3(-0.34, 0.952, sToZ(sHatchGlassEnd - 0.102)),
-        new THREE.Vector3(-0.02, 0.952, sToZ(sHatchGlassEnd - 0.102)),
-      ], [[-0.007, -0.006], [0.007, -0.006], [0.007, 0.006], [-0.007, 0.006]], { capEnds: true }),
-      0x12151a,
+        new THREE.Vector3(-0.35, 0.948, sToZ(sHatchGlassEnd - 0.098)),
+        new THREE.Vector3(-0.01, 0.948, sToZ(sHatchGlassEnd - 0.098)),
+      ], [[-0.006, -0.006], [0.006, -0.006], [0.006, 0.006], [-0.006, 0.006]], { capEnds: true }),
+      0x101318,
       'matte'
     )
   );
@@ -3995,68 +4132,79 @@ export function buildCadCar3D(
     )
   );
 
-  // S2-C.08: Aerofólio maciço GTI (#15181e, espessura 4.4 cm × profundidade 12.5 cm, x ∈ [-0.62, +0.62] m)
-  //          montado 2.4 cm acima da base do vidro traseiro com 2 apoios + endplates abraçando a base das Colunas C!
+  // S2-C.09: Fechadura real do porta-malas (x = 0.000 m, y = 0.754 m — 4 cm acima do rebaixo da placa!)
+  const tLockBtn = new THREE.CylinderGeometry(0.019, 0.020, 0.012, 18);
+  tLockBtn.rotateX(Math.PI * 0.5);
+  tLockBtn.translate(0, 0.754, zRearPanel + 0.020);
+  saiaTrimParts.push(tagSaiaTrimPart(tLockBtn, 0x14171d, 'satin'));
+  const tLockCyl = new THREE.CylinderGeometry(0.009, 0.009, 0.006, 14);
+  tLockCyl.rotateX(Math.PI * 0.5);
+  tLockCyl.translate(0, 0.754, zRearPanel + 0.027);
+  frontOpticsParts.push(setGeometryUvRect(tLockCyl, 0.87, 0.52, 0.99, 0.98));
+  saiaTrimParts.push(
+    tagSaiaTrimPart(buildChamferedPrismBounds(-0.0014, 0.0014, 0.748, 0.760, zRearPanel + 0.028, zRearPanel + 0.031, 0.0004), coreDarkHex, 'matte')
+  );
+
+  // S2-C.09: Aerofólio traseiro maciço GL GT1 (#14171d, altura 5.2 cm × prof. 14.0 cm, x ∈ [-0.64, +0.64] m,
+  //          projeção traseira +6.0 cm além do vigia, montado 3.0 cm acima da base + 2 abas laterais abraçando as Colunas C!)
   const airfoilProf: Pt2[] = [
-    [-0.0625, -0.022],
-    [0.0625, -0.019],
-    [0.0625, 0.017],
-    [0.014, 0.022],
-    [-0.0625, 0.019],
+    [-0.070, -0.026],
+    [0.070, -0.022],
+    [0.070, 0.022],
+    [0.016, 0.026],
+    [-0.070, 0.022],
   ];
   const wingPts: THREE.Vector3[] = [];
   for (let k = 0; k <= 8; k++) {
     const t = (k / 8) * 2 - 1;
-    wingPts.push(new THREE.Vector3(t * 0.62, 0.896 + (1 - t * t) * 0.005, sToZ(sHatchGlassEnd + 0.012 - (1 - t * t) * 0.018)));
+    wingPts.push(new THREE.Vector3(t * 0.64, 0.918 + (1 - t * t) * 0.006, sToZ(sHatchGlassEnd - 0.038 - (1 - t * t) * 0.018)));
   }
   saiaTrimParts.push(
-    tagSaiaTrimPart(buildSweptStrip(wingPts, airfoilProf, { upHint: [0, 1, 0], capEnds: true }), wingHex, 'satin')
+    tagSaiaTrimPart(buildSweptStrip(wingPts, airfoilProf, { upHint: [0, 1, 0], capEnds: true }), 0x14171d, 'satin')
   );
-  // Endplates laterais integradas rente à base das Colunas C + 2 apoios centrais discretos
+  // 2 abas laterais sólidas abraçando as extremidades inferiores das Colunas C + 2 apoios discretos
   for (const side of [-1, 1] as const) {
     saiaTrimParts.push(
       tagSaiaTrimPart(
         buildChamferedPrismBounds(
-          Math.min(side * 0.598, side * 0.638),
-          Math.max(side * 0.598, side * 0.638),
-          0.862,
-          0.916,
-          sToZ(sHatchGlassEnd + 0.072),
-          sToZ(sHatchGlassEnd - 0.044),
-          0.005
+          Math.min(side * 0.614, side * 0.662),
+          Math.max(side * 0.614, side * 0.662),
+          0.860,
+          0.946,
+          sToZ(sHatchGlassEnd + 0.048),
+          sToZ(sHatchGlassEnd - 0.112),
+          0.006
         ),
-        wingHex,
+        0x14171d,
         'satin'
       )
     );
   }
-  for (const px of [-0.24, 0.24]) {
-    const bow = (1 - Math.pow(px / 0.62, 2)) * 0.018;
+  for (const px of [-0.26, 0.26]) {
+    const bow = (1 - Math.pow(px / 0.64, 2)) * 0.018;
     saiaTrimParts.push(
       tagSaiaTrimPart(
-        buildChamferedPrismBounds(px - 0.022, px + 0.022, 0.858, 0.888, sToZ(sHatchGlassEnd + 0.052 - bow), sToZ(sHatchGlassEnd - 0.028 - bow), 0.004),
-        wingHex,
+        buildChamferedPrismBounds(px - 0.024, px + 0.024, 0.858, 0.902, sToZ(sHatchGlassEnd + 0.016 - bow), sToZ(sHatchGlassEnd - 0.078 - bow), 0.005),
+        0x14171d,
         'satin'
       )
     );
   }
 
-  // Interior 100% carvão fosco (#0c0f14, zero vazamento cinza claro!) — apenas fina faixa vermelha Recaro GTI
-  addInterior(buildChamferedPrismBounds(-0.62, 0.62, 0.59, 0.775, sToZ(0.68), sToZ(0.42), 0.022), 0x0c0f14, 'matte');
-  addInterior(buildChamferedPrismBounds(-0.14, 0.14, 0.25, 0.59, sToZ(0.48), sToZ(-0.28), 0.018), 0x090c11, 'matte');
-  addInterior(buildChamferedPrismBounds(-0.62, 0.62, 0.76, 0.815, sToZ(-1.02), sToZ(-1.62), 0.012), 0x0c0f14, 'matte');
+  // Interior 100% carvão ultra-escuro (#090b0f, band 'interior' -> rough 0.94, metal 0.0, envMap ≈ 0.15!)
+  addInterior(buildChamferedPrismBounds(-0.62, 0.62, 0.59, 0.775, sToZ(0.68), sToZ(0.42), 0.022), 0x090b0f, 'interior');
+  addInterior(buildChamferedPrismBounds(-0.14, 0.14, 0.25, 0.59, sToZ(0.48), sToZ(-0.28), 0.018), 0x07090d, 'interior');
+  addInterior(buildChamferedPrismBounds(-0.62, 0.62, 0.76, 0.815, sToZ(-1.02), sToZ(-1.62), 0.012), 0x090b0f, 'interior');
   const wheelRim = new THREE.TorusGeometry(0.150, 0.016, 6, 16);
   wheelRim.rotateX(0.32);
   wheelRim.translate(-0.34, 0.785, sToZ(0.34));
-  addInterior(wheelRim, 0x0c0f14, 'matte');
+  addInterior(wheelRim, 0x090b0f, 'interior');
   for (const sx of [-0.34, 0.34]) {
-    addInterior(buildChamferedPrismBounds(sx - 0.20, sx + 0.20, 0.28, 0.41, sToZ(0.12), sToZ(-0.22), 0.025), 0x0c0f14, 'matte');
-    addInterior(buildChamferedPrismBounds(sx - 0.19, sx + 0.19, 0.40, 0.875, sToZ(-0.15), sToZ(-0.28), 0.022), 0x0c0f14, 'matte');
-    // Fina faixa esportiva vermelha Recaro GTI
-    addInterior(buildChamferedPrismBounds(sx - 0.10, sx + 0.10, 0.56, 0.660, sToZ(-0.14), sToZ(-0.152), 0.006), 0x7c1419, 'matte');
-    addInterior(buildChamferedPrismBounds(sx - 0.10, sx + 0.10, 0.875, 1.005, sToZ(-0.19), sToZ(-0.27), 0.018), 0x0c0f14, 'matte');
+    addInterior(buildChamferedPrismBounds(sx - 0.20, sx + 0.20, 0.28, 0.41, sToZ(0.12), sToZ(-0.22), 0.025), 0x090b0f, 'interior');
+    addInterior(buildChamferedPrismBounds(sx - 0.19, sx + 0.19, 0.40, 0.875, sToZ(-0.15), sToZ(-0.28), 0.022), 0x090b0f, 'interior');
+    addInterior(buildChamferedPrismBounds(sx - 0.10, sx + 0.10, 0.875, 1.000, sToZ(-0.19), sToZ(-0.27), 0.018), 0x090b0f, 'interior');
   }
-  addInterior(buildChamferedPrismBounds(-0.56, 0.56, 0.30, 0.785, sToZ(-0.78), sToZ(-1.02), 0.028), 0x0c0f14, 'matte');
+  addInterior(buildChamferedPrismBounds(-0.56, 0.56, 0.30, 0.785, sToZ(-0.78), sToZ(-1.02), 0.028), 0x090b0f, 'interior');
 
   // ==========================================================================
   // 7E. FRENTE "CHINESINHA" 100% RETANGULAR (2.2:1, 13.2 cm ALTURA!) + GRADE 3 ALETAS + LANTERNAS RUBI FUMÊ!
@@ -4064,27 +4212,27 @@ export function buildCadCar3D(
   // Fundo estrutural escuro interno da grade/faróis (recuado atrás dos refletores -> ZERO oclusão!)
   saiaTrimParts.push(
     tagSaiaTrimPart(
-      buildChamferedPrismBounds(-0.630, 0.630, 0.506, 0.654, zNose + 0.058, zNose + 0.074, 0.004),
+      buildChamferedPrismBounds(-0.685, 0.685, 0.506, 0.654, zNose + 0.058, zNose + 0.074, 0.004),
       0x0c0f14,
       'matte'
     )
   );
-  // 3 aletas horizontais nítidas da grade preta (#0c0f14) + moldura fina perimetral vermelha GTI
+  // 3 aletas horizontais nítidas da grade preta (#0c0f14, x = ±0.330 m) + moldura fina perimetral vermelha
   for (const sy of [0.548, 0.581, 0.614]) {
     saiaTrimParts.push(
       tagSaiaTrimPart(
-        buildChamferedPrismBounds(-0.340, 0.340, sy - 0.0055, sy + 0.0055, zNose + 0.004, zNose + 0.032, 0.002),
+        buildChamferedPrismBounds(-0.330, 0.330, sy - 0.0055, sy + 0.0055, zNose + 0.004, zNose + 0.032, 0.002),
         0x0c0f14,
         'satin'
       )
     );
   }
-  // Filetes GTI perimetrais da grade (superior, inferior e laterais verticais!)
+  // Filetes perimetrais da grade (superior, inferior e laterais verticais!)
   saiaTrimParts.push(
-    tagSaiaTrimPart(buildChamferedPrismBounds(-0.342, 0.342, 0.511, 0.519, zNose + 0.002, zNose + 0.018, 0.001), gtiPinstripeHex, 'satin'),
-    tagSaiaTrimPart(buildChamferedPrismBounds(-0.342, 0.342, 0.643, 0.651, zNose + 0.012, zNose + 0.026, 0.001), gtiPinstripeHex, 'satin'),
-    tagSaiaTrimPart(buildChamferedPrismBounds(-0.344, -0.336, 0.511, 0.651, zNose + 0.004, zNose + 0.022, 0.001), gtiPinstripeHex, 'satin'),
-    tagSaiaTrimPart(buildChamferedPrismBounds(0.336, 0.344, 0.511, 0.651, zNose + 0.004, zNose + 0.022, 0.001), gtiPinstripeHex, 'satin')
+    tagSaiaTrimPart(buildChamferedPrismBounds(-0.332, 0.332, 0.511, 0.519, zNose + 0.002, zNose + 0.018, 0.001), gtiPinstripeHex, 'satin'),
+    tagSaiaTrimPart(buildChamferedPrismBounds(-0.332, 0.332, 0.643, 0.651, zNose + 0.012, zNose + 0.026, 0.001), gtiPinstripeHex, 'satin'),
+    tagSaiaTrimPart(buildChamferedPrismBounds(-0.334, -0.326, 0.511, 0.651, zNose + 0.004, zNose + 0.022, 0.001), gtiPinstripeHex, 'satin'),
+    tagSaiaTrimPart(buildChamferedPrismBounds(0.326, 0.334, 0.511, 0.651, zNose + 0.004, zNose + 0.022, 0.001), gtiPinstripeHex, 'satin')
   );
   // S2-C.08: REMOVIDAS tiras pretas coplanares na frente/laterais do capô (fim do "zíper" pontilhado!).
 
@@ -4124,37 +4272,43 @@ export function buildCadCar3D(
     return setGeometryUvRect(g, u0, v0, u1, v1);
   };
 
-  // Placas brasileira GTI-1993 de alto contraste: dianteira 34 × 11 cm, traseira 36 × 12 cm!
-  frontOpticsParts.push(makeMappedQuad(0, 0.352, zBumpFaceF - 0.004, 0.340, 0.110, 'front', 0.38, 0.02, 0.70, 0.48));
-  frontOpticsParts.push(makeMappedQuad(0, 0.635, zRearPanel - 0.018, 0.360, 0.120, 'rear', 0.38, 0.02, 0.70, 0.48));
+  // Molduras pretas 3D (+5 mm espessura, borda 7 mm) + placas cariocas GLG-1993 (34×11 cm dianteira, 36×12 cm traseira!)
+  saiaTrimParts.push(
+    tagSaiaTrimPart(buildChamferedPrismBounds(-0.177, 0.177, 0.290, 0.414, zBumpFaceF - 0.003, zBumpFaceF + 0.004, 0.002), 0x101318, 'satin'),
+    tagSaiaTrimPart(buildChamferedPrismBounds(-0.187, 0.187, 0.568, 0.702, zRearPanel - 0.024, zRearPanel - 0.017, 0.002), 0x101318, 'satin')
+  );
+  frontOpticsParts.push(makeMappedQuad(0, 0.352, zBumpFaceF - 0.005, 0.340, 0.110, 'front', 0.38, 0.02, 0.70, 0.48));
+  frontOpticsParts.push(makeMappedQuad(0, 0.635, zRearPanel - 0.016, 0.360, 0.120, 'rear', 0.38, 0.02, 0.70, 0.48));
 
-  // S2-C.08: Emblema VW centralizado exato em x = 0.000 m, y = 0.581 m (disco preto r = 0.042 m + aro cromado + V/W 3D!)
-  const vwDisc = new THREE.CylinderGeometry(0.042, 0.042, 0.008, 20);
-  vwDisc.rotateX(Math.PI * 0.5);
-  vwDisc.translate(0, 0.581, zNose + 0.005);
-  saiaTrimParts.push(tagSaiaTrimPart(vwDisc, 0x0c0f14, 'satin'));
-  const vwRing = new THREE.TorusGeometry(0.038, 0.0042, 6, 20);
-  vwRing.translate(0, 0.581, zNose - 0.002);
-  frontOpticsParts.push(setGeometryUvRect(vwRing, 0.87, 0.52, 0.99, 0.98));
+  // S2-C.09: Emblema frontal "GL" centralizado exato em x = 0.000 m, y = 0.581 m (disco preto r=0.042 + anel cromado + monograma GL 3D +5 mm!)
+  const glDisc = new THREE.CylinderGeometry(0.042, 0.042, 0.008, 22);
+  glDisc.rotateX(Math.PI * 0.5);
+  glDisc.translate(0, 0.581, zNose + 0.005);
+  saiaTrimParts.push(tagSaiaTrimPart(glDisc, 0x0c0f14, 'satin'));
+  const glRing = new THREE.TorusGeometry(0.039, 0.0042, 6, 22);
+  glRing.translate(0, 0.581, zNose - 0.002);
+  frontOpticsParts.push(setGeometryUvRect(glRing, 0.87, 0.52, 0.99, 0.98));
   const pushChromeBar3D = (x0: number, y0: number, x1: number, y1: number, zBar: number) => {
     const g = buildSweptStrip(
       [new THREE.Vector3(x0, y0, zBar), new THREE.Vector3(x1, y1, zBar)],
-      [[-0.0030, -0.0025], [0.0030, -0.0025], [0.0030, 0.0025], [-0.0030, 0.0025]],
+      [[-0.0032, -0.0026], [0.0032, -0.0026], [0.0032, 0.0026], [-0.0032, 0.0026]],
       { upHint: [0, 0, -1], capEnds: true }
     );
     frontOpticsParts.push(setGeometryUvRect(g, 0.87, 0.52, 0.99, 0.98));
   };
-  pushChromeBar3D(-0.021, 0.607, 0.000, 0.583, zNose - 0.004);
-  pushChromeBar3D(0.021, 0.607, 0.000, 0.583, zNose - 0.004);
-  pushChromeBar3D(-0.026, 0.594, -0.011, 0.554, zNose - 0.004);
-  pushChromeBar3D(-0.011, 0.554, 0.000, 0.577, zNose - 0.004);
-  pushChromeBar3D(0.000, 0.577, 0.011, 0.554, zNose - 0.004);
-  pushChromeBar3D(0.011, 0.554, 0.026, 0.594, zNose - 0.004);
+  // Monograma estilizado "G" (esquerda) + "L" (direita) em relevo cromado +5 mm!
+  pushChromeBar3D(-0.005, 0.600, -0.022, 0.600, zNose - 0.005);
+  pushChromeBar3D(-0.022, 0.600, -0.022, 0.562, zNose - 0.005);
+  pushChromeBar3D(-0.022, 0.562, -0.005, 0.562, zNose - 0.005);
+  pushChromeBar3D(-0.005, 0.562, -0.005, 0.580, zNose - 0.005);
+  pushChromeBar3D(-0.013, 0.580, -0.005, 0.580, zNose - 0.005);
+  pushChromeBar3D(0.006, 0.600, 0.006, 0.562, zNose - 0.005);
+  pushChromeBar3D(0.006, 0.562, 0.024, 0.562, zNose - 0.005);
 
-  // Badges S2-C.08: grade "GTi" dianteira + traseira esquerda "VW" (x=-0.50, r=0.028) + traseira direita "GTI 2000" (x=+0.48, 14x3.2 cm!)
-  frontOpticsParts.push(makeMappedQuad(0.280, 0.536, zNose + 0.002, 0.088, 0.030, 'front', 0.70, 0.01, 0.86, 0.24));
-  frontOpticsParts.push(makeMappedQuad(-0.50, 0.782, zRearPanel + 0.022, 0.056, 0.056, 'rear', 0.70, 0.50, 0.86, 1.00));
-  frontOpticsParts.push(makeMappedQuad(0.48, 0.782, zRearPanel + 0.022, 0.140, 0.032, 'rear', 0.70, 0.26, 0.86, 0.49));
+  // Badges S2-C.09: traseira esquerda "GL" (x=-0.50, 10.8×2.8 cm) + traseira direita "GT1 2.0" (x=+0.47, 15.6×3.8 cm) + grade "GT1"
+  frontOpticsParts.push(makeMappedQuad(0.268, 0.536, zNose + 0.002, 0.088, 0.024, 'front', 0.70, 0.01, 0.86, 0.16));
+  frontOpticsParts.push(makeMappedQuad(-0.50, 0.782, zRearPanel + 0.022, 0.108, 0.028, 'rear', 0.70, 0.17, 0.86, 0.33));
+  frontOpticsParts.push(makeMappedQuad(0.47, 0.782, zRearPanel + 0.022, 0.156, 0.038, 'rear', 0.70, 0.34, 0.86, 0.50));
 
   // S2-C.07: Ponteira dupla cromada robusta (raio 0.036 m, espaçamento 8.2 cm, projetando +4.2 cm limpa à esquerda!)
   for (const ex of [-0.532, -0.450]) {
@@ -4182,7 +4336,7 @@ export function buildCadCar3D(
     outOffset: number
   ): THREE.BufferGeometry => {
     const segs = 6;
-    const xStart = 0.630; // encontra exatamente a borda externa do farol retangular (±0.630 m)!
+    const xStart = 0.685; // S2-C.09: pisca âmbar enxugado (6.7 cm frente / 7.5 cm wrap lateral!)
     const zStart = zNose - 0.004;
     const xEndBot = evalSideX(sFenderOpticCut, yBot);
     const xEndTop = evalSideX(sFenderOpticCut, yTop);
@@ -4206,22 +4360,22 @@ export function buildCadCar3D(
   };
 
   for (const side of [-1, 1] as const) {
-    // FAROL PRINCIPAL RETANGULAR "CHINESINHA" 2.2:1 (29.0 × 13.2 cm: x = ±0.340..±0.630 m, y = 0.515..0.647 m!)
+    // FAROL PRINCIPAL RETANGULAR "CHINESINHA" 2.73:1 (35.5 × 13.0 cm: x = ±0.330..±0.685 m, y = 0.517..0.647 m!)
     const hReflRows: Pt3[][] = [];
     const hLensRows: Pt3[][] = [];
     const hSegs = 4;
     for (let k = 0; k <= hSegs; k++) {
       const t = k / hSegs;
-      const hx = side * THREE.MathUtils.lerp(0.340, 0.630, t);
+      const hx = side * THREE.MathUtils.lerp(0.330, 0.685, t);
       const curveZ = Math.sin(t * Math.PI * 0.5) * 0.005;
       // Lente externa cristalina (+8 mm à frente do refletor, emissive: 0!)
       hLensRows.push([
-        [hx, 0.515, zNose - 0.004 + curveZ],
+        [hx, 0.517, zNose - 0.004 + curveZ],
         [hx, 0.647, zNose + 0.016 + curveZ],
       ]);
       // Refletor retangular facetado interno recuado atrás do cristal!
       hReflRows.push([
-        [hx, 0.517, zNose + 0.024 + curveZ],
+        [hx, 0.519, zNose + 0.024 + curveZ],
         [hx, 0.645, zNose + 0.044 + curveZ],
       ]);
     }
@@ -4233,31 +4387,31 @@ export function buildCadCar3D(
     );
     outerOpticsLensesCount++;
 
-    // 2 Milhas Redondos discretos S2-C.08 (r = 0.040 m / Ø 8.0 cm em x = ±0.175 m, y = 0.581 m!)
-    const mBezel = new THREE.TorusGeometry(0.042, 0.0045, 6, 18);
-    mBezel.translate(side * 0.175, 0.581, zNose + 0.002);
+    // 2 Milhas Redondos compactos S2-C.09 (r = 0.038 m / Ø 7.6 cm em x = ±0.168 m, y = 0.581 m!)
+    const mBezel = new THREE.TorusGeometry(0.040, 0.0042, 6, 18);
+    mBezel.translate(side * 0.168, 0.581, zNose + 0.002);
     saiaTrimParts.push(tagSaiaTrimPart(mBezel, 0x0c0f14, 'satin'));
-    const milha = new THREE.CircleGeometry(0.040, 18);
+    const milha = new THREE.CircleGeometry(0.038, 18);
     milha.rotateY(Math.PI);
-    milha.translate(side * 0.175, 0.581, zNose + 0.012);
+    milha.translate(side * 0.168, 0.581, zNose + 0.012);
     frontOpticsParts.push(setGeometryUvRect(milha, 0.39, 0.52, 0.53, 0.98));
-    const milhaLens = new THREE.CircleGeometry(0.040, 18);
+    const milhaLens = new THREE.CircleGeometry(0.038, 18);
     milhaLens.rotateY(Math.PI);
-    milhaLens.translate(side * 0.175, 0.581, zNose + 0.000);
+    milhaLens.translate(side * 0.168, 0.581, zNose + 0.000);
     glassPart(milhaLens, 0.67, 0.06, 0.99, 0.94);
 
-    // Pisca Âmbar Envolvente FLUSH (9.5 cm wrap, altura exata 13.2 cm: y = 0.515..0.647 m!) + lente cristal +8 mm
-    saiaTrimParts.push(tagSaiaTrimPart(makeCurvedAmberCorner(side, 0.517, 0.645, 0.72, 0.1, 0.96, 0.9, -0.022), coreDarkHex, 'matte'));
-    frontOpticsParts.push(makeCurvedAmberCorner(side, 0.517, 0.645, 0.55, 0.52, 0.69, 0.98, 0.000));
-    glassParts.push(makeCurvedAmberCorner(side, 0.515, 0.647, 0.67, 0.04, 0.99, 0.96, 0.008));
+    // Pisca Âmbar Envolvente translúcido (7.5 cm wrap, y = 0.517..0.647 m!) + lente cristal +8 mm
+    saiaTrimParts.push(tagSaiaTrimPart(makeCurvedAmberCorner(side, 0.519, 0.645, 0.72, 0.1, 0.96, 0.9, -0.022), coreDarkHex, 'matte'));
+    frontOpticsParts.push(makeCurvedAmberCorner(side, 0.519, 0.645, 0.55, 0.52, 0.69, 0.98, 0.000));
+    glassParts.push(makeCurvedAmberCorner(side, 0.517, 0.647, 0.67, 0.04, 0.99, 0.96, 0.008));
     outerOpticsLensesCount++;
 
-    // Faróis de neblina inferiores retangulares brilhantes (x = ±0.53 m, y = 0.235 m) + lente cristal estriada
+    // Faróis de neblina inferiores retangulares brilhantes (x = ±0.56 m, y = 0.235 m, 14.0 × 5.2 cm) + lente cristal!
     frontOpticsParts.push(
-      makeMappedQuad(side * 0.530, 0.235, zBumpFaceF + 0.028, 0.144, 0.064, 'front', 0.02, 0.02, 0.37, 0.48)
+      makeMappedQuad(side * 0.560, 0.235, zBumpFaceF + 0.028, 0.140, 0.052, 'front', 0.02, 0.02, 0.37, 0.48)
     );
     glassPart(
-      makeMappedQuad(side * 0.530, 0.235, zBumpFaceF + 0.016, 0.146, 0.066, 'front', 0.67, 0.06, 0.99, 0.94),
+      makeMappedQuad(side * 0.560, 0.235, zBumpFaceF + 0.016, 0.142, 0.054, 'front', 0.67, 0.06, 0.99, 0.94),
       0.67, 0.06, 0.99, 0.94
     );
 
@@ -4389,7 +4543,7 @@ export function buildCadCar3D(
     color: 0x000000,
     blending: THREE.NormalBlending,
     transparent: true,
-    opacity: 1.0,
+    opacity: 0.88,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -4672,8 +4826,8 @@ export function buildCadCar3D(
       groundLightMat.uniforms.uBrakeGlow.value = 0.22 + b * 0.43;
       groundLightMat.uniforms.uFrontGain.value = isShowroom ? 0.30 : 0.85;
       headlightConesMat.uniforms.uBeamOpacity.value = isShowroom ? 0.045 : 0.11;
-      frontLightMat.emissiveIntensity = isShowroom ? 0.70 : 1.15; // S2-C.08: 0.70 showroom / 1.15 pista!
-      rearLightMat.emissiveIntensity = isShowroom ? 0.92 : 1.05 + b * 1.35; // S2-C.08: 0.92 showroom / 1.05 pista / 2.40 freio!
+      frontLightMat.emissiveIntensity = isShowroom ? 0.70 : 1.15; // S2-C.09: 0.70 showroom / 1.15 pista!
+      rearLightMat.emissiveIntensity = isShowroom ? 0.62 : 1.05 + b * 1.35; // S2-C.09: 0.62 showroom / 1.05 pista / 2.40 freio!
     },
     dispose() {
       if (bodyGroup.parent) bodyGroup.parent.remove(bodyGroup);
