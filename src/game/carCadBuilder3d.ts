@@ -4722,152 +4722,352 @@ export function buildCadCar3D(
   }
 
   // ==========================================================================
-  // 7C. PARA-CHOQUES ENXUTOS S2-C.12 (+2.4/-8.0 cm frente; +2.6/-7.0 cm trás; soldados aos arcos em HALF_W_KIT!)
+  // 7C. PARA-CHOQUES ENVOLVENTES ESCULPIDOS S2-C.23 (GOL GTI 93):
+  //     - Cantos horizontais arredondados r = 6.0 cm (4 segmentos/canto) + arqueamento parabólico central +1.8 cm
+  //     - Perfil vertical de 5 faixas suaves: borda superior arredondada r = 2.8 cm (2 faixas), faixa principal limpa,
+  //       e recuo inferior (under-tuck) nos 10 cm inferiores (-4.5 cm dianteiro / -5.5 cm traseiro)
+  //     - Normais analíticas contínuas em Float32Array, FrontSide CCW, Uint16Array 100%, 0 draw calls extras!
   // ==========================================================================
   const zFrontBmpTip = sToZ(sFrontBumper);
   const zRearBmpTip = sToZ(sRearBumper);
   const zBumpFaceF = zFrontBmpTip - 0.010;
   const zBumpFaceR = zRearBmpTip + 0.010;
   const zBmpFrontWingEnd = sToZ(sFrontAxle + arch.archRadiusM - 0.028); // soldado +1.0 cm dentro do arco dianteiro!
-  const zBmpRearWingEnd = sToZ(sRearAxle - arch.archRadiusM + 0.034);   // S2-C.17B: soldado sólido +1.6 cm dentro do arco traseiro (filete vermelho contínuo sem quebra!)
+  const zBmpRearWingEnd = sToZ(sRearAxle - arch.archRadiusM + 0.034);   // soldado sólido +1.6 cm dentro do arco traseiro!
 
-  // S2-C.22 (D): Helper de normais analíticas Float32Array para para-choques dianteiro e traseiro
-  // (interpolação exata 0° / 45° / 90° nas 4 dobras verticais de canto r = 2.2 cm E na borda superior externa r = 2.2 cm — zero vazamento nas faces planas!)
-  const applyBumperAnalyticNormals = (
-    geo: THREE.BufferGeometry,
-    pathPts: readonly THREE.Vector3[],
-    profLen: number,
-    arcIdx0: number,
+  const R_BUMPER_CORNER = 0.060; // S2-C.23: r = 6.0 cm (4 segmentos por canto)
+  const R_BUMPER_TOP = 0.028;    // S2-C.23: borda superior arredondada r = 2.8 cm (2 faixas)
+  const BUMPER_CROWN = 0.018;    // S2-C.23: arqueamento parabólico central +1.8 cm: 0.018 * (1 - (x / HALF_W_KIT)^2)
+  const evalBumperCrown = (x: number): number => {
+    const xr = THREE.MathUtils.clamp(x / HALF_W_KIT, -1, 1);
+    return BUMPER_CROWN * (1 - xr * xr);
+  };
+  const evalBumperCrownSlopeX = (x: number): number => {
+    const xr = THREE.MathUtils.clamp(x / HALF_W_KIT, -1, 1);
+    return (2 * BUMPER_CROWN * xr) / HALF_W_KIT;
+  };
+  // Face frontal exata (x, y) sobre o para-choque esculpido dianteiro (usada p/ neblinas e placa GLG-1993 a +2.0 mm!)
+  const evalFrontBumperFace = (x: number, y: number): { pos: THREE.Vector3; normal: THREE.Vector3 } => {
+    const zBase = zFrontBmpTip - evalBumperCrown(x);
+    let inset = 0;
+    let ny = 0;
+    const yTopF = Y_KIT_TOP + 0.002; // 0.437 m
+    const yArcStartF = yTopF - R_BUMPER_TOP; // 0.409 m
+    const yTuckStartF = 0.248; // 10.0 cm acima de yBottom = 0.148 m
+    if (y > yArcStartF) {
+      const dy = THREE.MathUtils.clamp(y - yArcStartF, 0, R_BUMPER_TOP);
+      const cosT = Math.sqrt(Math.max(0, 1 - Math.pow(dy / R_BUMPER_TOP, 2)));
+      inset = R_BUMPER_TOP * (1 - cosT);
+      ny = dy / R_BUMPER_TOP;
+    } else if (y < yTuckStartF) {
+      const u = THREE.MathUtils.clamp((yTuckStartF - y) / 0.100, 0, 1);
+      inset = 0.045 * Math.pow(u, 1.35);
+      const slope = 0.045 * 1.35 * Math.pow(Math.max(u, 0.01), 0.35) / 0.100;
+      ny = -slope / Math.sqrt(1 + slope * slope);
+    }
+    const nx = evalBumperCrownSlopeX(x);
+    const nh = new THREE.Vector3(nx, 0, -1).normalize();
+    const nHorizScale = Math.sqrt(Math.max(0.01, 1 - ny * ny));
+    const normal = new THREE.Vector3(nh.x * nHorizScale, ny, nh.z * nHorizScale).normalize();
+    return {
+      pos: new THREE.Vector3(x - nh.x * inset, y, zBase - nh.z * inset),
+      normal,
+    };
+  };
+
+  interface BumperPlanStation {
+    x: number;
+    z: number;
+    nx: number;
+    nz: number;
+    wingBlend: number; // 0 = face frontal/traseira e cantos (tuck completo -4.5/-5.5 cm), 1 = ponta junto ao arco de roda (soldada em -2.0 cm da saia!)
+  }
+
+  // Planta horizontal envolvente (x, z) com cantos circulares reais r = 6.0 cm (4 segmentos/canto) e arqueamento +1.8 cm
+  const buildSculptedBumperPlanXZ = (
+    zWingEnd: number,
+    zTip: number,
+    isFront: boolean
+  ): BumperPlanStation[] => {
+    const zSign = isFront ? -1 : 1;
+    const xC = HALF_W_KIT - R_BUMPER_CORNER; // 0.802 m
+    const crownAtCorner = evalBumperCrown(xC);
+    const zTipCorner = zTip + zSign * crownAtCorner;
+    const zCornerC = zTipCorner - zSign * R_BUMPER_CORNER;
+    const cornerSegs = 4;
+    const faceSegs = 10;
+    const stations: BumperPlanStation[] = [];
+
+    // 1. Asa esquerda (-HALF_W_KIT) do arco de roda até o início do canto r = 6.0 cm
+    stations.push({ x: -HALF_W_KIT, z: zWingEnd, nx: -1, nz: 0, wingBlend: 1.0 });
+    stations.push({ x: -HALF_W_KIT, z: THREE.MathUtils.lerp(zWingEnd, zCornerC, 0.55), nx: -1, nz: 0, wingBlend: 0.45 });
+
+    // 2. Canto esquerdo arredondado r = 6.0 cm (4 segmentos: 0°, 22.5°, 45°, 67.5°, 90°)
+    for (let k = 0; k <= cornerSegs; k++) {
+      const f = k / cornerSegs;
+      const ang = f * (Math.PI * 0.5);
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const px = -xC - cosA * R_BUMPER_CORNER;
+      const pz = zCornerC + zSign * sinA * R_BUMPER_CORNER;
+      // Mistura suave da normal no fim do arco (f=1) com a inclinação parabólica da face
+      const nFaceSlope = evalBumperCrownSlopeX(-xC);
+      const nxRaw = -cosA + (f === 1 ? nFaceSlope : 0);
+      const nzRaw = zSign * sinA;
+      const invLen = 1 / Math.hypot(nxRaw, nzRaw);
+      stations.push({
+        x: px,
+        z: pz,
+        nx: nxRaw * invLen,
+        nz: nzRaw * invLen,
+        wingBlend: k === 0 ? 0.15 : 0.0,
+      });
+    }
+
+    // 3. Face frontal/traseira com arqueamento parabólico central +1.8 cm (10 segmentos)
+    for (let k = 1; k < faceSegs; k++) {
+      const u = k / faceSegs;
+      const px = THREE.MathUtils.lerp(-xC, xC, u);
+      const pz = zTip + zSign * evalBumperCrown(px);
+      const nxRaw = evalBumperCrownSlopeX(px);
+      const nzRaw = zSign;
+      const invLen = 1 / Math.hypot(nxRaw, nzRaw);
+      stations.push({ x: px, z: pz, nx: nxRaw * invLen, nz: nzRaw * invLen, wingBlend: 0.0 });
+    }
+
+    // 4. Canto direito arredondado r = 6.0 cm (4 segmentos: 90°, 67.5°, 45°, 22.5°, 0°)
+    for (let k = 0; k <= cornerSegs; k++) {
+      const f = 1 - k / cornerSegs;
+      const ang = f * (Math.PI * 0.5);
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const px = xC + cosA * R_BUMPER_CORNER;
+      const pz = zCornerC + zSign * sinA * R_BUMPER_CORNER;
+      const nFaceSlope = evalBumperCrownSlopeX(xC);
+      const nxRaw = cosA + (k === 0 ? nFaceSlope : 0);
+      const nzRaw = zSign * sinA;
+      const invLen = 1 / Math.hypot(nxRaw, nzRaw);
+      stations.push({
+        x: px,
+        z: pz,
+        nx: nxRaw * invLen,
+        nz: nzRaw * invLen,
+        wingBlend: k === cornerSegs ? 0.15 : 0.0,
+      });
+    }
+
+    // 5. Asa direita (+HALF_W_KIT) de volta até o arco de roda
+    stations.push({ x: HALF_W_KIT, z: THREE.MathUtils.lerp(zWingEnd, zCornerC, 0.55), nx: 1, nz: 0, wingBlend: 0.45 });
+    stations.push({ x: HALF_W_KIT, z: zWingEnd, nx: 1, nz: 0, wingBlend: 1.0 });
+    return stations;
+  };
+
+  interface BumperRingDef {
+    y: number;
+    insetFace: number; // recuo para dentro na face e cantos (m)
+    insetWing: number; // recuo para dentro na ponta junto ao arco de roda (m, soldado à saia lateral -2.0 cm!)
+    ny: number;        // componente vertical da normal analítica (-1..+1)
+  }
+
+  // Loft paramétrico contínuo de 5 faixas verticais com normais analíticas Float32Array e FrontSide CCW garantido
+  const buildSculptedBumperLoft = (
+    plan: readonly BumperPlanStation[],
+    rings: readonly BumperRingDef[],
+    isFront: boolean,
+    outOffset = 0,
+    closeWingCaps = true
+  ): THREE.BufferGeometry => {
+    const nP = plan.length;
+    const nR = rings.length;
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i < nP; i++) {
+      const st = plan[i];
+      const u = i / Math.max(1, nP - 1);
+      for (let j = 0; j < nR; j++) {
+        const rg = rings[j];
+        const v = j / Math.max(1, nR - 1);
+        const inset = THREE.MathUtils.lerp(rg.insetFace, rg.insetWing, st.wingBlend);
+        const ny = rg.ny;
+        const nHScale = Math.sqrt(Math.max(0, 1 - ny * ny));
+        const nnx = st.nx * nHScale;
+        const nny = ny;
+        const nnz = st.nz * nHScale;
+        const px = st.x - st.nx * inset + nnx * outOffset;
+        const py = rg.y + nny * outOffset;
+        const pz = st.z - st.nz * inset + nnz * outOffset;
+        positions.push(px, py, pz);
+        normals.push(nnx, nny, nnz);
+        uvs.push(u, v);
+      }
+    }
+
+    const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC = new THREE.Vector3(), triN = new THREE.Vector3(), avgN = new THREE.Vector3();
+    for (let i = 0; i < nP - 1; i++) {
+      for (let j = 0; j < nR - 1; j++) {
+        const a = i * nR + j;
+        const b = (i + 1) * nR + j;
+        const c = i * nR + (j + 1);
+        const d = (i + 1) * nR + (j + 1);
+        pA.set(positions[a * 3], positions[a * 3 + 1], positions[a * 3 + 2]);
+        pB.set(positions[b * 3], positions[b * 3 + 1], positions[b * 3 + 2]);
+        pC.set(positions[c * 3], positions[c * 3 + 1], positions[c * 3 + 2]);
+        avgN.set(
+          normals[a * 3] + normals[b * 3] + normals[c * 3] + normals[d * 3],
+          normals[a * 3 + 1] + normals[b * 3 + 1] + normals[c * 3 + 1] + normals[d * 3 + 1],
+          normals[a * 3 + 2] + normals[b * 3 + 2] + normals[c * 3 + 2] + normals[d * 3 + 2]
+        );
+        triN.subVectors(pB, pA).cross(new THREE.Vector3().subVectors(pC, pA));
+        if (triN.dot(avgN) >= 0) indices.push(a, b, d, a, d, c);
+        else indices.push(a, c, d, a, d, b);
+      }
+    }
+
+    // Fechamento limpo das 2 pontas nos arcos de roda (sem vão oco olhando pela caixa de roda)
+    if (closeWingCaps) {
+      for (const [endIdx, sideSign] of [[0, -1], [nP - 1, 1]] as const) {
+        const st = plan[endIdx];
+        const capN = new THREE.Vector3(0, 0, isFront ? 1 : -1);
+        const innerX = sideSign * (HALF_W_KIT - 0.085);
+        const baseV = positions.length / 3;
+        for (let j = 0; j < nR; j++) {
+          const rg = rings[j];
+          const inset = THREE.MathUtils.lerp(rg.insetFace, rg.insetWing, st.wingBlend);
+          const ox = st.x - st.nx * inset;
+          positions.push(ox, rg.y, st.z, innerX, rg.y, st.z);
+          normals.push(capN.x, capN.y, capN.z, capN.x, capN.y, capN.z);
+          uvs.push(0, j / (nR - 1), 1, j / (nR - 1));
+        }
+        for (let j = 0; j < nR - 1; j++) {
+          const a = baseV + j * 2;
+          const b = a + 1;
+          const c = a + 2;
+          const d = a + 3;
+          pA.set(positions[a * 3], positions[a * 3 + 1], positions[a * 3 + 2]);
+          pB.set(positions[b * 3], positions[b * 3 + 1], positions[b * 3 + 2]);
+          pC.set(positions[c * 3], positions[c * 3 + 1], positions[c * 3 + 2]);
+          triN.subVectors(pB, pA).cross(new THREE.Vector3().subVectors(pC, pA));
+          if (triN.dot(capN) >= 0) indices.push(a, b, d, a, d, c);
+          else indices.push(a, c, d, a, d, b);
+        }
+      }
+    }
+
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(normals), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+    g.setIndex(new THREE.BufferAttribute(new Uint16Array(indices), 1));
+    return g;
+  };
+
+  // Prateleira horizontal superior soldada 0.0 mm ao último anel (90°) do loft curvo (r = 6.0 cm + arqueamento +1.8 cm!)
+  const buildSculptedTopDeck = (
+    plan: readonly BumperPlanStation[],
+    topRing: BumperRingDef,
+    yTop: number,
+    zWingEnd: number,
+    zTip: number,
     isFront: boolean
   ): THREE.BufferGeometry => {
-    const nPts = pathPts.length;
-    const pCols = profLen + 1;
-    const pAttr = geo.getAttribute('position');
-    const nAttr = geo.getAttribute('normal');
-    const nArr = new Float32Array(pAttr.count * 3);
-    for (let i = 0; i < pAttr.count; i++) {
-      nArr[i * 3] = nAttr.getX(i);
-      nArr[i * 3 + 1] = nAttr.getY(i);
-      nArr[i * 3 + 2] = nAttr.getZ(i);
-    }
-    const zSign = isFront ? -1 : 1;
-    const nHorizList: THREE.Vector3[] = new Array(nPts);
-    for (let i = 0; i < nPts; i++) {
-      const p = pathPts[i];
-      const onSide = Math.abs(Math.abs(p.x) - HALF_W_KIT) < 0.0025;
-      const inCorner = !onSide && Math.abs(p.x) > HALF_W_KIT - R_CHAMFER_BUMPER - 0.0025;
-      if (onSide) {
-        nHorizList[i] = new THREE.Vector3(Math.sign(p.x), 0, 0);
-      } else if (inCorner) {
-        // 45° exato no ponto médio da dobra de canto r = 2.2 cm; 90° no término do arco (face frontal/traseira)
-        const distFromSide = HALF_W_KIT - Math.abs(p.x);
-        const tAng = THREE.MathUtils.clamp(distFromSide / R_CHAMFER_BUMPER, 0, 1);
-        const ang = Math.acos(1 - tAng); // 0° lateral -> 45° -> 90° frente/traseira
-        nHorizList[i] = new THREE.Vector3(Math.sign(p.x) * Math.cos(ang), 0, zSign * Math.sin(ang)).normalize();
-      } else {
-        nHorizList[i] = new THREE.Vector3(0, 0, zSign);
-      }
+    const nP = plan.length;
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    const xInnerLim = HALF_W_KIT - 0.118;
+    const zInnerTarget = isFront ? Math.min(zWingEnd, zTip + 0.095) : Math.max(zWingEnd, zTip - 0.095);
+    for (let i = 0; i < nP; i++) {
+      const st = plan[i];
+      const inset = THREE.MathUtils.lerp(topRing.insetFace, topRing.insetWing, st.wingBlend);
+      const ox = st.x - st.nx * inset;
+      const oz = st.z - st.nz * inset;
+      const ix = THREE.MathUtils.clamp(ox, -xInnerLim, xInnerLim);
+      const iz = isFront ? Math.min(zWingEnd, Math.max(oz + 0.025, zInnerTarget)) : Math.max(zWingEnd, Math.min(oz - 0.025, zInnerTarget));
+      const u = i / Math.max(1, nP - 1);
+      positions.push(ox, yTop, oz, ix, yTop, iz);
+      normals.push(0, 1, 0, 0, 1, 0);
+      uvs.push(u, 0, u, 1);
     }
     const vUp = new THREE.Vector3(0, 1, 0);
-    const slopeSin = isFront ? 0.143 : 0.220;
-    const slopeCos = Math.sqrt(1 - slopeSin * slopeSin);
-    for (let i = 0; i < nPts; i++) {
-      const nH = nHorizList[i];
-      for (let j = 0; j < pCols; j++) {
-        const jMod = j % profLen;
-        const vIdx = i * pCols + j;
-        if (vIdx >= pAttr.count) continue;
-        let nOut: THREE.Vector3 | null = null;
-        if (jMod === arcIdx0 - 2 && arcIdx0 >= 3) {
-          // Faixa inferior inclinada (neblinas/tuck) acompanhando 100% a dobra 0° / 45° / 90° dos cantos!
-          nOut = new THREE.Vector3(nH.x * slopeCos, -slopeSin, nH.z * slopeCos).normalize();
-        } else if (jMod === arcIdx0 - 1 || jMod === arcIdx0) {
-          // Face vertical externa + início 0° do chanfro superior
-          nOut = nH;
-        } else if (jMod === arcIdx0 + 1) {
-          // 45° exato do micro-chanfro superior r = 2.2 cm!
-          nOut = nH.clone().lerp(vUp, 0.5).normalize();
-        } else if (jMod === arcIdx0 + 2 || jMod === arcIdx0 + 3) {
-          // 90° topo do chanfro + prateleira horizontal superior
-          nOut = vUp;
-        }
-        if (nOut) {
-          nArr[vIdx * 3] = nOut.x;
-          nArr[vIdx * 3 + 1] = nOut.y;
-          nArr[vIdx * 3 + 2] = nOut.z;
-        }
-      }
+    const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC = new THREE.Vector3(), triN = new THREE.Vector3();
+    for (let i = 0; i < nP - 1; i++) {
+      const a = i * 2;
+      const b = (i + 1) * 2;
+      const c = i * 2 + 1;
+      const d = (i + 1) * 2 + 1;
+      pA.set(positions[a * 3], positions[a * 3 + 1], positions[a * 3 + 2]);
+      pB.set(positions[b * 3], positions[b * 3 + 1], positions[b * 3 + 2]);
+      pC.set(positions[c * 3], positions[c * 3 + 1], positions[c * 3 + 2]);
+      triN.subVectors(pB, pA).cross(new THREE.Vector3().subVectors(pC, pA));
+      if (triN.dot(vUp) >= 0) indices.push(a, b, d, a, d, c);
+      else indices.push(a, c, d, a, d, b);
     }
-    geo.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
-    return geo;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(normals), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+    g.setIndex(new THREE.BufferAttribute(new Uint16Array(indices), 1));
+    return g;
   };
 
-  // Helper S2-C.22 (D): Prateleira horizontal superior curva acompanhando EXATAMENTE o bordo 90° do para-choque (0.0 mm fresta!)
-  const buildCurvedBumperTopDeck = (
-    halfWInner: number,
-    zWingEnd: number,
-    zTipInner: number,
-    crownBulge: number,
-    yTop: number,
+  // Filete vermelho contínuo seguindo exatamente a planta curva r = 6.0 cm + arqueamento +1.8 cm (+2.5 mm orgânico, 0.0 mm quebra!)
+  const buildSculptedPinstripe = (
+    plan: readonly BumperPlanStation[],
+    yCenter: number,
+    halfH: number,
+    yArcStart: number,
     isFront: boolean
   ): THREE.BufferGeometry => {
-    const zSign = isFront ? -1 : 1;
-    const zInBack = isFront ? Math.max(zTipInner + 0.085, zWingEnd) : Math.min(zTipInner - 0.085, zWingEnd);
-    return buildAnalyticMicroChamferStrip(
-      12,
-      1,
-      (u, v) => {
-        const x = THREE.MathUtils.lerp(-halfWInner, halfWInner, u);
-        const bulge = Math.sin(u * Math.PI) * crownBulge;
-        const zOuter = zTipInner + zSign * bulge;
-        const z = THREE.MathUtils.lerp(zOuter, zInBack, v);
-        return { pos: new THREE.Vector3(x, yTop, z), normal: new THREE.Vector3(0, 1, 0) };
-      },
-      [0, 1, 0]
-    );
+    const evalArcInset = (yVal: number): number => {
+      if (yVal <= yArcStart) return 0;
+      const dy = THREE.MathUtils.clamp(yVal - yArcStart, 0, R_BUMPER_TOP);
+      return R_BUMPER_TOP * (1 - Math.sqrt(Math.max(0, 1 - Math.pow(dy / R_BUMPER_TOP, 2))));
+    };
+    const insetBot = evalArcInset(yCenter - halfH);
+    const insetTop = evalArcInset(yCenter + halfH);
+    // Anéis da fita do filete: fundo ancorado -10 mm dentro -> face externa +2.5 mm limpa -> topo ancorado -10 mm dentro
+    const stripeRings: BumperRingDef[] = [
+      { y: yCenter - halfH, insetFace: 0.012, insetWing: 0.012, ny: -1 },
+      { y: yCenter - halfH, insetFace: insetBot - 0.0025, insetWing: -0.0025, ny: 0 },
+      { y: yCenter + halfH, insetFace: insetTop - 0.0025, insetWing: -0.0025, ny: 0 },
+      { y: yCenter + halfH, insetFace: 0.012, insetWing: 0.012, ny: 1 },
+    ];
+    return buildSculptedBumperLoft(plan, stripeRings, isFront, 0, false);
   };
 
-  // Para-choque dianteiro S2-C.22 (D): micro-chanfro r = 2.2 cm (2 faixas: 0° / 45° / 90°) nas 2 dobras verticais (±x) e borda superior externa!
-  // Perfil mantido em out >= -0.0215 m (< r = 0.022 m -> ZERO auto-interseção nos cantos!) + prateleira superior curva soldada 0.0 mm!
-  const bD45 = R_CHAMFER_BUMPER * (1 - Math.SQRT1_2); // 0.006444 m
-  const bmpFrontProf: Pt2[] = [
-    [-0.0215, 0.148 - Y_KIT_TOP],
-    [-0.018, 0.215 - Y_KIT_TOP],            // faixa inferior limpa para os 2 faróis de neblina nivelados
-    [0.000, 0.340 - Y_KIT_TOP],             // face frontal vertical limpa até a linha do filete
-    [0.000, 0.002 - R_CHAMFER_BUMPER],      // 0°: início do micro-chanfro superior r = 2.2 cm!
-    [-bD45, 0.002 - bD45],                  // 45°: centro da dobra superior (catch-light contínuo!)
-    [-0.0215, 0.002],                       // 90°: topo horizontal nivelado com a prateleira!
+  // ---- 1. PARA-CHOQUE DIANTEIRO ENVOLVENTE S2-C.23 ----
+  // Cantos r = 6.0 cm (4 seg), arqueamento +1.8 cm, borda superior r = 2.8 cm (2 faixas), under-tuck -4.5 cm nos 10 cm inferiores!
+  const bTopD45 = R_BUMPER_TOP * (1 - Math.SQRT1_2); // 0.008201 m
+  const yTopBmpF = Y_KIT_TOP + 0.002; // 0.437 m
+  const bmpFrontPlan = buildSculptedBumperPlanXZ(zBmpFrontWingEnd, zFrontBmpTip, true);
+  const bmpFrontRings: BumperRingDef[] = [
+    { y: 0.148, insetFace: 0.045, insetWing: 0.020, ny: -0.46 },                   // Base: recuo inferior -4.5 cm (spoiler esportivo GTI 93!)
+    { y: 0.198, insetFace: 0.019, insetWing: 0.008, ny: -0.34 },                   // Meio do under-tuck (curva suave nos 10 cm inferiores)
+    { y: 0.248, insetFace: 0.000, insetWing: 0.000, ny: 0.00 },                    // Base da faixa principal vertical (neblinas + placa)
+    { y: yTopBmpF - R_BUMPER_TOP, insetFace: 0.000, insetWing: 0.000, ny: 0.00 },  // 0°: início da borda superior arredondada r = 2.8 cm
+    { y: yTopBmpF - bTopD45, insetFace: bTopD45, insetWing: bTopD45, ny: Math.SQRT1_2 }, // 45°: centro da borda superior r = 2.8 cm
+    { y: yTopBmpF, insetFace: R_BUMPER_TOP, insetWing: R_BUMPER_TOP, ny: 1.00 },   // 90°: crista superior soldada 0.0 mm à mesa!
   ];
-  // crownBulge = 0.0125 mantém face frontal exata em zFrontBmpTip - 0.00625 em x = ±0.560 (milhas/neblinas 100% rentes!)
-  const bmpFrontPath = buildRoundedUPathXZ(HALF_W_KIT, zBmpFrontWingEnd, zFrontBmpTip, R_CHAMFER_BUMPER, true, 0.0125, 2);
-  const bmpFrontPts = bmpFrontPath.map((p) => new THREE.Vector3(p[0], Y_KIT_TOP, p[1])).reverse();
-  const bmpFrontStripePts = bmpFrontPath.map((p) => new THREE.Vector3(p[0], Y_PINSTRIPE, p[1])).reverse();
   saiaTrimParts.push(
+    tagSaiaTrimPart(buildSculptedBumperLoft(bmpFrontPlan, bmpFrontRings, true, 0, true), skirtTitanHex, 'silver'),
+    // Mesa horizontal superior curva soldada 0.0 mm ao bordo 90° (r = 6.0 cm + arqueamento +1.8 cm)
     tagSaiaTrimPart(
-      applyBumperAnalyticNormals(
-        buildSweptStrip(bmpFrontPts, bmpFrontProf, { upHint: [0, 1, 0], capEnds: true }),
-        bmpFrontPts,
-        bmpFrontProf.length,
-        3,
-        true
-      ),
+      buildSculptedTopDeck(bmpFrontPlan, bmpFrontRings[bmpFrontRings.length - 1], yTopBmpF, zBmpFrontWingEnd, zFrontBmpTip, true),
       skirtTitanHex,
       'silver'
     ),
-    // Prateleira horizontal superior curva soldada 0.0 mm ao bordo 90° (-0.0215) acompanhando o coroamento frontal (ZERO fenda!)
-    tagSaiaTrimPart(
-      buildCurvedBumperTopDeck(HALF_W_KIT - 0.020, zBmpFrontWingEnd, zFrontBmpTip + 0.018, 0.0125, Y_KIT_TOP + 0.002, true),
-      skirtTitanHex,
-      'silver'
-    ),
-    // Fundo inferior recolhido (chin tray) fechado sem auto-interseção nos cantos
+    // Fundo inferior recolhido (chin tray) estritamente dentro do recuo -4.5 cm (ZERO vazamento nos cantos!)
     tagSaiaTrimPart(
       buildChamferedPrismBounds(
-        -(HALF_W_KIT - 0.024),
-        HALF_W_KIT - 0.024,
+        -(HALF_W_KIT - 0.068),
+        HALF_W_KIT - 0.068,
         0.148,
-        0.166,
-        zFrontBmpTip + 0.024,
+        0.168,
+        zFrontBmpTip + 0.048,
         zBmpFrontWingEnd,
         0.002
       ),
@@ -4875,7 +5075,7 @@ export function buildCadCar3D(
       'silver'
     )
   );
-  // S2-C.20: Faixa vermelha frontal contínua abaixo dos faróis e grade (y ∈ [Y_KIT_TOP - 0.008, 0.487 m], x ∈ [-0.688, +0.688] soldada à dobra curva!)
+  // S2-C.20 (preservado): Faixa vermelha frontal contínua abaixo dos faróis e grade (y ∈ [Y_KIT_TOP - 0.008, 0.487 m], x ∈ [-0.688, +0.688])
   paintParts.push(
     buildBeveledPatch(
       8,
@@ -4891,7 +5091,7 @@ export function buildCadCar3D(
       { bevelRadius: 0.002, returnDepth: 0.008, bevelEdges: { u0: false, u1: false, v0: false, v1: true }, outwardRef: [0, 0.12, -0.99] }
     )
   );
-  // S2-C.20: Faixa vermelha frontal estendida continuamente até |x| = HALF_W_BODY (fechando 100% abaixo da lente âmbar até a dobra lateral do para-lama, 0.0 mm de entalhe preto em "L"!)
+  // S2-C.20 (preservado): Faixa vermelha frontal estendida até |x| = HALF_W_BODY abaixo da lente âmbar
   for (const side of [-1, 1] as const) {
     paintParts.push(
       buildBeveledPatch(
@@ -4916,7 +5116,6 @@ export function buildCadCar3D(
         { bevelRadius: 0.001, returnDepth: 0.008, bevelEdges: { u0: false, u1: false, v0: false, v1: false }, outwardRef: [side * 0.72, 0.12, -0.68] }
       )
     );
-    // S2-C.20: Selo escuro lateral dianteiro recuado -1.2 cm em s e -1.4 cm em |x| (estritamente fora da região sob o pisca!)
     const xWingSealF = evalSideX(sFenderOpticCut, Y_KIT_TOP) - 0.024;
     saiaTrimParts.push(
       tagSaiaTrimPart(
@@ -4934,7 +5133,6 @@ export function buildCadCar3D(
       )
     );
   }
-  // S2-C.20: Selo escuro frontal oculto confinado a |x| <= 0.670 e recuado -1.6 cm extra (impossível vazar sob os piscas!)
   saiaTrimParts.push(
     tagSaiaTrimPart(
       buildChamferedPrismBounds(-0.670, 0.670, Y_KIT_TOP - 0.006, Y_KIT_TOP + 0.005, zNose + 0.028, zNose + 0.052, 0.001),
@@ -4942,71 +5140,47 @@ export function buildCadCar3D(
       'interior'
     )
   );
-  // S2-C.22 (D): Filete vermelho horizontal contínuo ancorado sólido (-0.010 interno -> 0.0 mm vão no chanfro r = 2.2 cm, projetado +2.5/+3.0 mm sem z-fighting!)
-  const bRedFrontProf: Pt2[] = [[-0.010, -0.006], [0.0025, -0.006], [0.0025, 0.006], [-0.010, 0.006]];
-  const bRedProf: Pt2[] = [[-0.010, -0.005], [0.003, -0.005], [0.003, 0.005], [-0.010, 0.005]];
+  // Filete vermelho dianteiro S2-C.23 acompanhando exatamente a curva r = 6.0 cm + arqueamento +1.8 cm (+2.5 mm, 0.0 mm quebra!)
   saiaTrimParts.push(
-    tagSaiaTrimPart(buildSweptStrip(bmpFrontStripePts, bRedFrontProf, { upHint: [0, 1, 0], capEnds: true }), gtiPinstripeHex, 'satin')
+    tagSaiaTrimPart(buildSculptedPinstripe(bmpFrontPlan, Y_PINSTRIPE, 0.0055, yTopBmpF - R_BUMPER_TOP, true), gtiPinstripeHex, 'satin')
   );
 
-  // Para-choque traseiro envolvente S2-C.22 (D): micro-chanfro r = 2.2 cm (2 faixas: 0° / 45° / 90°) nas 2 dobras verticais (±x) e borda superior externa!
-  const bmpRearProf: Pt2[] = [
-    [-0.0215, 0.175 - Y_KIT_TOP],
-    [-0.0215, 0.235 - Y_KIT_TOP],
-    [0.000, 0.340 - Y_KIT_TOP],             // início exato do tuck em y = 0.34 m!
-    [0.000, -R_CHAMFER_BUMPER],             // 0°: início do micro-chanfro superior r = 2.2 cm!
-    [-bD45, -bD45],                         // 45°: centro da dobra superior (catch-light contínuo!)
-    [-0.0215, 0.000],                       // 90°: topo horizontal nivelado!
+  // ---- 2. PARA-CHOQUE TRASEIRO ENVOLVENTE S2-C.23 ----
+  // Cantos r = 6.0 cm (4 seg), arqueamento +1.8 cm, borda superior r = 2.8 cm (2 faixas), under-tuck -5.5 cm nos 10 cm inferiores!
+  const yTopBmpR = Y_KIT_TOP + 0.004; // 0.439 m
+  const bmpRearPlan = buildSculptedBumperPlanXZ(zBmpRearWingEnd, zRearBmpTip, false);
+  const bmpRearRings: BumperRingDef[] = [
+    { y: 0.175, insetFace: 0.055, insetWing: 0.020, ny: -0.52 },                   // Base: recuo inferior -5.5 cm (espaço limpo p/ ponteira dupla!)
+    { y: 0.225, insetFace: 0.023, insetWing: 0.009, ny: -0.38 },                   // Meio do under-tuck (transição curva nos 10 cm inferiores)
+    { y: 0.275, insetFace: 0.000, insetWing: 0.000, ny: 0.00 },                    // Base da faixa principal vertical
+    { y: yTopBmpR - R_BUMPER_TOP, insetFace: 0.000, insetWing: 0.000, ny: 0.00 },  // 0°: início da borda superior arredondada r = 2.8 cm
+    { y: yTopBmpR - bTopD45, insetFace: bTopD45, insetWing: bTopD45, ny: Math.SQRT1_2 }, // 45°: centro da borda superior r = 2.8 cm
+    { y: yTopBmpR, insetFace: R_BUMPER_TOP, insetWing: R_BUMPER_TOP, ny: 1.00 },   // 90°: crista superior soldada 0.0 mm à mesa!
   ];
-  // Friso superior do para-choque traseiro acompanhando 100% o arco r = 2.2 cm (+1.2 mm proud, ZERO auto-interseção!)
-  const bTrimRearProf: Pt2[] = [
-    [-0.0205, -0.017],
-    [0.0012, -0.017],
-    [0.0012, 0.004 - R_CHAMFER_BUMPER],     // 0°: alinhado ao arco superior
-    [-bD45 + 0.0012, 0.004 - bD45],         // 45°: centro do micro-chanfro superior
-    [-0.0205, 0.004],                       // 90°: topo horizontal
+  // Friso superior preto acetinado do para-choque traseiro acompanhando 100% a curva r = 6.0 cm e borda superior r = 2.8 cm (+1.2 mm proud)
+  const bmpRearTopTrimRings: BumperRingDef[] = [
+    { y: yTopBmpR - R_BUMPER_TOP + 0.011, insetFace: 0.0022, insetWing: 0.0022, ny: 0.28 },
+    { y: yTopBmpR - bTopD45, insetFace: bTopD45, insetWing: bTopD45, ny: Math.SQRT1_2 },
+    { y: yTopBmpR, insetFace: R_BUMPER_TOP, insetWing: R_BUMPER_TOP, ny: 1.00 },
   ];
-  const bmpRearPath = buildRoundedUPathXZ(HALF_W_KIT, zBmpRearWingEnd, zRearBmpTip, R_CHAMFER_BUMPER, false, 0.014, 2);
-  const bmpRearPts = bmpRearPath.map((p) => new THREE.Vector3(p[0], Y_KIT_TOP, p[1])).reverse();
-  const bmpRearStripePts = bmpRearPath.map((p) => new THREE.Vector3(p[0], Y_PINSTRIPE, p[1])).reverse();
   saiaTrimParts.push(
+    tagSaiaTrimPart(buildSculptedBumperLoft(bmpRearPlan, bmpRearRings, false, 0, true), skirtTitanHex, 'silver'),
+    tagSaiaTrimPart(buildSculptedBumperLoft(bmpRearPlan, bmpRearTopTrimRings, false, 0.0012, false), beltMoldingHex, 'satin'),
+    // Mesa horizontal superior preta curva soldada 0.0 mm ao bordo 90° (r = 6.0 cm + arqueamento +1.8 cm)
     tagSaiaTrimPart(
-      applyBumperAnalyticNormals(
-        buildSweptStrip(bmpRearPts, bmpRearProf, { upHint: [0, 1, 0], capEnds: true }),
-        bmpRearPts,
-        bmpRearProf.length,
-        3,
-        false
-      ),
-      skirtTitanHex,
-      'silver'
-    ),
-    tagSaiaTrimPart(
-      applyBumperAnalyticNormals(
-        buildSweptStrip(bmpRearPts, bTrimRearProf, { upHint: [0, 1, 0], capEnds: true }),
-        bmpRearPts,
-        bTrimRearProf.length,
-        2,
-        false
-      ),
+      buildSculptedTopDeck(bmpRearPlan, bmpRearRings[bmpRearRings.length - 1], yTopBmpR + 0.0012, zBmpRearWingEnd, zRearBmpTip, false),
       beltMoldingHex,
       'satin'
     ),
-    // Prateleira superior preta curva soldada 0.0 mm ao bordo 90° (-0.0205) acompanhando o coroamento traseiro (ZERO fenda!)
-    tagSaiaTrimPart(
-      buildCurvedBumperTopDeck(HALF_W_KIT - 0.019, zBmpRearWingEnd, zRearBmpTip - 0.018, 0.014, Y_KIT_TOP + 0.004, false),
-      beltMoldingHex,
-      'satin'
-    ),
-    // Fundo recolhido traseiro fechado sem auto-interseção nos cantos
+    // Fundo recolhido traseiro fechado estritamente dentro do recuo -5.5 cm (ZERO caixa aparente nos cantos!)
     tagSaiaTrimPart(
       buildChamferedPrismBounds(
-        -(HALF_W_KIT - 0.024),
-        HALF_W_KIT - 0.024,
+        -(HALF_W_KIT - 0.072),
+        HALF_W_KIT - 0.072,
         0.175,
-        0.198,
+        0.196,
         zBmpRearWingEnd,
-        zRearBmpTip - 0.024,
+        zRearBmpTip - 0.056,
         0.002
       ),
       skirtTitanHex,
@@ -5051,13 +5225,14 @@ export function buildCadCar3D(
       )
     );
   }
+  // Filete vermelho traseiro S2-C.23 acompanhando exatamente a curva r = 6.0 cm + arqueamento +1.8 cm (+2.5 mm, 0.0 mm quebra!)
   saiaTrimParts.push(
-    tagSaiaTrimPart(buildSweptStrip(bmpRearStripePts, bRedProf, { upHint: [0, 1, 0], capEnds: true }), gtiPinstripeHex, 'satin')
+    tagSaiaTrimPart(buildSculptedPinstripe(bmpRearPlan, Y_PINSTRIPE, 0.005, yTopBmpR - R_BUMPER_TOP, false), gtiPinstripeHex, 'satin')
   );
-  // Extrator / recorte esquerdo traseiro discreto expondo a ponteira dupla cromada
+  // Extrator / antepara interna escura recuada atrás do under-tuck -5.5 cm (espaço limpo p/ ponteira dupla cromada!)
   saiaTrimParts.push(
     tagSaiaTrimPart(
-      buildChamferedPrismBounds(-0.34, 0.46, 0.178, 0.238, zBumpFaceR - 0.056, zBumpFaceR - 0.028, 0.006),
+      buildChamferedPrismBounds(-0.46, 0.46, 0.178, 0.236, zRearBmpTip - 0.095, zRearBmpTip - 0.056, 0.004),
       beltMoldingHex,
       'satin'
     )
@@ -6320,7 +6495,58 @@ export function buildCadCar3D(
     tagSaiaTrimPart(buildChamferedPrismBounds(-0.187, 0.187, 0.548, 0.682, zRearPanel - 0.024, zRearPanel - 0.017, 0.002), 0x101318, 'satin')
   );
   // Placas cariocas GLG-1993 512×192 1:1 (u: 0.505..0.995, v: 0.566..0.745)
-  frontOpticsParts.push(makeMappedQuad(0, 0.332, zBumpFaceF - 0.006, 0.340, 0.110, 'front', 0.505, 0.566, 0.995, 0.745));
+  // S2-C.23: Placa dianteira curvada acompanhando exatamente evalFrontBumperFace(x, y) a +2.0 mm (ZERO flutuar / ZERO afundar no arqueamento +1.8 cm!)
+  {
+    const makeCurvedFrontSurfaceQuad = (
+      cx: number,
+      cy: number,
+      w: number,
+      h: number,
+      outOffset: number,
+      u0: number,
+      v0: number,
+      u1: number,
+      v1: number
+    ): THREE.BufferGeometry => {
+      const cols = 4;
+      const rows = 2;
+      const pos: number[] = [];
+      const nrm: number[] = [];
+      const uvs: number[] = [];
+      const idx: number[] = [];
+      for (let r = 0; r <= rows; r++) {
+        const fv = r / rows;
+        const y = cy + (fv - 0.5) * h;
+        for (let c = 0; c <= cols; c++) {
+          const fu = c / cols;
+          // Olhando de frente (-Z para +Z): +X fica à esquerda do observador (fu=0 -> +w/2, fu=1 -> -w/2 para leitura normal "GLG-1993"!)
+          const x = cx + (0.5 - fu) * w;
+          const ev = evalFrontBumperFace(x, y);
+          pos.push(ev.pos.x + ev.normal.x * outOffset, ev.pos.y + ev.normal.y * outOffset, ev.pos.z + ev.normal.z * outOffset);
+          nrm.push(ev.normal.x, ev.normal.y, ev.normal.z);
+          uvs.push(THREE.MathUtils.lerp(u0, u1, fu), THREE.MathUtils.lerp(v0, v1, fv));
+        }
+      }
+      const stride = cols + 1;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const a = r * stride + c;
+          const b = a + 1;
+          const d = a + stride;
+          const e = d + 1;
+          // a=(fu0,fv0), b=(fu1,fv0): (b-a)=(-X), (d-a)=(+Y) => (-X)x(+Y) = (-Z) = outward FrontSide CCW!
+          idx.push(a, b, e, a, e, d);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nrm), 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+      g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx), 1));
+      return g;
+    };
+    frontOpticsParts.push(makeCurvedFrontSurfaceQuad(0, 0.332, 0.340, 0.110, 0.0020, 0.505, 0.566, 0.995, 0.745));
+  }
   frontOpticsParts.push(makeMappedQuad(0, 0.615, zRearPanel - 0.016, 0.360, 0.120, 'rear', 0.505, 0.566, 0.995, 0.745));
 
   // S2-C.14: Emblema central "GL" limpo (r = 0.038 m, x = 0.000 m, cy = 0.564 m, inclinado 7.0°, destacado das 2 aletas!)
@@ -6448,18 +6674,47 @@ export function buildCadCar3D(
     glassParts.push(makeCurvedAmberCorner(side, 0.485, 0.6465, 0.825, 0.04, 0.905, 0.96, 0.0010, 0));
     outerOpticsLensesCount++;
 
-    // S2-C.21: 2 Faróis de neblina retangulares com refletor parabólico profundo + lente cristalina (opacity 0.18, roughness 0.095)!
-    const fogSlopeRad = Math.atan2(0.018, 0.125); // inclinação exata da faixa inferior de bmpFrontProf!
-    const fogSurfZ = zFrontBmpTip - 0.0063 + ((0.340 - 0.258) / 0.125) * 0.018;
-    const makeFlushFog = (zOut: number, w: number, h: number, u0: number, v0: number, u1: number, v1: number): THREE.BufferGeometry => {
-      const g = new THREE.PlaneGeometry(w, h);
-      g.rotateY(Math.PI);
-      g.rotateX(-fogSlopeRad);
-      g.translate(side * 0.560, 0.258, fogSurfZ - zOut);
-      return setGeometryUvRect(g, u0, v0, u1, v1);
+    // S2-C.23: 2 Faróis de neblina retangulares rentes (+2.0 mm refletor / +3.2 mm lente cristalina) acompanhando EXATAMENTE a nova curvatura frontal!
+    const makeFlushCurvedFog = (outOffset: number, w: number, h: number, u0: number, v0: number, u1: number, v1: number): THREE.BufferGeometry => {
+      const cols = 4;
+      const rows = 2;
+      const cx = side * 0.560;
+      const cy = 0.274; // assentado rente acima da linha do recuo inferior (y = 0.248..0.300 m) acompanhando 100% o arqueamento +1.8 cm!
+      const pos: number[] = [];
+      const nrm: number[] = [];
+      const uvs: number[] = [];
+      const idx: number[] = [];
+      for (let r = 0; r <= rows; r++) {
+        const fv = r / rows;
+        const y = cy + (fv - 0.5) * h;
+        for (let c = 0; c <= cols; c++) {
+          const fu = c / cols;
+          const x = cx + (0.5 - fu) * w;
+          const ev = evalFrontBumperFace(x, y);
+          pos.push(ev.pos.x + ev.normal.x * outOffset, ev.pos.y + ev.normal.y * outOffset, ev.pos.z + ev.normal.z * outOffset);
+          nrm.push(ev.normal.x, ev.normal.y, ev.normal.z);
+          uvs.push(THREE.MathUtils.lerp(u0, u1, fu), THREE.MathUtils.lerp(v0, v1, fv));
+        }
+      }
+      const stride = cols + 1;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const a = r * stride + c;
+          const b = a + 1;
+          const d = a + stride;
+          const e = d + 1;
+          idx.push(a, b, e, a, e, d);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nrm), 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+      g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx), 1));
+      return g;
     };
-    frontOpticsParts.push(makeFlushFog(0.0018, 0.140, 0.052, 0.005, 0.505, 0.495, 0.745));
-    glassPart(makeFlushFog(0.0032, 0.142, 0.054, 0.915, 0.06, 0.995, 0.94), 0.915, 0.06, 0.995, 0.94);
+    frontOpticsParts.push(makeFlushCurvedFog(0.0020, 0.140, 0.052, 0.005, 0.505, 0.495, 0.745));
+    glassPart(makeFlushCurvedFog(0.0032, 0.142, 0.054, 0.915, 0.06, 0.995, 0.94), 0.915, 0.06, 0.995, 0.94);
 
     // LANTERNAS TRASEIRAS ENVOLVENTES HD 512×192 NIVELADAS À CURVATURA DO PARA-LAMA (S2-C.17B: 4 subdivisões verticais em evalSideX(sRearOpticCut, y) -> 0.0 mm degrau cinza/preto!)
     const rTail = 0.072;
