@@ -1797,14 +1797,14 @@ function createProceduralCarTextures(
       const cy = (0.5 + wz / shadowL) * 512;
       aoCtx.save();
       aoCtx.translate(cx, cy);
-      aoCtx.scale(0.70, 1.32);
-      const wg = aoCtx.createRadialGradient(0, 0, 4, 0, 0, 34);
-      wg.addColorStop(0.0, 'rgba(0, 1, 3, 0.96)');
-      wg.addColorStop(0.58, 'rgba(1, 2, 4, 0.72)');
+      aoCtx.scale(0.62, 1.12);
+      const wg = aoCtx.createRadialGradient(0, 0, 3, 0, 0, 28);
+      wg.addColorStop(0.0, 'rgba(0, 1, 3, 0.78)');
+      wg.addColorStop(0.55, 'rgba(1, 2, 4, 0.48)');
       wg.addColorStop(1.0, 'rgba(2, 4, 8, 0.0)');
       aoCtx.fillStyle = wg;
       aoCtx.beginPath();
-      aoCtx.arc(0, 0, 34, 0, Math.PI * 2);
+      aoCtx.arc(0, 0, 28, 0, Math.PI * 2);
       aoCtx.fill();
       aoCtx.restore();
     }
@@ -3597,16 +3597,16 @@ export function buildCadCar3D(
   };
   saiaTrimParts.push(
     tagSaiaTrimPart(
-      buildChamferedPrismBounds(-0.695, 0.695, 0.43, 0.832, zRearPanel - 0.155, zRearPanel - 0.071, 0.012),
+      buildChamferedPrismBounds(-0.675, 0.675, 0.43, 0.815, zRearPanel - 0.165, zRearPanel - 0.075, 0.012),
       seamCoreHex,
       'interior'
     )
   );
-  // S2-C.22: Faixas internas traseiras recuadas (-2.7 cm) e limitadas a y <= 0.822 m (>= 1.8 cm livres sob o chanfro superior r = 1.8 cm!)
-  pushRearSeamBacker(-(xRearCornerCore - 0.034), -0.236, Y_KIT_TOP - 0.008, 0.822, 3, 4);
-  pushRearSeamBacker(0.236, xRearCornerCore - 0.034, Y_KIT_TOP - 0.008, 0.822, 3, 4);
-  pushRearSeamBacker(-(xRearCornerCore - 0.034), xRearCornerCore - 0.034, 0.700, 0.822, 6, 2);
-  pushRearSeamBacker(-(xRearCornerCore - 0.034), xRearCornerCore - 0.034, Y_KIT_TOP - 0.010, 0.530, 6, 2);
+  // S2-C.25: Faixas internas traseiras recuadas >= -3.2 cm e confinadas a y <= 0.812 m (impossível furar a Coluna C ou ombro!)
+  pushRearSeamBacker(-(xRearCornerCore - 0.044), -0.236, Y_KIT_TOP - 0.008, 0.812, 3, 4);
+  pushRearSeamBacker(0.236, xRearCornerCore - 0.044, Y_KIT_TOP - 0.008, 0.812, 3, 4);
+  pushRearSeamBacker(-(xRearCornerCore - 0.044), xRearCornerCore - 0.044, 0.700, 0.812, 6, 2);
+  pushRearSeamBacker(-(xRearCornerCore - 0.044), xRearCornerCore - 0.044, Y_KIT_TOP - 0.010, 0.530, 6, 2);
   // S2-C.17B: Núcleo escuro do teto recuado -1.0 cm extra em |x| e -1.2 cm+ sob a travessa traseira (v <= 0.970) -> ZERO escalonamento no topo do vigia!
   saiaTrimParts.push(
     tagSaiaTrimPart(
@@ -3819,7 +3819,7 @@ export function buildCadCar3D(
   for (const side of [-1, 1] as const) {
     const gPts: THREE.Vector3[] = [];
     for (let k = 0; k <= 12; k++) {
-      const s = THREE.MathUtils.lerp(sRoofFront - 0.024, sRoofRear + 0.024, k / 12);
+      const s = THREE.MathUtils.lerp(sRoofFront - 0.024, sRoofRear + 0.008, k / 12);
       const re = evalRoofEdgeAtS(s);
       gPts.push(new THREE.Vector3(side * (re.halfW - 0.002), re.yEdge - R_CHAMFER_ROOF - 0.0025, sToZ(s)));
     }
@@ -3845,25 +3845,13 @@ export function buildCadCar3D(
   antenna.translate(antRoofEval.pos.x, antRoofEval.pos.y + 0.007, antRoofEval.pos.z);
   saiaTrimParts.push(tagSaiaTrimPart(antenna, 0x101318, 'satin'));
 
-  // S2-C.24: Moldura de arco de roda 24 segs estendida continuamente até y = Y_SKIRT_BOTTOM (0.140 m) na saia
-  //          e até a base do para-choque (0.148 m frente / 0.175 m trás) sem degrau ou recorte seco!
+  // S2-C.25: Moldura de arco de roda 24 segs com atenuação suave de relevo abaixo de y = 0.250 m -> junta 0.000 m com a reta contínua da saia em Y_SKIRT_BOTTOM = 0.140 m (zero dente!)
   const addSweptWheelFlare = (zAxle: number, side: -1 | 1) => {
     const rArch = arch.archRadiusM; // 0.335 m
     const trimWidth = 0.042;        // 4.2 cm de largura radial
     const isFrontAxle = zAxle === arch.zFrontAxle;
     const yBotFront = isFrontAxle ? 0.148 : Y_SKIRT_BOTTOM;
     const yBotRear = isFrontAxle ? Y_SKIRT_BOTTOM : 0.175;
-    // Perfil transversal chanfrado suave (face externa em HALF_W_KIT + 0.0015 -> zero z-fighting e moldura nítida contínua até Y_SKIRT_BOTTOM!)
-    const profTrim: Pt2[] = [
-      [-0.018, -0.004],
-      [0.010, -0.002],
-      [0.021, 0.008],
-      [0.0235, trimWidth * 0.42],
-      [0.0205, trimWidth * 0.72],
-      [0.010, trimWidth * 0.94],
-      [-0.002, trimWidth + 0.002],
-      [-0.018, trimWidth + 0.003],
-    ];
     const yMidFront = (yBotFront + 0.220) * 0.5;
     const yMidRear = (yBotRear + 0.220) * 0.5;
     const samples: Array<{ y: number; z: number; rY: number; rZ: number }> = [
@@ -3895,7 +3883,23 @@ export function buildCadCar3D(
       const tuck = st.y < 0.220 ? 0.020 * THREE.MathUtils.clamp((0.220 - st.y) / 0.080, 0, 1) : 0;
       const xTargetOut = Math.min(HALF_W_KIT, xBase + 0.022) - tuck;
       const xCenter = xTargetOut - 0.022;
-      const ring: Pt3[] = profTrim.map(([pOut, pRad]) => [
+      // Abaixo de y = 0.250 m, o ressalto externo (+1.5 mm) e a aba radial somem suavemente na face interna da saia/para-choque (zero dente inferior!)
+      const relief = smoothstep(0.140, 0.250, st.y);
+      const rSpan = THREE.MathUtils.lerp(0.012, trimWidth, relief);
+      const outPeak = THREE.MathUtils.lerp(0.0218, 0.0235, relief);
+      const outBack = THREE.MathUtils.lerp(0.0205, -0.002, relief);
+      const outIn = THREE.MathUtils.lerp(0.008, -0.018, relief);
+      const profAtY: Pt2[] = [
+        [-0.018, -0.004 * relief],
+        [0.010, -0.002 * relief],
+        [THREE.MathUtils.lerp(0.0218, 0.021, relief), 0.008 * relief],
+        [outPeak, rSpan * 0.42],
+        [THREE.MathUtils.lerp(0.0215, 0.0205, relief), rSpan * 0.72],
+        [THREE.MathUtils.lerp(0.0210, 0.010, relief), rSpan * 0.94],
+        [outBack, rSpan + 0.002 * relief],
+        [outIn, rSpan + 0.003 * relief],
+      ];
+      const ring: Pt3[] = profAtY.map(([pOut, pRad]) => [
         side * (xCenter + pOut),
         st.y + st.rY * pRad,
         st.z + st.rZ * pRad,
@@ -4653,8 +4657,8 @@ export function buildCadCar3D(
       [sDoorFront - 0.00175, sDoorRear + 0.00175],
       [sDoorRear - 0.00175, sSkirtR],
     ];
-    // S2-C.24: Fundo escuro da fenda da porta na saia encerrando em y = 0.156 m acima da longarina inferior contínua (Y_SKIRT_BOTTOM = 0.140 m)
-    const ySkirtGapBot = Y_SKIRT_BOTTOM + 0.016; // 0.156 m — estritamente acima da borda inferior contínua!
+    // S2-C.25: Fundo escuro da fenda da porta na saia encerrando estritamente acima da longarina contínua (ySkirtGapBot = 0.158 m)
+    const ySkirtGapBot = Y_SKIRT_BOTTOM + 0.018; // 0.158 m — zero corte na borda inferior horizontal contínua!
     for (const sGap of [sDoorFront, sDoorRear]) {
       const zGap = sToZ(sGap);
       const gapPts = [
@@ -5392,7 +5396,7 @@ export function buildCadCar3D(
         [side * halfWR, yEdgeR - hRail, zR],
       ]);
     }
-    const splitRail = buildSplitTubeFromRings(railRings, new Set([5, 0, 1, 2]), true, false);
+    const splitRail = buildSplitTubeFromRings(railRings, new Set([5, 0, 1, 2]), false, false);
     // S2-C.22 (A): Normais analíticas Float32Array interpoladas 0° / 45° / 90° ao longo de 100% da borda lateral do teto!
     {
       const rPos = splitRail.exteriorGeo.getAttribute('position');
@@ -5425,17 +5429,17 @@ export function buildCadCar3D(
       }
       splitRail.exteriorGeo.setAttribute('normal', new THREE.BufferAttribute(rNArr, 3));
     }
-    // S2-C.22C: Recua o núcleo interno escuro da longarina (-2.0 cm em |x|, -1.8 cm em y, -2.6 cm em z no fim) -> ZERO fresta escura vista de cima!
+    // S2-C.25: Recua o núcleo interno escuro da longarina >= -2.5 cm em |x| / y / z -> impossível vazar!
     {
       const riPos = splitRail.interiorGeo.getAttribute('position');
       const nRingsRail = railRings.length;
       for (let rIdx = nRingsRail - 2; rIdx < nRingsRail; rIdx++) {
-        const wEnd = rIdx === nRingsRail - 1 ? 1.0 : 0.45;
+        const wEnd = rIdx === nRingsRail - 1 ? 1.0 : 0.55;
         for (let j = 0; j < 6; j++) {
           const idx = rIdx * 6 + j;
-          riPos.setX(idx, riPos.getX(idx) - side * 0.020 * wEnd);
-          riPos.setY(idx, Math.min(riPos.getY(idx) - 0.016 * wEnd, yRoofRearOuter - 0.022));
-          riPos.setZ(idx, riPos.getZ(idx) - 0.026 * wEnd);
+          riPos.setX(idx, riPos.getX(idx) - side * 0.025 * wEnd);
+          riPos.setY(idx, Math.min(riPos.getY(idx) - 0.024 * wEnd, yRoofRearOuter - 0.026));
+          riPos.setZ(idx, riPos.getZ(idx) - 0.030 * wEnd);
         }
       }
       riPos.needsUpdate = true;
@@ -5444,39 +5448,41 @@ export function buildCadCar3D(
     paintParts.push(splitRail.exteriorGeo);
     saiaTrimParts.push(tagSaiaTrimPart(splitRail.interiorGeo, 0x090b0f, 'interior'));
 
-    // S2-C.22C: COLUNA C EXTERNA SOLDADA POR COORDENADA EXATA (delta = 0.000 m!) NO TOPO (railRings[last] + travessa traseira) E NA BASE (ombro traseiro)!
+    // S2-C.25: COLUNA C CONTÍNUA EM MALHA ÚNICA COMPARTILHADA (TETO TRASEIRO <-> COLUNA C <-> OMBRO CURVO TRASEIRO, delta = 0.000 m!)
+    // - Top edge (t = 1): nasce direto nos vértices exatos de railLast + travessa traseira (sem aba/ressalto lateral!)
+    // - Base edge (t = 0): acompanha ponto-a-ponto a crista curva do ombro traseiro evalShoulderCrest(s) (ZERO fenda horizontal direita / rasgo esquerdo!)
     const railLast = railRings[railRings.length - 1];
-    const cRings: Pt3[][] = [];
-    const cRingsInner: Pt3[][] = [];
     const cStations = 12;
+    const cSideCols = 8; // 9 pontos ao longo da base curva sCFrontBase -> sQuarterTopOuter!
     const sCFrontBase = -1.250;
     const yCFrontBase = evalBeltY(sCFrontBase);
     const xCFrontBase = evalSideX(sCFrontBase, yCFrontBase) - 0.010;
     const zCFrontBase = sToZ(sCFrontBase);
 
-    // Anel superior t = 1: lê EXATAMENTE os vértices compartilhados da longarina do teto e da travessa traseira (delta = 0.000 m!)
-    const topRingExact: Pt3[] = [
-      [railLast[0][0], railLast[0][1], railLast[0][2]],                   // [0] = exato railLast[0] (±0.700, 1.1870, p2Z)
-      [railLast[1][0], railLast[1][1], railLast[1][2]],                   // [1] = exato railLast[1] (±0.6941, 1.2018, p2Z)
-      [railLast[2][0], railLast[2][1], railLast[2][2]],                   // [2] = exato railLast[2] (±0.680, 1.2084, p2Z)
-      [side * xRoofRearChamferIn, yHeaderMidEdge, zHeaderMidEdge],        // [3] = exato v=0.5 da travessa traseira (ZERO degrau 8 mm!)
-      [side * xGlassTopHalf, 1.175, zRoofRearOuter - 0.008],              // [4] = exato canto superior do vigia / base travessa
-      [side * (xGlassTopHalf - 0.008), 1.160, zRoofRearOuter - 0.028],    // [5] = borda interna oculta
-      [railLast[5][0], railLast[5][1], railLast[5][2]],                   // [6] = exato railLast[5] (±0.700, 1.1670, p2Z -> ZERO entalhe 20 mm!)
-    ];
-    // Anel inferior t = 0: lê EXATAMENTE os vértices compartilhados da crista do ombro traseiro e do topo do chanfro da tampa (delta = 0.000 m!)
+    const evalShoulderCrest = (s: number): Pt3 => {
+      const yBelt = evalBeltY(s);
+      const tC = smoothstep(-1.240, -1.310, s);
+      const xInsetTop = THREE.MathUtils.lerp(R_CHAMFER_REAR, 0.010, tC);
+      return [side * (evalSideX(s, yBelt) - xInsetTop), yBelt, sToZ(s)];
+    };
+
     const innerBotExact = evalRearGlassPt(side * 1.0, 0.0);
     const xHatchCornerTop = evalSideX(sRearPanel, 0.858) - R_CHAMFER_REAR;
     const zHatchCornerTop = zRearPanel + hatchBow(xHatchCornerTop) - R_CHAMFER_REAR;
     const rBotC = xQuarterTopOuter - xHatchCornerTop;
-    const botRingExact: Pt3[] = [
-      [side * xQuarterTopOuter, yQuarterTopOuter, zQuarterTopOuter],                                           // [0] = exato (xQuarterTopOuter, yQuarterTopOuter, sQuarterTopOuter)!
+    const topChamferPts: Pt3[] = [
+      [railLast[0][0], railLast[0][1], railLast[0][2]],
+      [railLast[1][0], railLast[1][1], railLast[1][2]],
+      [railLast[2][0], railLast[2][1], railLast[2][2]],
+      [side * xRoofRearChamferIn, yHeaderMidEdge, zHeaderMidEdge],
+      [side * xGlassTopHalf, 1.175, zRoofRearOuter - 0.008],
+    ];
+    const botChamferPts: Pt3[] = [
+      [side * xQuarterTopOuter, yQuarterTopOuter, zQuarterTopOuter],
       [side * (xQuarterTopOuter - rBotC * 0.14), THREE.MathUtils.lerp(yQuarterTopOuter, 0.858, 0.25), THREE.MathUtils.lerp(zQuarterTopOuter, zHatchCornerTop, 0.35)],
       [side * (xQuarterTopOuter - rBotC * 0.50), THREE.MathUtils.lerp(yQuarterTopOuter, 0.858, 0.65), THREE.MathUtils.lerp(zQuarterTopOuter, zHatchCornerTop, 0.72)],
-      [side * xHatchCornerTop, 0.858, zHatchCornerTop],                                                        // [3] = exato topo externo do chanfro da tampa!
-      [innerBotExact.x, innerBotExact.y, innerBotExact.z + 0.001],                                             // [4] = borda exata do vigia (sem z-fighting na borracha!)
-      [innerBotExact.x - side * 0.008, innerBotExact.y - 0.010, innerBotExact.z - 0.040],
-      [side * xCFrontBase, yCFrontBase, zCFrontBase],                                                          // [6] = exata crista do ombro na frente da Coluna C!
+      [side * xHatchCornerTop, 0.858, zHatchCornerTop],
+      [innerBotExact.x, innerBotExact.y, innerBotExact.z + 0.001],
     ];
     const lerpPt3 = (a: Pt3, b: Pt3, w: number): Pt3 => [
       THREE.MathUtils.lerp(a[0], b[0], w),
@@ -5484,57 +5490,108 @@ export function buildCadCar3D(
       THREE.MathUtils.lerp(a[2], b[2], w),
     ];
 
+    const cGridCols = cSideCols + 5; // cols 0..8 = face lateral sobre o ombro curvo; cols 8..12 = chanfro traseiro até o vigia!
+    const cGridRows: Pt3[][] = [];
+    const cRingsInner: Pt3[][] = [];
     for (let k = 0; k <= cStations; k++) {
-      const t = 1 - k / cStations; // 1 = topo (delta = 0.000 m teto!), 0 = base (delta = 0.000 m ombro!)
+      const t = 1 - k / cStations; // 1 = topo (teto), 0 = base (ombro curvo)
       const innerEdge = evalRearGlassPt(side * 1.0, t);
-      const ring: Pt3[] = botRingExact.map((bPt, idx) => lerpPt3(bPt, topRingExact[idx], t));
-      // Mantém [4] rigorosamente colado na borda curva exata do vigia (evalRearGlassPt) ao longo de 100% da altura -> ZERO degrau/serrilhado!
-      if (k > 0 && k < cStations) {
-        ring[4] = [innerEdge.x, innerEdge.y, innerEdge.z + 0.001];
-        ring[5] = [innerEdge.x - side * 0.008, innerEdge.y - 0.014, innerEdge.z - 0.036];
-        // Acompanha sutilmente o contorno lateral da estufa (evalGreenhouseSide) sem quebrar continuidade C2
-        const sFrontMid = THREE.MathUtils.lerp(sCFrontBase, sRoofRearOuter, t);
-        const yFrontMid = THREE.MathUtils.lerp(yCFrontBase, railLast[5][1], t);
-        const ghFront = evalGreenhouseSide(sFrontMid, yFrontMid, side);
-        const xBlend = Math.sin(t * Math.PI);
-        ring[6] = [
-          THREE.MathUtils.lerp(ring[6][0], ghFront.x - side * (1 - t) * 0.010, xBlend * 0.55),
-          ring[6][1],
-          ring[6][2],
-        ];
-      }
-      cRings.push(ring);
+      const rearBackPt = lerpPt3(botChamferPts[0], topChamferPts[0], t);
+      // Coluna 0 (borda frontal contra janela traseira): desliza suavemente sem sobressair além da linha lateral Teto <-> Ombro!
+      const pFrontLinear = lerpPt3([side * xCFrontBase, yCFrontBase, zCFrontBase], [railLast[5][0], railLast[5][1], railLast[5][2]], t);
+      const sFrontMid = THREE.MathUtils.lerp(sCFrontBase, sRoofRearOuter, t);
+      const ghFront = evalGreenhouseSide(sFrontMid, pFrontLinear[1], side);
+      const xMaxEnv = THREE.MathUtils.lerp(xCFrontBase, xRoofRearOuter, t);
+      const xFrontC = side * Math.min(xMaxEnv, THREE.MathUtils.lerp(Math.abs(pFrontLinear[0]), Math.abs(ghFront.x) - (1 - t) * 0.008, Math.sin(t * Math.PI) * 0.35));
+      const pFrontPt: Pt3 = [xFrontC, pFrontLinear[1], pFrontLinear[2]];
 
-      // S2-C.22C: Núcleo estrutural escuro interno da Coluna C recuado >= -2.4 cm em |x| e >= -1.8 cm em y (impossível vazar serrilhado!)
-      const xInOut = Math.abs(ring[0][0]) - 0.026;
-      const xInFront = Math.abs(ring[6][0]) - 0.026;
-      const xInGlass = Math.abs(ring[4][0]) - 0.022;
-      const yCapTop = Math.min(ring[0][1] - 0.018, yRoofRearOuter - 0.026);
-      const yCapBot = Math.min(ring[4][1] - 0.016, yRoofRearOuter - 0.026);
-      const zBackSafe = Math.min(ring[0][2] - 0.022, zRoofRearOuter - 0.028 + (1 - t) * 0.72);
-      const zGlassSafe = Math.min(ring[4][2] - 0.022, zRoofRearOuter - 0.028 + (1 - t) * 0.72);
-      const zFrontSafe = Math.min(ring[6][2] + 0.020, zRoofRearOuter - 0.028 + (1 - t) * 0.72);
-      cRingsInner.push([
-        [side * xInOut, Math.max(yQuarterTopOuter + 0.016, yCapTop), zBackSafe],
-        [side * xInGlass, Math.max(yQuarterTopOuter + 0.016, yCapBot), zGlassSafe],
-        [side * xInGlass, Math.max(yCFrontBase + 0.016, yCapBot - 0.014), zGlassSafe - 0.018],
-        [side * xInFront, Math.max(yCFrontBase + 0.016, Math.min(ring[6][1] - 0.016, yRoofRearOuter - 0.028)), zFrontSafe],
-      ]);
+      const row: Pt3[] = [];
+      for (let c = 0; c <= cSideCols; c++) {
+        const w = c / cSideCols; // 0 = borda dianteira, 1 = crista externa traseira [0]
+        const sShoulder = THREE.MathUtils.lerp(sCFrontBase, sQuarterTopOuter, w);
+        const pBotCrest = evalShoulderCrest(sShoulder);
+        const pTopRail = lerpPt3([railLast[5][0], railLast[5][1], railLast[5][2]], topChamferPts[0], w);
+        // No topo (t=1) e na base (t=0), obedece 0.000 m às curvas exatas compartilhadas; no meio (0<t<1) acompanha a convexidade lateral!
+        const pLin = lerpPt3(pBotCrest, pTopRail, t);
+        const xChord = THREE.MathUtils.lerp(pFrontPt[0], rearBackPt[0], w);
+        const xBlendW = Math.sin(t * Math.PI) * Math.sin(w * Math.PI) * 0.004 * side;
+        row.push([THREE.MathUtils.lerp(pLin[0], xChord, t * 0.5) + xBlendW, pLin[1], pLin[2]]);
+      }
+      for (let c = 1; c <= 4; c++) {
+        if (c === 4) {
+          row.push([innerEdge.x, innerEdge.y, innerEdge.z + 0.001]);
+        } else {
+          row.push(lerpPt3(botChamferPts[c], topChamferPts[c], t));
+        }
+      }
+      cGridRows.push(row);
+
+      // Núcleo interno escuro da Coluna C estritamente recuado >= -2.5 cm em |x|, y e z (e encerrando antes da quina base t = 0!)
+      if (t >= 0.06) {
+        const xInOut = Math.abs(rearBackPt[0]) - 0.030;
+        const xInFront = Math.abs(pFrontPt[0]) - 0.030;
+        const xInGlass = Math.abs(innerEdge.x) - 0.026;
+        const yInTop = Math.min(rearBackPt[1] - 0.026, yRoofRearOuter - 0.028);
+        const yInGlass = Math.min(innerEdge.y - 0.024, yRoofRearOuter - 0.028);
+        const yMinSafe = evalBeltY(sQuarterTopOuter) + 0.014;
+        cRingsInner.push([
+          [side * xInOut, Math.max(yMinSafe, yInTop), rearBackPt[2] - 0.028],
+          [side * xInGlass, Math.max(yMinSafe, yInGlass), innerEdge.z - 0.028],
+          [side * xInGlass, Math.max(yMinSafe - 0.006, yInGlass - 0.014), innerEdge.z - 0.044],
+          [side * xInFront, Math.max(yMinSafe, Math.min(pFrontPt[1] - 0.025, yRoofRearOuter - 0.030)), pFrontPt[2] + 0.025],
+        ]);
+      }
     }
-    // Somente faces externas pintadas {6->0 lateral, 0->1->2->3->4 curva traseira}, capEnds = false (ZERO tampa escura!)
-    const splitC = buildSplitTubeFromRings(cRings, new Set([6, 0, 1, 2, 3]), false, false);
-    const cPillarGeo = computeFaceWeightedNormals(splitC.exteriorGeo, 55);
+
+    // Constrói malha única indexada FrontSide CCW (colunas 0..12 × linhas 0..12) sem bordas soltas
+    const cPos: number[] = [];
+    const cUvs: number[] = [];
+    const cIdx: number[] = [];
+    const cStride = cGridCols;
+    for (let r = 0; r <= cStations; r++) {
+      const vCoord = r / cStations;
+      for (let c = 0; c < cStride; c++) {
+        const pt = cGridRows[r][c];
+        cPos.push(pt[0], pt[1], pt[2]);
+        cUvs.push(c / (cStride - 1), vCoord);
+      }
+    }
+    const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), triN = new THREE.Vector3(), refN = new THREE.Vector3();
+    for (let r = 0; r < cStations; r++) {
+      for (let c = 0; c < cStride - 1; c++) {
+        const a = r * cStride + c;
+        const b = a + 1;
+        const d = (r + 1) * cStride + c;
+        const e = d + 1;
+        pA.set(cPos[a * 3], cPos[a * 3 + 1], cPos[a * 3 + 2]);
+        pB.set(cPos[b * 3], cPos[b * 3 + 1], cPos[b * 3 + 2]);
+        pC.set(cPos[d * 3], cPos[d * 3 + 1], cPos[d * 3 + 2]);
+        e1.subVectors(pB, pA);
+        e2.subVectors(pC, pA);
+        triN.crossVectors(e1, e2);
+        if (c < cSideCols) refN.set(side, 0.22, 0.15);
+        else refN.set(side * 0.55, 0.25, 0.80);
+        if (triN.dot(refN) >= 0) cIdx.push(a, b, e, a, e, d);
+        else cIdx.push(a, e, b, a, d, e);
+      }
+    }
+    const cRawGeo = new THREE.BufferGeometry();
+    cRawGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cPos), 3));
+    cRawGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(cUvs), 2));
+    cRawGeo.setIndex(new THREE.BufferAttribute(new Uint16Array(cIdx), 1));
+    cRawGeo.computeVertexNormals();
+    const cPillarGeo = computeFaceWeightedNormals(cRawGeo, 55);
     // Solda contínua de normais analíticas na base (evalBodySideSurface) e no topo (evalRoofAnalyticNormal / nSideRail)!
     {
-      const cPos = cPillarGeo.getAttribute('position');
-      const cNrm = cPillarGeo.getAttribute('normal');
+      const cPosAttr = cPillarGeo.getAttribute('position');
+      const cNrmAttr = cPillarGeo.getAttribute('normal');
       const blended = new THREE.Vector3();
       const nSideRoofWeld = new THREE.Vector3(side * 0.96, 0.28, 0).normalize();
-      for (let i = 0; i < cPos.count; i++) {
-        const px = cPos.getX(i), py = cPos.getY(i), pz = cPos.getZ(i);
+      for (let i = 0; i < cPosAttr.count; i++) {
+        const px = cPosAttr.getX(i), py = cPosAttr.getY(i), pz = cPosAttr.getZ(i);
         const sEst = arch.zMidWB - pz;
         const yBeltLocal = evalBeltY(sEst);
-        blended.set(cNrm.getX(i), cNrm.getY(i), cNrm.getZ(i));
+        blended.set(cNrmAttr.getX(i), cNrmAttr.getY(i), cNrmAttr.getZ(i));
         if (py <= yBeltLocal + 0.140 && Math.abs(px) > 0.54) {
           const tBlend = THREE.MathUtils.clamp((py - yBeltLocal) / 0.140, 0, 1);
           const blendW = 1.0 - smoothstep(0.0, 1.0, tBlend);
@@ -5543,7 +5600,6 @@ export function buildCadCar3D(
             blended.lerp(nSide, blendW * 0.96).normalize();
           }
         }
-        // Solda contínua no encontro Teto <-> Coluna C (py >= 1.164) com os mesmos vetores de railRings e travessa traseira
         const topWeldMask = smoothstep(1.164, 1.202, py);
         if (topWeldMask > 0.001) {
           const nRoofHere = evalRoofAnalyticNormal(px, sEst);
@@ -5556,9 +5612,9 @@ export function buildCadCar3D(
           blended.y = maxNy;
           blended.normalize();
         }
-        cNrm.setXYZ(i, blended.x, blended.y, blended.z);
+        cNrmAttr.setXYZ(i, blended.x, blended.y, blended.z);
       }
-      cNrm.needsUpdate = true;
+      cNrmAttr.needsUpdate = true;
     }
     paintParts.push(cPillarGeo);
     const splitCInner = buildSplitTubeFromRings(cRingsInner, new Set([]), false, false);
@@ -5986,14 +6042,14 @@ export function buildCadCar3D(
     );
   }
 
-  // Vigia traseiro 100% ESTANQUE sobre vértices compartilhados com as Colunas C (+1.2 cm tuck interno, -3 mm na normal!)
+  // Vigia traseiro 100% ESTANQUE sobre vértices compartilhados com as Colunas C (+1.6 cm tuck interno atrás da borracha!)
   // + serpentina do desembaçador térmico 512×256 em u ∈ [0.32..0.82] (0 draw call extra!)
   const rgPts: Pt3[][] = [];
   for (let i = 0; i <= 8; i++) {
     const xFrac = (i / 8) * 2 - 1;
-    const xFracTuck = xFrac * 1.022; // +1.2 cm tucked behind C-pillar/rubber!
-    const pTop = evalRearGlassPt(xFracTuck, 1.022).addScaledVector(nRearGlass, -0.003);
-    const pBot = evalRearGlassPt(xFracTuck, -0.022).addScaledVector(nRearGlass, -0.003);
+    const xFracTuck = xFrac * 1.032; // +1.6 cm tucked cleanly inside C-pillar / rubber channel!
+    const pTop = evalRearGlassPt(xFracTuck, 1.032).addScaledVector(nRearGlass, -0.003);
+    const pBot = evalRearGlassPt(xFracTuck, -0.026).addScaledVector(nRearGlass, -0.003);
     rgPts.push([[pTop.x, pTop.y, pTop.z], [pBot.x, pBot.y, pBot.z]]);
   }
   const rgGeo = orientOutward(buildOrientedQuadStrip(rgPts, false), [nRearGlass.x, nRearGlass.y, nRearGlass.z]);
@@ -6009,43 +6065,41 @@ export function buildCadCar3D(
   }
   glassParts.push(rgGeo);
 
-  // S2-C.17B: Borracha perimetral do vigia com largura EXATA uniforme de 1.8 cm (±0.009 m) no plano do vidro,
-  // faixa superior reta e contínua paralela à borda traseira do teto (14 segs, 0.0 mm de escalonamento!)
+  // S2-C.25: Borracha preta do vigia estendida +8 mm para dentro sob a face interna da Coluna C e do teto -> ZERO filete cinza nos cantos superiores!
   const rgSealProf: Pt2[] = [
-    [-0.009, -0.0045],
-    [0.009, -0.0045],
-    [0.009, 0.0025],
-    [-0.009, 0.0025],
+    [-0.011, -0.005],
+    [0.011, -0.005],
+    [0.011, 0.0025],
+    [-0.011, 0.0025],
   ];
   const rgSealOpts = { upHint: [nRearGlass.x, nRearGlass.y, nRearGlass.z] as Pt3, capEnds: true };
-  // S2-C.22C: Borrachas laterais do vigia recuadas 10 mm p/ dentro da borda da Coluna C e -1.5 mm na normal do vidro -> 0.0% serrilhado/z-fighting na borda da Coluna C!
   for (const side of [-1, 1] as const) {
     const sideSealPts: THREE.Vector3[] = [];
     for (let k = 0; k <= 8; k++) {
-      const t = THREE.MathUtils.lerp(0.008, 0.992, k / 8);
-      const halfWAtT = THREE.MathUtils.lerp(xGlassBotHalf, xGlassTopHalf, t);
-      const xFracIn = (halfWAtT - 0.010) / halfWAtT;
-      sideSealPts.push(evalRearGlassPt(side * xFracIn, t).addScaledVector(nRearGlass, -0.0015));
+      const t = THREE.MathUtils.lerp(-0.006, 1.012, k / 8);
+      const halfWAtT = THREE.MathUtils.lerp(xGlassBotHalf, xGlassTopHalf, THREE.MathUtils.clamp(t, 0, 1));
+      const xFracIn = (halfWAtT - 0.002) / halfWAtT; // +8 mm para dentro sob a borda da Coluna C!
+      sideSealPts.push(evalRearGlassPt(side * xFracIn, t).addScaledVector(nRearGlass, -0.001));
     }
     saiaTrimParts.push(tagSaiaTrimPart(buildSweptStrip(sideSealPts, rgSealProf, rgSealOpts), 0x0e1116, 'matte'));
   }
-  // S2-C.22C: Borracha superior reta rente sob a travessa traseira do teto (-1.5 mm na normal, xf ∈ [-0.996..+0.996] -> 0.0 mm de fresta ou vazamento nas Colunas C!)
   const rgTopSealPts: THREE.Vector3[] = [];
   const rgBotSealPts: THREE.Vector3[] = [];
   for (let i = 0; i <= 14; i++) {
     const xf = -1.0 + (i / 14) * 2.0;
-    rgTopSealPts.push(evalRearGlassPt(xf * 0.996, 0.990).addScaledVector(nRearGlass, -0.0015));
-    rgBotSealPts.push(evalRearGlassPt(xf * 0.992, 0.0118));
+    // Estende +8 mm para os cantos laterais e para cima sob a travessa do teto (0.0 mm de filete cinza nos cantos!)
+    rgTopSealPts.push(evalRearGlassPt(xf * 1.016, 0.996).addScaledVector(nRearGlass, -0.001));
+    rgBotSealPts.push(evalRearGlassPt(xf * 1.008, 0.0118));
   }
   saiaTrimParts.push(
     tagSaiaTrimPart(buildSweptStrip(rgTopSealPts, rgSealProf, rgSealOpts), 0x0e1116, 'matte'),
     tagSaiaTrimPart(buildSweptStrip(rgBotSealPts, rgSealProf, rgSealOpts), 0x0e1116, 'matte')
   );
 
-  // S2-C.22 (C): Núcleo escuro interno sob a transição vigia -> tampa recuado >= 1.8 cm (|x| <= 0.650, y <= 0.822, z <= zRearPanel - 0.036 -> ZERO vazamento!)
+  // S2-C.25: Núcleo escuro interno sob a transição vigia -> tampa recuado >= 2.5 cm (|x| <= 0.630, y <= 0.812, z <= zRearPanel - 0.042 -> ZERO vazamento!)
   saiaTrimParts.push(
     tagSaiaTrimPart(
-      buildChamferedPrismBounds(-0.650, 0.650, 0.796, 0.822, zRearPanel - 0.096, zRearPanel - 0.036, 0.004),
+      buildChamferedPrismBounds(-0.630, 0.630, 0.788, 0.812, zRearPanel - 0.102, zRearPanel - 0.042, 0.004),
       0x080a0e,
       'interior'
     )
@@ -6353,23 +6407,23 @@ export function buildCadCar3D(
     tagSaiaTrimPart(buildChamferedPrismBounds(-0.0014, 0.0014, 0.748, 0.760, zRearPanel + 0.028, zRearPanel + 0.031, 0.0004), coreDarkHex, 'matte')
   );
 
-  // S2-C.22C: Aerofólio traseiro preto fosco (#101318) centralizado e travado com folga exata de -2.0 cm para dentro da face interna das Colunas C!
-  // (xSpoilerHalf = xGlassBotHalf - 0.020 = 0.655 m -> 0.0 mm de recorte escuro vazando no canto contra a Coluna C + tampas laterais CCW fechadas!)
-  const xSpoilerHalf = xGlassBotHalf - 0.020; // 0.655 m (folga limpa exata de -2.0 cm de cada face interna da Coluna C!)
-  // Perfil aerodinâmico limpo sentado na borda da tampa (borda frontal em z = zRearPanel + bow + 0.002 -> 2.1 cm livre do pivô do limpador em y = 0.862 m!)
+  // S2-C.25: Aerofólio traseiro preto fosco (#101318) apoiado rente (offsetY = 0.000 m na base) e recuado EXATO -1.5 cm da borda interna das Colunas C!
+  // (xSpoilerHalf = xGlassBotHalf - 0.015 = 0.660 m -> 0.0 mm de vão cinza nem degrau lateral + tampas sólidas CCW!)
+  const xSpoilerHalf = xGlassBotHalf - 0.015; // 0.660 m (exatos -1.5 cm recuado da borda interna da Coluna C!)
+  // Perfil aerodinâmico apoiado rente à borda superior da tampa (yBase = 0.858 m -> 0.000 m de vão!)
   const airfoilProf: Pt2[] = [
-    [-0.024, -0.016], // base frontal sentada direto na tampa (y = 0.848 m -> 0.0 mm vão!)
-    [0.018, -0.016],  // base média apoiada na borda da tampa
-    [0.054, 0.002],   // borda de fuga traseira limpa
-    [0.054, 0.017],   // topo borda de fuga (y ≈ 0.881 m -> deixa pivô/braço do limpador 100% livres!)
-    [0.006, 0.014],   // topo médio
-    [-0.024, 0.006],  // topo frontal encaixado atrás da borracha inferior do vigia
+    [-0.024, -0.012], // base frontal sentada rente sobre o chanfro da tampa (0.858 m)
+    [0.018, -0.010],  // base média apoiada na borda da tampa
+    [0.054, 0.004],   // borda de fuga traseira limpa
+    [0.054, 0.018],   // topo borda de fuga (y ≈ 0.884 m -> deixa pivô/braço do limpador 100% livres!)
+    [0.006, 0.015],   // topo médio
+    [-0.024, 0.007],  // topo frontal encaixado atrás da borracha inferior do vigia
   ];
   const wingPts: THREE.Vector3[] = [];
   for (let k = 0; k <= 10; k++) {
     const t = (k / 10) * 2 - 1;
     const xW = t * xSpoilerHalf;
-    wingPts.push(new THREE.Vector3(xW, 0.864 + (1 - t * t) * 0.004, sToZ(sRearPanel) + hatchBow(xW) + 0.026));
+    wingPts.push(new THREE.Vector3(xW, 0.866 + (1 - t * t) * 0.003, sToZ(sRearPanel) + hatchBow(xW) + 0.026));
   }
   // Corpo do aerofólio sem tampas compartilhadas (evita normal média cinzenta nas pontas!)
   saiaTrimParts.push(
@@ -6863,7 +6917,7 @@ export function buildCadCar3D(
   let archLockedVertexCount = 0;
   const yBeltRef = 0.850;
 
-  // S2-C.24: Soldagem por coordenada compartilhada (tolerância 1.5 mm) e suavização de normais na quina traseira (base Coluna C <-> ombro <-> canto vertical)
+  // S2-C.25: Soldagem global por coordenada compartilhada (tolerância 1.5 mm) e suavização de normais alinhadas em TODA a junção Teto <-> Longarina <-> Coluna C <-> Ombro <-> Quina Traseira!
   const paintPartsProjected = projectPanelUVs(paintParts);
   const paintGeom = mergeGeometriesUint16(paintPartsProjected, false);
   {
@@ -6875,7 +6929,9 @@ export function buildCadCar3D(
       const ax = Math.abs(pAttr.getX(i));
       const py = pAttr.getY(i);
       const pz = pAttr.getZ(i);
-      if (ax >= 0.76 && py >= 0.76 && py <= 0.91 && pz >= zQuarterTopOuter - 0.03) {
+      const inRearQuarterCorner = ax >= 0.68 && py >= 0.76 && py <= 0.91 && pz >= sToZ(-1.250) - 0.02;
+      const inRoofRearJoin = ax >= 0.58 && py >= 1.15 && pz >= zRoofRearOuter - 0.04;
+      if (inRearQuarterCorner || inRoofRearJoin) {
         cornerIndices.push(i);
       }
     }
@@ -6884,10 +6940,11 @@ export function buildCadCar3D(
       if (visited[a]) continue;
       const i0 = cornerIndices[a];
       const x0 = pAttr.getX(i0), y0 = pAttr.getY(i0), z0 = pAttr.getZ(i0);
+      const nx0 = nAttr.getX(i0), ny0 = nAttr.getY(i0), nz0 = nAttr.getZ(i0);
       const cluster = [i0];
       visited[a] = 1;
       let sx = x0, sy = y0, sz = z0;
-      let nx = nAttr.getX(i0), ny = nAttr.getY(i0), nz = nAttr.getZ(i0);
+      let nx = nx0, ny = ny0, nz = nz0;
       for (let b = a + 1; b < cornerIndices.length; b++) {
         if (visited[b]) continue;
         const j0 = cornerIndices[b];
@@ -6895,14 +6952,17 @@ export function buildCadCar3D(
         const dy = pAttr.getY(j0) - y0;
         const dz = pAttr.getZ(j0) - z0;
         if (dx * dx + dy * dy + dz * dz <= tolSq) {
-          visited[b] = 1;
-          cluster.push(j0);
-          sx += pAttr.getX(j0);
-          sy += pAttr.getY(j0);
-          sz += pAttr.getZ(j0);
-          nx += nAttr.getX(j0);
-          ny += nAttr.getY(j0);
-          nz += nAttr.getZ(j0);
+          const dotN = nx0 * nAttr.getX(j0) + ny0 * nAttr.getY(j0) + nz0 * nAttr.getZ(j0);
+          if (dotN >= 0.35) {
+            visited[b] = 1;
+            cluster.push(j0);
+            sx += pAttr.getX(j0);
+            sy += pAttr.getY(j0);
+            sz += pAttr.getZ(j0);
+            nx += nAttr.getX(j0);
+            ny += nAttr.getY(j0);
+            nz += nAttr.getZ(j0);
+          }
         }
       }
       if (cluster.length > 1) {
@@ -6956,8 +7016,8 @@ export function buildCadCar3D(
 
   const groundShadowGeo = new THREE.PlaneGeometry(shadowW, shadowL);
   groundShadowGeo.rotateX(-Math.PI * 0.5);
-  // S2-C.24: Recua a malha de sombra em -0.0065 m para assentar em y_world ≈ 0.0015 m no showroom (fim do corte plano de 8 mm na base dos pneus!)
-  groundShadowGeo.translate(0, -0.0065, 0);
+  // S2-C.25: Assenta a malha de sombra em y_world = 0.0002 m no showroom (zero corte plano na base dos pneus!)
+  groundShadowGeo.translate(0, -0.0078, 0);
   const groundShadowMat = new THREE.MeshBasicMaterial({
     map: texBundle.aoGroundShadowTex,
     color: 0x000000,
