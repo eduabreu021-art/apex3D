@@ -2158,8 +2158,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.playerGlbGroup.visible = true;
     this.playerGlbWheelsGroup.visible = true;
     this.playerShadowMesh.visible = false;
-    this.playerTailHaloLeft.visible = true;
-    this.playerTailHaloRight.visible = true;
+    this.playerTailHaloLeft.visible = !this.inspectModeActive;
+    this.playerTailHaloRight.visible = !this.inspectModeActive;
     this.hidePlayerLoadingBadge();
     return true;
   }
@@ -3292,6 +3292,26 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.inspectSteerRad = 0;
     this.inspectBrakeActive = false;
     this.inspectNitroActive = false;
+    this.localBackfireTimer = 0;
+    // S2-C.37: Zera halos traseiros aditivos e partículas residuais de spray/fumaça ao alternar Modo 360° (0 alocações)
+    if (enabled) {
+      this.playerTailHaloLeft.visible = false;
+      this.playerTailHaloRight.visible = false;
+      this.playerBrakeHaloMesh.visible = false;
+      this.playerNitroGroup.visible = false;
+    }
+    this.waterSprayEmitAccum = 0;
+    for (let i = 0; i < this.waterSprayPool.length; i++) {
+      const s = this.waterSprayPool[i];
+      s.active = false;
+      s.mesh.visible = false;
+    }
+    this.driftSmokeEmitAccum = 0;
+    for (let i = 0; i < this.driftSmokePool.length; i++) {
+      const s = this.driftSmokePool[i];
+      s.active = false;
+      s.mesh.visible = false;
+    }
     if (enabled) {
       this.inspectModeActive = true;
       this.inspectInitialized = false;
@@ -3956,7 +3976,9 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const showFlames =
       state.phase === 'playing' &&
       this.hasPlayerGlb &&
-      (effectiveNitro || p.shiftFlameTimer > 0 || this.localBackfireTimer > 0);
+      (inspectActive
+        ? effectiveNitro
+        : effectiveNitro || p.shiftFlameTimer > 0 || this.localBackfireTimer > 0);
     this.playerNitroGroup.visible = showFlames;
     if (showFlames) {
       const oscA = 1 + 0.14 * Math.sin(state.animTime * 74);
@@ -4103,24 +4125,25 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const built = this.activeBuiltCar;
     if (built) {
       built.frontLightMat.emissiveIntensity = this.smoothFrontEmissive;
-      built.rearLightMat.emissiveIntensity = this.smoothRearEmissive;
       for (let i = 0; i < built.taillightEmissiveMats.length; i++) {
-        built.taillightEmissiveMats[i].emissiveIntensity = this.smoothRearEmissive;
+        const mat = built.taillightEmissiveMats[i];
+        if (mat !== built.rearLightMat) {
+          mat.emissiveIntensity = this.smoothRearEmissive;
+        }
       }
       const isReversing = isPlaying && (p.speedKmh < -0.5 || p.gear < 0);
       built.setReverseLightActive(isReversing);
       const dynamicBrakeIntensity = isShowroom
         ? 0.0
-        : THREE.MathUtils.clamp(
-            inspectBrake || p.isBraking ? 1.0 : p.isDecelerating ? 0.42 : 0.0,
-            0.0,
-            1.0
-          );
+        : inspectBrake || (isPlaying && p.isBraking)
+          ? 1.0
+          : 0.0;
       built.setLightingState(dynamicBrakeIntensity, isShowroom);
     }
 
-    // Secondary race-only taillight halos (showroom uses precision per-lamp additive THREE.Sprite fake bloom)
-    const showTailHalos = !isShowroom && this.hasPlayerGlb && p.crashTimer <= 0;
+    // Secondary race-only taillight halos (hidden in Showroom and 360° Inspect Mode to prevent floating strips & ±90° FrontSide pop)
+    const showTailHalos =
+      !isShowroom && !this.inspectModeActive && this.hasPlayerGlb && p.crashTimer <= 0;
     this.playerTailHaloLeft.visible = showTailHalos;
     this.playerTailHaloRight.visible = showTailHalos;
     if (showTailHalos) {
@@ -4132,8 +4155,13 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.playerTailHaloRight.scale.set(haloScale, haloScale, 1);
     }
 
-    // Secondary brake bloom plane behind rear cluster on active brake/drift in race
-    const showBrakeHalo = !isShowroom && this.hasPlayerGlb && p.crashTimer <= 0 && brakeBlend > 0.04;
+    // Secondary brake bloom plane behind rear cluster on active brake/drift in race (hidden in 360° Inspect Mode)
+    const showBrakeHalo =
+      !isShowroom &&
+      !this.inspectModeActive &&
+      this.hasPlayerGlb &&
+      p.crashTimer <= 0 &&
+      brakeBlend > 0.04;
     this.playerBrakeHaloMesh.visible = showBrakeHalo;
     if (showBrakeHalo) {
       this.playerBrakeHaloMat.opacity = brakeBlend * 0.44;
@@ -4942,9 +4970,10 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.rainLineSegments.geometry.attributes.position.needsUpdate = true;
     }
 
-    // 2. Discreet Rear-Tire Rain Water Mist behind player car in world space (zero allocations)
+    // 2. Discreet Rear-Tire Rain Water Mist behind player car in world space (zero allocations; suppressed in 360° Inspect Mode)
     const shouldEmitSpray =
       showRain &&
+      !this.inspectModeActive &&
       state.phase === 'playing' &&
       p.crashTimer <= 0 &&
       p.jumpZ <= 1 &&

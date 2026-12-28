@@ -17,6 +17,12 @@ import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { RadioStateSnapshot } from './game/audio';
 import {
+  CAR_PAINT_PRESETS_1993,
+  getActiveCarPaintPreset,
+  setCarPaintPreset,
+  type CarPaintPresetId,
+} from './game/carCadBuilder3d';
+import {
   RoadFighterEngine,
   directEngineInput,
   getActiveRoadFighterEngine,
@@ -838,6 +844,9 @@ export default function App() {
   const [inspectBrake, setInspectBrake] = useState(false);
   const [inspectNitro, setInspectNitro] = useState(false);
   const [inspectPreset, setInspectPreset] = useState<InspectCameraPreset>('general');
+  const [inspectPaintPreset, setInspectPaintPreset] = useState<CarPaintPresetId>(() =>
+    getActiveCarPaintPreset()
+  );
   const inspectOrbitRef = useRef<{
     pointers: Map<number, { x: number; y: number }>;
     prevPinchDist: number | null;
@@ -1399,6 +1408,12 @@ export default function App() {
 
   const handleInspectZoomStep = useCallback((deltaM: number) => {
     getActiveRioRenderer()?.zoomInspectCamera(deltaM);
+  }, []);
+
+  const handleSelectCarPaintPreset = useCallback((presetId: CarPaintPresetId) => {
+    setInspectPaintPreset(presetId);
+    setCarPaintPreset(presetId);
+    engineRef.current?.audio.playUiToggle();
   }, []);
 
   const handleInspectSurfaceDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -2078,6 +2093,38 @@ export default function App() {
                 >
                   ZOOM +
                 </button>
+              </div>
+
+              <span aria-hidden="true" className="hidden sm:inline-block h-4 w-px bg-white/15" />
+
+              <div className="flex items-center gap-1.5" data-testid="inspect-paint-selector">
+                {CAR_PAINT_PRESETS_1993.map((preset) => {
+                  const isActive = inspectPaintPreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`inspect-paint-${preset.id}`}
+                      title={preset.label}
+                      aria-label={`Cor ${preset.label}`}
+                      aria-pressed={isActive}
+                      onClick={() => handleSelectCarPaintPreset(preset.id)}
+                      style={{
+                        background: preset.lowerSwatchHex
+                          ? `linear-gradient(155deg, ${preset.swatchHex} 62%, ${preset.lowerSwatchHex} 62%)`
+                          : preset.swatchHex,
+                      }}
+                      className={`cursor-pointer h-6 w-6 rounded-full border transition-transform active:scale-90 ${
+                        isActive
+                          ? 'scale-105 border-white ring-2 ring-cyan-300/85 shadow-[0_0_8px_rgba(255,255,255,0.45)]'
+                          : 'border-white/35 opacity-85 hover:opacity-100 hover:border-white/75'
+                      }`}
+                    />
+                  );
+                })}
+                <span className="hidden md:inline-block pl-0.5 font-arcade text-[8.5px] font-bold uppercase tracking-wider text-slate-200 whitespace-nowrap">
+                  {CAR_PAINT_PRESETS_1993.find((p) => p.id === inspectPaintPreset)?.label ?? 'Vermelho Colorado'}
+                </span>
               </div>
             </div>
           )}
