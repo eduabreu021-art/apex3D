@@ -6,33 +6,33 @@
 
 export const RIO_SCENE_CONFIG = {
   lighting: {
-    // Paleta oficial de iluminação sódio/âmbar carioca
-    lampColorHex: 0xffb85c,
-    lampColorLinear: [1.0, 0.72, 0.36] as const,
-    lampBulbHex: 0xffe0a8,
-    kioskBarGlowHex: 0xffd28a,
-    lampHaloCoreLinear: [1.0, 0.92, 0.72] as const,
-    lampHaloOuterLinear: [1.0, 0.58, 0.18] as const,
-    lampConeLinear: [1.0, 0.54, 0.12] as const,
+    // Paleta oficial de iluminação sódio/âmbar carioca (S3-V1: âmbar rico contra noite azul profunda)
+    lampColorHex: 0xff9a36,
+    lampColorLinear: [1.0, 0.56, 0.19] as const,
+    lampBulbHex: 0xffd082,
+    kioskBarGlowHex: 0xffb958,
+    lampHaloCoreLinear: [1.0, 0.86, 0.54] as const,
+    lampHaloOuterLinear: [1.0, 0.44, 0.08] as const,
+    lampConeLinear: [1.0, 0.46, 0.09] as const,
     roadLampHeightM: 7.6,
     ave2LampHeightM: 7.2,
     medianLampArmOffsetM: 1.55,
     ave2PoleSpacingM: 28.0,
 
-    // Atmosfera Noturna Carioca & Exposição AgX
-    skyTopLinear: [0.0157, 0.0314, 0.0784] as const,
-    skyMidLinear: [0.0392, 0.0902, 0.1804] as const,
-    skyHorLinear: [0.0941, 0.1490, 0.2510] as const,
-    fogColorLinear: [0.0314, 0.0667, 0.1333] as const,
-    fogDensity: 0.00042,
-    hemiSkyLinear: [0.1098, 0.1961, 0.3490] as const,
-    hemiGroundLinear: [0.0863, 0.0667, 0.0549] as const,
-    hemiIntensity: 0.48,
-    sunLinear: [0.6078, 0.7216, 0.9255] as const,
-    sunIntensity: 0.78,
+    // Atmosfera Noturna Carioca & Exposição AgX (S3-V1: contraste rico sem lavagem cinza/leitosa)
+    skyTopLinear: [0.008, 0.018, 0.056] as const,
+    skyMidLinear: [0.024, 0.062, 0.148] as const,
+    skyHorLinear: [0.062, 0.112, 0.215] as const,
+    fogColorLinear: [0.018, 0.044, 0.102] as const,
+    fogDensity: 0.00036,
+    hemiSkyLinear: [0.085, 0.165, 0.330] as const,
+    hemiGroundLinear: [0.075, 0.052, 0.036] as const,
+    hemiIntensity: 0.39,
+    sunLinear: [0.54, 0.68, 0.95] as const,
+    sunIntensity: 0.66,
     sunPosition: [38, 62, -52] as const,
-    agxExposure: 1.12,
-    tunnelExposure: 1.04,
+    agxExposure: 1.05,
+    tunnelExposure: 1.0,
   },
 
   orlaGrid: {

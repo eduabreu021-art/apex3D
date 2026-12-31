@@ -9,10 +9,10 @@ export const RIO_MOON_DIR = new THREE.Vector3(-0.30, 0.2588, 0.9182).normalize()
 export const RIO_LIGHT_CONFIG = {
   moonDir: RIO_MOON_DIR,
   sodiumColorLinear: RIO_SCENE_CONFIG.lighting.lampColorLinear,
-  floodlightColorHex: 0xffe8c8,
-  floodlightColorLinear: [0.96, 0.90, 0.78] as const,
-  kioskWarmColorHex: 0xffcf88,
-  kioskWarmColorLinear: [1.0, 0.658, 0.254] as const,
+  floodlightColorHex: 0xd6e6ff,
+  floodlightColorLinear: [0.84, 0.90, 1.00] as const,
+  kioskWarmColorHex: 0xffb958,
+  kioskWarmColorLinear: [1.0, 0.60, 0.18] as const,
   heightFogColorHex: 0x0a1529,
   heightFogDensity: 0.00175,
   heightFogFalloff: 0.024,
@@ -139,7 +139,8 @@ export function bakeWorldLightMap(
     if (ix1 < ix0 || iz1 < iz0) continue;
 
     const chOffset = light.channel;
-    const inten = Math.min(0.84, light.intensity);
+    const maxChInten = chOffset === 2 ? 1.05 : 0.84;
+    const inten = Math.min(maxChInten, light.intensity);
 
     for (let iz = iz0; iz <= iz1; iz++) {
       const wz = minZ + ((iz + 0.5) / height) * spanZ;
@@ -156,8 +157,10 @@ export function bakeWorldLightMap(
 
         const u = Math.sqrt(dist2) / r;
         const t = 1.0 - u * u;
-        const falloff = t * t * t;
-        const add = Math.min(0.84, falloff * inten);
+        const att = t * t * t;
+        // S3-V1: Concentrate sodium streetlamp pools (ch 0) with pow(att, 1.35) for crisp golden pools vs cool shadow troughs every 28 m!
+        const falloff = chOffset === 0 ? Math.pow(att, 1.35) : att;
+        const add = Math.min(maxChInten, falloff * inten);
         const idx3 = (rowBase + ix) * 3 + chOffset;
         const cur = worldLightFloatScratch[idx3];
         worldLightFloatScratch[idx3] = 1.0 - (1.0 - cur) * (1.0 - add);
@@ -276,7 +279,7 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
   laneCount = 3.0
 ): T {
   mat.fog = true;
-  mat.customProgramCacheKey = () => `rio_global_road_studio_v1_${cacheTag}`;
+  mat.customProgramCacheKey = () => `rio_global_road_studio_v2_${cacheTag}`;
   const lanesStr = laneCount.toFixed(1);
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = carUniforms.uTime;
@@ -340,7 +343,7 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float lanePhase = abs(fract(float(vRoadUv.x) * ${lanesStr}) - 0.5);
           mediump float trackPolish = smoothstep(0.28, 0.12, abs(lanePhase - 0.19));
           mediump float edgeMask = smoothstep(0.0, 0.08, float(vRoadUv.x)) * smoothstep(1.0, 0.92, float(vRoadUv.x));
-          mediump float rBase = mix(0.76, 0.36, trackPolish * edgeMask);
+          mediump float rBase = mix(0.74, 0.30, trackPolish * edgeMask);
           mediump vec3 dndu = dFdx(normal);
           mediump vec3 dndv = dFdy(normal);
           mediump float kernelR2 = min(2.0 * 0.15 * (dot(dndu, dndu) + dot(dndv, dndv)), 0.10);
@@ -356,9 +359,9 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float rSafe = max(roughnessFactor, 0.089);
           mediump float aGGX = max(rSafe * rSafe, 0.0079);
           mediump float NoV = clamp(max(dot(N_v, V_v), 0.0), 0.0, 1.0);
-          mediump float fresnelView = 0.04 + 0.96 * pow(1.0 - NoV, 4.5);
+          mediump float fresnelView = 0.03 + 0.72 * pow(1.0 - NoV, 4.2);
 
-          // 1. Global 2D World LightMap (sodium + floodlight + warm kiosk/portal) + Lagrange D_GGX_FP16 streaks
+          // 1. Global 2D World LightMap (sodium + cool beach flood + warm kiosk/portal) + Lagrange D_GGX_FP16 streaks
           mediump vec3 lightDirWS;
           mediump vec3 worldLightCol = rioSampleWorldLightColorAndDirWS(vRioWorldPos.xz, lightDirWS);
           mediump vec3 L_dir_v = normalize((viewMatrix * vec4(lightDirWS, 0.0)).xyz);
@@ -370,11 +373,16 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float fLag = aGGX / dDen;
           mediump float D_ggx = (fLag * fLag) * 0.318309886;
 
-          mediump vec3 streetDiffRaw = worldLightCol * diffuseColor.rgb * 1.38;
-          mediump vec3 streetSpec = worldLightCol * (D_ggx * fresnelView * 0.76);
-          streetSpec = streetSpec / (1.0 + streetSpec * 0.45);
+          // S3-V1: Chroma-preserving luminance compression keeps sodium pools rich golden-amber (ZERO milky white washout!)
+          mediump vec3 streetDiffRaw = worldLightCol * diffuseColor.rgb * 0.84;
+          mediump vec3 streetSpecRaw = worldLightCol * (D_ggx * fresnelView * 0.58);
+          mediump vec3 streetSum = streetDiffRaw + streetSpecRaw;
+          mediump float streetLuma = dot(streetSum, vec3(0.2126, 0.7152, 0.0722));
+          mediump float streetCompScale = (streetLuma / (1.0 + streetLuma * 0.55)) / max(streetLuma, 1e-4);
+          mediump vec3 streetDiffComp = streetDiffRaw * streetCompScale;
+          mediump vec3 streetSpecComp = streetSpecRaw * streetCompScale;
 
-          // Subtle cool lunar specular sheen along polished asphalt tire tracks
+          // Cool silver-blue lunar specular sheen along polished asphalt tire tracks (contrasts warm sodium!)
           mediump vec3 moonL_v = normalize((viewMatrix * vec4(uMoonDir, 0.0)).xyz);
           mediump vec3 H_m = normalize(moonL_v + V_v);
           mediump float NoH_m = max(dot(N_v, H_m), 0.0);
@@ -384,7 +392,7 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float fLagM = aGGX / dDenM;
           mediump float D_moon = (fLagM * fLagM) * 0.318309886;
 
-          reflectedLight.indirectSpecular += streetSpec + vec3(0.18, 0.28, 0.45) * (D_moon * fresnelView * 0.16);
+          reflectedLight.indirectSpecular += streetSpecComp + vec3(0.72, 0.84, 1.0) * (D_moon * fresnelView * 0.14);
 
           // 2. Calibrated analytical low-beam headlights (zFwd >= 1.85 m), compact brake taillights & nitro
           highp float dyCar = vRioWorldPos.y - uCarPos.y;
@@ -405,9 +413,8 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float headRaw = (leftLobe + rightLobe) * fwdEnv * latFence * heightMask;
           mediump float headDiffuse = (headRaw * 0.38) / (1.0 + headRaw * 0.55);
           mediump vec3 headCol = vec3(1.0, 0.96, 0.88);
-          // Joint soft Reinhard compression prevents white lane stripes from washing out where headlights + streetlights overlap
-          mediump vec3 jointRoadDiff = streetDiffRaw + headCol * diffuseColor.rgb * (headDiffuse * 1.25);
-          reflectedLight.directDiffuse += jointRoadDiff / (1.0 + jointRoadDiff * 0.65);
+          mediump vec3 headDiff = headCol * diffuseColor.rgb * (headDiffuse * 1.15);
+          reflectedLight.directDiffuse += streetDiffComp + headDiff / (1.0 + headDiff * 0.60);
           reflectedLight.indirectSpecular += headCol * headDiffuse * 0.28 * (1.0 - rSafe * 0.65);
 
           highp float zBack = -zFwd;
