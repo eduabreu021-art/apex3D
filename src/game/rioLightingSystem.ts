@@ -76,6 +76,7 @@ export const rioGlobalLightUniforms = {
   uHeightFogDensity: { value: RIO_LIGHT_CONFIG.heightFogDensity },
   uHeightFogFalloff: { value: RIO_LIGHT_CONFIG.heightFogFalloff },
   uOceanY: { value: RIO_LIGHT_CONFIG.oceanY },
+  uRainWetness: { value: 0.0 },
 };
 
 export function clearWorldLights(): void {
@@ -279,7 +280,7 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
   laneCount = 3.0
 ): T {
   mat.fog = true;
-  mat.customProgramCacheKey = () => `rio_global_road_studio_v2_${cacheTag}`;
+  mat.customProgramCacheKey = () => `rio_global_road_studio_v3_${cacheTag}`;
   const lanesStr = laneCount.toFixed(1);
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = carUniforms.uTime;
@@ -295,6 +296,7 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
     shader.uniforms.uHeightFogDensity = rioGlobalLightUniforms.uHeightFogDensity;
     shader.uniforms.uHeightFogFalloff = rioGlobalLightUniforms.uHeightFogFalloff;
     shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
+    shader.uniforms.uRainWetness = rioGlobalLightUniforms.uRainWetness;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -331,10 +333,27 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
         uniform mediump float uCarBrake;
         uniform mediump float uCarNitro;
         uniform mediump vec3 uMoonDir;
+        uniform mediump float uRainWetness;
         varying highp vec2 vRoadUv;
         varying highp vec3 vRioWorldPos;
         ${getWorldLightSampleGLSL()}
-        ${getHeightFogGLSL()}`
+        ${getHeightFogGLSL()}
+        mediump float rioEvalRoadPuddleMask(highp vec2 worldXZ) {
+          highp vec2 p1 = worldXZ * 0.135;
+          highp vec2 p2 = worldXZ * 0.255 + vec2(3.1, -1.7);
+          mediump float w1 = sin(float(p1.x) * 1.15 + cos(float(p1.y) * 0.92)) * 0.5 + 0.5;
+          mediump float w2 = sin(float(p2.x) * 0.85 - float(p2.y) * 1.10 + sin(float(p1.y) * 1.40)) * 0.5 + 0.5;
+          mediump float puddleNoise = w1 * 0.58 + w2 * 0.42;
+          return smoothstep(0.32, 0.72, puddleNoise) * uRainWetness;
+        }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (uRainWetness > 0.001) {
+          mediump float cPuddle = rioEvalRoadPuddleMask(vRioWorldPos.xz);
+          diffuseColor.rgb *= mix(1.0, 0.72, clamp(uRainWetness * 0.85 + cPuddle * 0.15, 0.0, 1.0));
+        }`
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -344,10 +363,16 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float trackPolish = smoothstep(0.28, 0.12, abs(lanePhase - 0.19));
           mediump float edgeMask = smoothstep(0.0, 0.08, float(vRoadUv.x)) * smoothstep(1.0, 0.92, float(vRoadUv.x));
           mediump float rBase = mix(0.74, 0.30, trackPolish * edgeMask);
+          mediump float rFinal = rBase;
+          if (uRainWetness > 0.001) {
+            mediump float rPuddle = rioEvalRoadPuddleMask(vRioWorldPos.xz);
+            mediump float rDamp = mix(rBase, min(rBase, 0.28), uRainWetness);
+            rFinal = mix(rDamp, 0.085, rPuddle);
+          }
           mediump vec3 dndu = dFdx(normal);
           mediump vec3 dndv = dFdy(normal);
           mediump float kernelR2 = min(2.0 * 0.15 * (dot(dndu, dndu) + dot(dndv, dndv)), 0.10);
-          roughnessFactor = clamp(sqrt(rBase * rBase + kernelR2), 0.089, 0.96);
+          roughnessFactor = clamp(sqrt(rFinal * rFinal + kernelR2), 0.085, 0.96);
         }`
       )
       .replace(
@@ -356,8 +381,10 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
         {
           mediump vec3 N_v = normalize(geometryNormal);
           mediump vec3 V_v = normalize(geometryViewDir);
-          mediump float rSafe = max(roughnessFactor, 0.089);
-          mediump float aGGX = max(rSafe * rSafe, 0.0079);
+          mediump float puddleMask = uRainWetness > 0.001 ? rioEvalRoadPuddleMask(vRioWorldPos.xz) : 0.0;
+          mediump float wetSpecBoost = uRainWetness > 0.001 ? mix(1.0, 1.95, puddleMask) : 1.0;
+          mediump float rSafe = max(roughnessFactor, 0.085);
+          mediump float aGGX = max(rSafe * rSafe, 0.0072);
           mediump float NoV = clamp(max(dot(N_v, V_v), 0.0), 0.0, 1.0);
           mediump float fresnelView = 0.03 + 0.72 * pow(1.0 - NoV, 4.2);
 
@@ -373,16 +400,16 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float fLag = aGGX / dDen;
           mediump float D_ggx = (fLag * fLag) * 0.318309886;
 
-          // S3-V1: Chroma-preserving luminance compression keeps sodium pools rich golden-amber (ZERO milky white washout!)
+          // S3-V1/S3-V3: Chroma-preserving luminance compression keeps dry & wet puddle reflections rich golden-amber / silver-blue (ZERO milky white washout!)
           mediump vec3 streetDiffRaw = worldLightCol * diffuseColor.rgb * 0.84;
-          mediump vec3 streetSpecRaw = worldLightCol * (D_ggx * fresnelView * 0.58);
+          mediump vec3 streetSpecRaw = worldLightCol * (D_ggx * fresnelView * 0.58 * wetSpecBoost);
           mediump vec3 streetSum = streetDiffRaw + streetSpecRaw;
           mediump float streetLuma = dot(streetSum, vec3(0.2126, 0.7152, 0.0722));
           mediump float streetCompScale = (streetLuma / (1.0 + streetLuma * 0.55)) / max(streetLuma, 1e-4);
           mediump vec3 streetDiffComp = streetDiffRaw * streetCompScale;
           mediump vec3 streetSpecComp = streetSpecRaw * streetCompScale;
 
-          // Cool silver-blue lunar specular sheen along polished asphalt tire tracks (contrasts warm sodium!)
+          // Cool silver-blue lunar specular sheen along polished asphalt tire tracks & rain puddles
           mediump vec3 moonL_v = normalize((viewMatrix * vec4(uMoonDir, 0.0)).xyz);
           mediump vec3 H_m = normalize(moonL_v + V_v);
           mediump float NoH_m = max(dot(N_v, H_m), 0.0);
@@ -392,7 +419,7 @@ export function applyGlobalRoadStudioShader<T extends THREE.MeshStandardMaterial
           mediump float fLagM = aGGX / dDenM;
           mediump float D_moon = (fLagM * fLagM) * 0.318309886;
 
-          reflectedLight.indirectSpecular += streetSpecComp + vec3(0.72, 0.84, 1.0) * (D_moon * fresnelView * 0.14);
+          reflectedLight.indirectSpecular += streetSpecComp + vec3(0.72, 0.84, 1.0) * (D_moon * fresnelView * 0.14 * mix(1.0, 1.65, puddleMask));
 
           // 2. Calibrated analytical low-beam headlights (zFwd >= 1.85 m), compact brake taillights & nitro
           highp float dyCar = vRioWorldPos.y - uCarPos.y;

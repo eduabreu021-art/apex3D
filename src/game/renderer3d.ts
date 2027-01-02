@@ -39,6 +39,8 @@ export interface RioDebugTelemetry {
   brake: boolean;
   nitro: boolean;
   speedKmh: number;
+  dpr?: number;
+  bloom?: string;
 }
 
 export type InspectCameraPreset = 'wheel' | 'rear' | 'general';
@@ -294,7 +296,7 @@ export function createRenderer3DFrameState(
 
 const SPEED_LINE_3D_COUNT = 10;
 
-const RAIN_STREAK_COUNT = 84;
+const RAIN_STREAK_COUNT = 180;
 const WATER_SPRAY_POOL = 16;
 const AUTUMN_LEAF_COUNT = 32;
 
@@ -497,6 +499,91 @@ function createNightRioPMREM(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTa
 
   eqTex.dispose();
   pmremGenerator.dispose();
+  return envTarget;
+}
+
+function createCityNightScenePMREM(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  // Global Nocturnal Urban & Coastal IBL baked ONCE via PMREMGenerator.fromScene(envScene, 0.04) -> 256x256 CubeUV
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x060c1a);
+
+  const domeGeo = new THREE.SphereGeometry(20, 24, 14);
+  const domeMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    toneMapped: false,
+    uniforms: {
+      uZenith: { value: new THREE.Color(0x060c1a) },
+      uHorizon: { value: new THREE.Color(0x121f36) },
+      uGround: { value: new THREE.Color(0x04070e) },
+    },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uZenith;
+      uniform vec3 uHorizon;
+      uniform vec3 uGround;
+      varying vec3 vDir;
+      void main() {
+        float y = vDir.y;
+        vec3 col = y >= 0.0
+          ? mix(uHorizon, uZenith, pow(clamp(y * 1.45, 0.0, 1.0), 0.72))
+          : mix(uHorizon * 0.65, uGround, smoothstep(0.0, -0.35, y));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const domeMesh = new THREE.Mesh(domeGeo, domeMat);
+  envScene.add(domeMesh);
+
+  // 2 soft warm sodium strips (#ff9c42, HDR intensity 1.8) along the urban avenue horizon
+  const stripGeo = new THREE.PlaneGeometry(14, 1.35);
+  const stripMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xff9c42).multiplyScalar(1.8),
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const strip1 = new THREE.Mesh(stripGeo, stripMat);
+  strip1.position.set(14.5, 1.4, -4.5);
+  strip1.lookAt(0, 0, 0);
+  const strip2 = new THREE.Mesh(stripGeo, stripMat);
+  strip2.position.set(13.5, 1.3, 6.2);
+  strip2.lookAt(0, 0, 0);
+  envScene.add(strip1, strip2);
+
+  // 1 cool lunar disc (#b8d0ff, HDR intensity 2.2) in the oceanic quadrant
+  const moonDir = RIO_MOON_DIR.clone().normalize();
+  const moonGeo = new THREE.CircleGeometry(1.8, 24);
+  const moonMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xb8d0ff).multiplyScalar(2.2),
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const moonMesh = new THREE.Mesh(moonGeo, moonMat);
+  moonMesh.position.copy(moonDir).multiplyScalar(16.0);
+  moonMesh.lookAt(0, 0, 0);
+  envScene.add(moonMesh);
+
+  const prevToneMapping = renderer.toneMapping;
+  renderer.toneMapping = THREE.NoToneMapping;
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  const envTarget = pmremGenerator.fromScene(envScene, 0.04, 0.1, 100, { size: 256 });
+  renderer.toneMapping = prevToneMapping;
+
+  envScene.clear();
+  domeGeo.dispose();
+  domeMat.dispose();
+  stripGeo.dispose();
+  stripMat.dispose();
+  moonGeo.dispose();
+  moonMat.dispose();
+  pmremGenerator.dispose();
+
   return envTarget;
 }
 
@@ -1015,6 +1102,11 @@ export class CelShadedRenderer3D {
   private cssWidth = 360;
   private cssHeight = 640;
   private dynamicPixelRatio = 1;
+  private appliedPixelRatio = 1;
+  private drsEvalAccumSec = 0;
+  private drsEmaFrameMs = 16.67;
+  private drsFastStreak = 0;
+  private drsUnlocked2x = false;
   public qualityTier: 0 | 1 | 2 = 2;
   private emaDt = 1 / 60;
   private estimatedFps = 60;
@@ -1031,7 +1123,30 @@ export class CelShadedRenderer3D {
   private mangaSpeedPulseFrame = 0;
   private readonly studioEnvMapTarget: THREE.WebGLRenderTarget;
   private readonly nightRioEnvMapTarget: THREE.WebGLRenderTarget;
+  private readonly cityNightEnvMapTarget: THREE.WebGLRenderTarget;
   private activeCarEnvMap: THREE.Texture;
+  private desiredExposure = 0.78;
+  private readonly bloomEnabled: boolean;
+  private readonly bloomSceneRT: THREE.WebGLRenderTarget;
+  private readonly bloomMipRTs: THREE.WebGLRenderTarget[] = [];
+  private readonly bloomSceneTexelSize = new THREE.Vector2(1 / 1280, 1 / 720);
+  private readonly bloomMipTexelSizes: THREE.Vector2[] = [
+    new THREE.Vector2(1 / 640, 1 / 360),
+    new THREE.Vector2(1 / 320, 1 / 180),
+    new THREE.Vector2(1 / 160, 1 / 90),
+    new THREE.Vector2(1 / 80, 1 / 45),
+  ];
+  private readonly bloomDrawBufSizeScratch = new THREE.Vector2(1280, 720);
+  private bloomRtWidth = 0;
+  private bloomRtHeight = 0;
+  private readonly bloomQuadGeo: THREE.PlaneGeometry;
+  private readonly bloomOrthoCam: THREE.OrthographicCamera;
+  private readonly bloomQuadScene: THREE.Scene;
+  private readonly bloomQuadMesh: THREE.Mesh;
+  private readonly bloomPrefilterMat: THREE.ShaderMaterial;
+  private readonly bloomDownsampleMat: THREE.ShaderMaterial;
+  private readonly bloomUpsampleMat: THREE.ShaderMaterial;
+  private readonly bloomCompositeMat: THREE.ShaderMaterial;
   private readonly shadowTex: THREE.CanvasTexture;
   private readonly neonUnderglowTex: THREE.CanvasTexture;
   private readonly lampHaloTex: THREE.CanvasTexture;
@@ -1146,6 +1261,7 @@ export class CelShadedRenderer3D {
   private waterSprayCursor = 0;
   private waterSprayEmitAccum = 0;
   private waterSprayTireFlip = 1;
+  private smoothRainWetness = 0;
   private autumnLeavesMesh!: THREE.InstancedMesh;
   private readonly leafX = new Float32Array(AUTUMN_LEAF_COUNT);
   private readonly leafY = new Float32Array(AUTUMN_LEAF_COUNT);
@@ -1258,6 +1374,8 @@ export class CelShadedRenderer3D {
     dpr: number;
     near: number;
     far: number;
+    bloom: string;
+    cityNightEnv: boolean;
   };
 
   // Zero-allocation Free Inspection Camera state (yaw/pitch clamped to ±1.45 rad)
@@ -1305,6 +1423,8 @@ export class CelShadedRenderer3D {
     brake: false,
     nitro: false,
     speedKmh: 0,
+    dpr: 1,
+    bloom: 'ON (half-res)',
   };
 
   // Exclusive 3D Garage Showroom scene isolation & interactive turntable rig
@@ -1399,15 +1519,239 @@ export class CelShadedRenderer3D {
     this.scene.background = new THREE.Color(NIGHT_FOG_HEX);
     this.studioEnvMapTarget = createStudioSoftboxPMREM(this.renderer);
     this.nightRioEnvMapTarget = createNightRioPMREM(this.renderer);
+    this.cityNightEnvMapTarget = createCityNightScenePMREM(this.renderer);
     this.activeCarEnvMap = this.studioEnvMapTarget.texture;
-    // Keep scene.environment strictly null so garage walls, tools & floor stay high-contrast studio/night
+    // Keep scene.environment null in Showroom; bound dynamically to cityNightEnvMapTarget on Track
     this.scene.environment = null;
+
+    // Native WebGL2 half-res HDR Bloom pipeline (zero dependencies, zero per-frame allocations)
+    this.bloomEnabled = this.renderer.capabilities.isWebGL2;
+    this.bloomSceneRT = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      wrapS: THREE.ClampToEdgeWrapping,
+      wrapT: THREE.ClampToEdgeWrapping,
+      depthBuffer: true,
+      stencilBuffer: false,
+      generateMipmaps: false,
+      samples: 0,
+    });
+    for (let i = 0; i < 4; i++) {
+      this.bloomMipRTs.push(
+        new THREE.WebGLRenderTarget(1, 1, {
+          type: THREE.HalfFloatType,
+          format: THREE.RGBAFormat,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          wrapS: THREE.ClampToEdgeWrapping,
+          wrapT: THREE.ClampToEdgeWrapping,
+          depthBuffer: false,
+          stencilBuffer: false,
+          generateMipmaps: false,
+          samples: 0,
+        })
+      );
+    }
+
+    const fullscreenVert = `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `;
+
+    this.bloomPrefilterMat = new THREE.ShaderMaterial({
+      toneMapped: false,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tDiffuse: { value: null },
+        uTexelSize: { value: this.bloomSceneTexelSize },
+        uThreshold: { value: 1.08 },
+        uKnee: { value: 0.35 },
+      },
+      vertexShader: fullscreenVert,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uTexelSize;
+        uniform float uThreshold;
+        uniform float uKnee;
+        varying vec2 vUv;
+        float rec709Luma(vec3 c) {
+          return dot(c, vec3(0.2126, 0.7152, 0.0722));
+        }
+        void main() {
+          vec2 h = 0.5 * uTexelSize;
+          vec3 c0 = max(vec3(0.0), texture2D(tDiffuse, vUv + vec2(-h.x, -h.y)).rgb);
+          vec3 c1 = max(vec3(0.0), texture2D(tDiffuse, vUv + vec2( h.x, -h.y)).rgb);
+          vec3 c2 = max(vec3(0.0), texture2D(tDiffuse, vUv + vec2(-h.x,  h.y)).rgb);
+          vec3 c3 = max(vec3(0.0), texture2D(tDiffuse, vUv + vec2( h.x,  h.y)).rgb);
+          float w0 = 1.0 / (1.0 + rec709Luma(c0));
+          float w1 = 1.0 / (1.0 + rec709Luma(c1));
+          float w2 = 1.0 / (1.0 + rec709Luma(c2));
+          float w3 = 1.0 / (1.0 + rec709Luma(c3));
+          vec3 col = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(w0 + w1 + w2 + w3, 1e-4);
+          float y = rec709Luma(col);
+          float soft = clamp(y - uThreshold + uKnee, 0.0, 2.0 * uKnee);
+          soft = (soft * soft) / (4.0 * uKnee + 1e-5);
+          float contrib = max(soft, y - uThreshold) / max(y, 1e-4);
+          gl_FragColor = vec4(col * min(contrib, 12.0), 1.0);
+        }
+      `,
+    });
+
+    this.bloomDownsampleMat = new THREE.ShaderMaterial({
+      toneMapped: false,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tDiffuse: { value: null },
+        uTexelSize: { value: new THREE.Vector2(1 / 640, 1 / 360) },
+      },
+      vertexShader: fullscreenVert,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uTexelSize;
+        varying vec2 vUv;
+        void main() {
+          vec3 c = texture2D(tDiffuse, vUv).rgb * 0.5;
+          vec3 d0 = texture2D(tDiffuse, vUv + vec2(-uTexelSize.x, -uTexelSize.y)).rgb;
+          vec3 d1 = texture2D(tDiffuse, vUv + vec2( uTexelSize.x, -uTexelSize.y)).rgb;
+          vec3 d2 = texture2D(tDiffuse, vUv + vec2(-uTexelSize.x,  uTexelSize.y)).rgb;
+          vec3 d3 = texture2D(tDiffuse, vUv + vec2( uTexelSize.x,  uTexelSize.y)).rgb;
+          gl_FragColor = vec4(c + (d0 + d1 + d2 + d3) * 0.125, 1.0);
+        }
+      `,
+    });
+
+    this.bloomUpsampleMat = new THREE.ShaderMaterial({
+      toneMapped: false,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tDiffuse: { value: null },
+        uTexelSize: { value: new THREE.Vector2(1 / 80, 1 / 45) },
+      },
+      vertexShader: fullscreenVert,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uTexelSize;
+        varying vec2 vUv;
+        void main() {
+          vec4 d = uTexelSize.xyxy * vec4(1.0, 1.0, -1.0, 0.0);
+          vec3 s = texture2D(tDiffuse, vUv - d.xy).rgb;
+          s += texture2D(tDiffuse, vUv - d.wy).rgb * 2.0;
+          s += texture2D(tDiffuse, vUv - d.zy).rgb;
+          s += texture2D(tDiffuse, vUv + d.zw).rgb * 2.0;
+          s += texture2D(tDiffuse, vUv       ).rgb * 4.0;
+          s += texture2D(tDiffuse, vUv + d.xw).rgb * 2.0;
+          s += texture2D(tDiffuse, vUv + d.zy).rgb;
+          s += texture2D(tDiffuse, vUv + d.wy).rgb * 2.0;
+          s += texture2D(tDiffuse, vUv + d.xy).rgb;
+          gl_FragColor = vec4(s * (1.0 / 16.0), 1.0);
+        }
+      `,
+    });
+
+    this.bloomCompositeMat = new THREE.ShaderMaterial({
+      toneMapped: false,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tScene: { value: null },
+        tBloom: { value: null },
+        uBloomIntensity: { value: 0.32 },
+        uExposure: { value: 1.05 },
+      },
+      vertexShader: fullscreenVert,
+      fragmentShader: `
+        uniform sampler2D tScene;
+        uniform sampler2D tBloom;
+        uniform float uBloomIntensity;
+        uniform float uExposure;
+        varying vec2 vUv;
+
+        const mat3 LINEAR_REC2020_TO_LINEAR_SRGB = mat3(
+          vec3( 1.6605, -0.1246, -0.0182),
+          vec3(-0.5876,  1.1329, -0.1006),
+          vec3(-0.0728, -0.0083,  1.1187)
+        );
+        const mat3 LINEAR_SRGB_TO_LINEAR_REC2020 = mat3(
+          vec3(0.6274, 0.0691, 0.0164),
+          vec3(0.3293, 0.9195, 0.0880),
+          vec3(0.0433, 0.0113, 0.8956)
+        );
+        vec3 agxDefaultContrastApprox(vec3 x) {
+          vec3 x2 = x * x;
+          vec3 x4 = x2 * x2;
+          return + 15.5 * x4 * x2
+            - 40.14 * x4 * x
+            + 31.96 * x4
+            - 6.868 * x2 * x
+            + 0.4298 * x2
+            + 0.1191 * x
+            - 0.00232;
+        }
+        vec3 applyAgXToneMapping(vec3 color, float exposure) {
+          const mat3 AgXInsetMatrix = mat3(
+            vec3(0.856627153315983,  0.137318972929847,  0.11189821299995),
+            vec3(0.0951212405381588, 0.761241990602591,  0.0767994186031903),
+            vec3(0.0482516061458583, 0.101439036467562,  0.811302368396859)
+          );
+          const mat3 AgXOutsetMatrix = mat3(
+            vec3( 1.1271005818144368, -0.1413297634984383, -0.14132976349843826),
+            vec3(-0.11060664309660323, 1.157823702216272,  -0.11060664309660294),
+            vec3(-0.016493938717834573,-0.016493938717834257, 1.2519364065950405)
+          );
+          const float AgxMinEv = -12.47393;
+          const float AgxMaxEv =  4.026069;
+          color *= exposure;
+          color = LINEAR_SRGB_TO_LINEAR_REC2020 * color;
+          color = AgXInsetMatrix * color;
+          color = max(color, 1e-10);
+          color = log2(color);
+          color = clamp((color - AgxMinEv) / (AgxMaxEv - AgxMinEv), 0.0, 1.0);
+          color = agxDefaultContrastApprox(color);
+          color = AgXOutsetMatrix * color;
+          color = pow(max(vec3(0.0), color), vec3(2.2));
+          color = LINEAR_REC2020_TO_LINEAR_SRGB * color;
+          return clamp(color, 0.0, 1.0);
+        }
+        vec3 linearToSrgb(vec3 c) {
+          return mix(pow(c, vec3(0.41666)) * 1.055 - vec3(0.055), c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
+        }
+        void main() {
+          vec3 sceneCol = max(vec3(0.0), texture2D(tScene, vUv).rgb);
+          vec3 bloomCol = max(vec3(0.0), texture2D(tBloom, vUv).rgb);
+          vec3 hdrColor = sceneCol + bloomCol * uBloomIntensity;
+          vec3 mapped = applyAgXToneMapping(hdrColor, uExposure);
+          vec3 srgb = linearToSrgb(mapped);
+          float n1 = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+          float n2 = fract(sin(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(12.9898, 78.233))) * 43758.5453);
+          float tpdf = (n1 + n2 - 1.0) * (0.5 / 255.0);
+          gl_FragColor = vec4(clamp(srgb + tpdf, 0.0, 1.0), 1.0);
+        }
+      `,
+    });
+
+    this.bloomQuadGeo = new THREE.PlaneGeometry(2, 2);
+    this.bloomOrthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.bloomQuadScene = new THREE.Scene();
+    this.bloomQuadMesh = new THREE.Mesh(this.bloomQuadGeo, this.bloomPrefilterMat);
+    this.bloomQuadMesh.frustumCulled = false;
+    this.bloomQuadScene.add(this.bloomQuadMesh);
 
     const initW = Math.max(1, hostCanvas.clientWidth || 1280);
     const initH = Math.max(1, hostCanvas.clientHeight || 720);
     this.cssWidth = initW;
     this.cssHeight = initH;
     this.dynamicPixelRatio = this.getMaxPixelRatio();
+    this.appliedPixelRatio = this.dynamicPixelRatio;
     this.updateQualityTier();
     this.camera = new THREE.PerspectiveCamera(58, initW / initH, 0.5, 4400);
     this.camera.updateProjectionMatrix();
@@ -1801,6 +2145,7 @@ export class CelShadedRenderer3D {
     // Non-blocking WebGL2 shader pre-compilation after scene, lights, rioWorld and player car are mounted
     if (typeof this.renderer.compileAsync === 'function') {
       void this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
+      void this.renderer.compileAsync(this.bloomQuadScene, this.bloomOrthoCam).catch(() => {});
     }
   }
 
@@ -1929,7 +2274,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
     const badge = document.createElement('div');
     badge.setAttribute('data-testid', 'fps-debug-meter');
-    badge.textContent = `60 FPS · ${this.dynamicPixelRatio.toFixed(2)}x · T${this.qualityTier}`;
+    badge.textContent = `60 FPS · DPR ${this.appliedPixelRatio.toFixed(2)}x · BLOOM: ${this.bloomEnabled ? 'ON (half-res)' : 'OFF'} · T${this.qualityTier}`;
     badge.style.position = 'absolute';
     badge.style.bottom = 'max(8px, env(safe-area-inset-bottom))';
     badge.style.left = '8px';
@@ -2893,9 +3238,9 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     rainGeo.setAttribute('position', rainPosAttr);
     const rainMat = this.trackMat(
       new THREE.LineBasicMaterial({
-        color: 0x9eb4cc,
+        color: 0xcfe2ff,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.36,
         depthWrite: false,
         fog: false,
       })
@@ -2912,7 +3257,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         new THREE.MeshBasicMaterial({
           color: 0xcbdcf0,
           transparent: true,
-          opacity: 0.18,
+          opacity: 0.34,
           depthWrite: false,
           fog: false,
         })
@@ -3128,31 +3473,54 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
   private getMaxPixelRatio(): number {
     if (this.isSoftwareGl) return 1;
     if (typeof window === 'undefined') return 1;
-    const rawDpr = window.devicePixelRatio || 1;
-    const isMobileNow = this.isMobile || this.detectMobileDevice();
-    const cap = isMobileNow ? 1.25 : 1.5;
-    return Math.min(rawDpr, cap);
+    const rawDpr = Math.max(0.5, window.devicePixelRatio || 1);
+    const maxCap = rawDpr >= 2.0 && this.drsUnlocked2x ? 2.0 : 1.75;
+    return Math.min(rawDpr, maxCap);
   }
 
   private clampPixelRatio(value: number, maxDpr: number): number {
+    const minDpr = Math.min(1.15, maxDpr);
     const rounded = Math.round(value * 100) / 100;
-    return Math.max(0.6, Math.min(maxDpr, rounded));
+    return Math.max(minDpr, Math.min(maxDpr, rounded));
   }
 
   private updateQualityTier(): void {
-    if (this.dynamicPixelRatio < 0.8) {
+    if (this.appliedPixelRatio < 1.1) {
       this.qualityTier = 0;
-    } else if (this.dynamicPixelRatio < 1.2) {
+    } else if (this.appliedPixelRatio < 1.45) {
       this.qualityTier = 1;
     } else {
       this.qualityTier = 2;
     }
   }
 
+  private resizeBloomTargets(): void {
+    if (!this.bloomEnabled) return;
+    this.renderer.getDrawingBufferSize(this.bloomDrawBufSizeScratch);
+    const w = Math.max(1, Math.round(this.bloomDrawBufSizeScratch.x));
+    const h = Math.max(1, Math.round(this.bloomDrawBufSizeScratch.y));
+    if (w === this.bloomRtWidth && h === this.bloomRtHeight) return;
+    this.bloomRtWidth = w;
+    this.bloomRtHeight = h;
+
+    this.bloomSceneRT.setSize(w, h);
+    this.bloomSceneTexelSize.set(1 / w, 1 / h);
+
+    for (let i = 0; i < 4; i++) {
+      const mw = Math.max(1, w >> (i + 1));
+      const mh = Math.max(1, h >> (i + 1));
+      this.bloomMipRTs[i].setSize(mw, mh);
+      this.bloomMipTexelSizes[i].set(1 / mw, 1 / mh);
+    }
+  }
+
   private applyRendererResolution(cssWidth: number, cssHeight: number, dpr: number): void {
-    const fixedDpr = Math.min(dpr, this.getMaxPixelRatio());
+    const fixedDpr = this.clampPixelRatio(dpr, this.getMaxPixelRatio());
+    this.appliedPixelRatio = fixedDpr;
     this.renderer.setPixelRatio(fixedDpr);
     this.renderer.setSize(cssWidth, cssHeight, false);
+    this.resizeBloomTargets();
+    this.updateQualityTier();
   }
 
   private updateDynamicResolution(dtInput: number): void {
@@ -3164,16 +3532,50 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const avgFps = 1 / this.emaDt;
     this.estimatedFps = avgFps;
 
+    const frameMs = frameDt * 1000;
+    this.drsEmaFrameMs += 0.12 * (frameMs - this.drsEmaFrameMs);
+    this.drsEvalAccumSec += frameDt;
+
+    if (!this.isSoftwareGl && this.drsEvalAccumSec >= 0.5) {
+      this.drsEvalAccumSec = 0;
+      const rawDpr = typeof window !== 'undefined' ? Math.max(0.5, window.devicePixelRatio || 1) : 1;
+      if (rawDpr >= 2.0 && this.drsEmaFrameMs < 10.5) {
+        this.drsFastStreak++;
+        if (this.drsFastStreak >= 2) {
+          this.drsUnlocked2x = true;
+        }
+      } else {
+        this.drsFastStreak = 0;
+        if (this.drsEmaFrameMs > 14.5) {
+          this.drsUnlocked2x = false;
+        }
+      }
+
+      const maxDpr = this.getMaxPixelRatio();
+      const minDpr = Math.min(1.15, maxDpr);
+      let nextDpr = this.dynamicPixelRatio;
+      if (this.drsEmaFrameMs > 17.4) {
+        nextDpr = Math.max(minDpr, nextDpr - 0.12);
+      } else if (this.drsEmaFrameMs < 13.0) {
+        nextDpr = Math.min(maxDpr, nextDpr + 0.08);
+      }
+      this.dynamicPixelRatio = this.clampPixelRatio(nextDpr, maxDpr);
+
+      if (Math.abs(this.dynamicPixelRatio - this.appliedPixelRatio) >= 0.08) {
+        this.applyRendererResolution(this.cssWidth, this.cssHeight, this.dynamicPixelRatio);
+      }
+    }
+
     if (this.fpsDebugBadge) {
       this.fpsBadgeUpdateAccum += frameDt;
       if (this.fpsBadgeUpdateAccum >= 0.25) {
         this.fpsBadgeUpdateAccum = 0;
         const fpsInt = Math.round(this.estimatedFps);
-        if (fpsInt !== this.lastDisplayedFps || this.dynamicPixelRatio !== this.lastDisplayedDpr) {
+        if (fpsInt !== this.lastDisplayedFps || this.appliedPixelRatio !== this.lastDisplayedDpr) {
           this.lastDisplayedFps = fpsInt;
-          this.lastDisplayedDpr = this.dynamicPixelRatio;
+          this.lastDisplayedDpr = this.appliedPixelRatio;
           this.fpsDebugBadge.textContent =
-            `${fpsInt} FPS · ${this.dynamicPixelRatio.toFixed(2)}x · T${this.qualityTier}`;
+            `${fpsInt} FPS · DPR ${this.appliedPixelRatio.toFixed(2)}x · BLOOM: ${this.bloomEnabled ? 'ON (half-res)' : 'OFF'} · T${this.qualityTier}`;
         }
       }
     }
@@ -3185,11 +3587,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     if (this.disposed || cssWidth <= 0 || cssHeight <= 0) return;
     this.cssWidth = cssWidth;
     this.cssHeight = cssHeight;
-    const fixedDpr = this.getMaxPixelRatio();
-    if (fixedDpr !== this.dynamicPixelRatio) {
-      this.dynamicPixelRatio = fixedDpr;
-      this.updateQualityTier();
-    }
+    const maxDpr = this.getMaxPixelRatio();
+    this.dynamicPixelRatio = this.clampPixelRatio(this.dynamicPixelRatio, maxDpr);
     this.applyRendererResolution(cssWidth, cssHeight, this.dynamicPixelRatio);
     this.camera.aspect = cssWidth / cssHeight;
     if (this.lastCameraPhase === 'title' || this.lastCameraPhase === 'garage') {
@@ -3234,6 +3633,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.raceWorldGroup.remove(this.rioWorld.group);
     this.raceWorldGroup.clear();
     this.garageShowroomGroup.clear();
+    this.bloomQuadScene.clear();
     while (this.scene.children.length > 0) {
       this.scene.remove(this.scene.children[this.scene.children.length - 1]);
     }
@@ -3257,6 +3657,16 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     this.toonGradient.dispose();
     this.studioEnvMapTarget.dispose();
     this.nightRioEnvMapTarget.dispose();
+    this.cityNightEnvMapTarget.dispose();
+    this.bloomSceneRT.dispose();
+    for (let i = 0; i < this.bloomMipRTs.length; i++) {
+      this.bloomMipRTs[i].dispose();
+    }
+    this.bloomQuadGeo.dispose();
+    this.bloomPrefilterMat.dispose();
+    this.bloomDownsampleMat.dispose();
+    this.bloomUpsampleMat.dispose();
+    this.bloomCompositeMat.dispose();
     this.shadowTex.dispose();
     this.neonUnderglowTex.dispose();
     this.lampHaloTex.dispose();
@@ -3535,7 +3945,9 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       uniforms.uStarOpacity.value = a.starOpacity;
       uniforms.uUseSkyboxTex.value = 0.0;
 
-      // Dynamic Rio directional + hemisphere lighting reflected on all cars' clearcoat
+      // Dynamic Rio directional + hemisphere lighting + global nocturnal urban PMREM IBL
+      this.scene.environment = this.cityNightEnvMapTarget.texture;
+      this.scene.environmentIntensity = 0.22;
       this.hemiLight.color.setRGB(a.hemiSkyR, a.hemiSkyG, a.hemiSkyB, THREE.SRGBColorSpace);
       this.hemiLight.groundColor.setRGB(
         a.hemiGndR,
@@ -3543,11 +3955,28 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         a.hemiGndB,
         THREE.SRGBColorSpace
       );
-      this.hemiLight.intensity = a.hemiIntensity;
+      // Regra Three.js r188: compensa ~40% a HemisphereLight para evitar dupla exposição difusa com o novo PMREM global
+      this.hemiLight.intensity = a.hemiIntensity * 0.6;
       this.dirLight.color.setRGB(a.sunR, a.sunG, a.sunB, THREE.SRGBColorSpace);
       this.dirLight.intensity = a.sunIntensity;
+      this.desiredExposure = a.exposure;
       this.renderer.toneMapping = THREE.AgXToneMapping;
       this.renderer.toneMappingExposure = a.exposure;
+
+      const effectiveRainAtmos =
+        state.weatherOverride === 'rain'
+          ? true
+          : state.weatherOverride !== 'auto'
+            ? false
+            : Boolean(state.hasRain);
+      const dtAtmos = Math.max(0.001, Math.min(0.05, state.dt));
+      const targetWet = effectiveRainAtmos && !state.isTunnel ? 1.0 : 0.0;
+      this.smoothRainWetness +=
+        (targetWet - this.smoothRainWetness) * (1.0 - Math.exp(-2.8 * dtAtmos));
+      if (targetWet === 0 && this.smoothRainWetness < 0.0005) {
+        this.smoothRainWetness = 0;
+      }
+      rioGlobalLightUniforms.uRainWetness.value = this.smoothRainWetness;
 
       this.rioRoadMat.color.setRGB(
         a.asphaltReflectTintR,
@@ -3555,7 +3984,10 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         a.asphaltReflectTintB,
         THREE.SRGBColorSpace
       );
-      this.rioRoadMat.roughness = a.asphaltRoughness;
+      this.rioRoadMat.roughness =
+        this.smoothRainWetness > 0.01
+          ? THREE.MathUtils.lerp(a.asphaltRoughness, 0.34, this.smoothRainWetness)
+          : a.asphaltRoughness;
       this.rioRoadMat.metalness = 0.0;
       this.rioRoadMat.envMapIntensity = 0.18;
 
@@ -3568,7 +4000,10 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.playerRimUniforms.uRimStrength.value = a.rimStrength;
 
       this.fog.color.setRGB(a.fogR, a.fogG, a.fogB, THREE.SRGBColorSpace);
-      this.fog.density = rioFogDensity;
+      this.fog.density =
+        this.smoothRainWetness > 0.01
+          ? rioFogDensity * THREE.MathUtils.lerp(1.0, 1.32, this.smoothRainWetness)
+          : rioFogDensity;
       if (this.scene.background instanceof THREE.Color) {
         this.scene.background.setRGB(a.fogR, a.fogG, a.fogB, THREE.SRGBColorSpace);
       }
@@ -3599,12 +4034,15 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     uniforms.uStarOpacity.value = state.nightAlpha;
     uniforms.uUseSkyboxTex.value = this.hasLoadedSkyboxTex ? 1.0 : 0.0;
 
+    this.scene.environment = this.cityNightEnvMapTarget.texture;
+    this.scene.environmentIntensity = 0.22;
     this.hemiLight.color.setHex(0xd4e6fa);
     this.hemiLight.groundColor.setHex(0x1b2436);
-    this.hemiLight.intensity = 0.56;
+    this.hemiLight.intensity = 0.56 * 0.6;
     this.dirLight.color.setHex(0xfffaf2);
     this.dirLight.intensity = 1.48;
     this.dirLight.position.set(-14, 15, 10);
+    this.desiredExposure = 1.06;
     this.renderer.toneMappingExposure = 1.06;
 
     this.playerRimUniforms.uRimColor.value.setHex(0xe8edf5);
@@ -4700,6 +5138,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     dpr: number;
     near: number;
     far: number;
+    bloom: string;
+    cityNightEnv: boolean;
   } {
     const info = this.renderer.info;
     return {
@@ -4713,6 +5153,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       dpr: this.renderer.getPixelRatio(),
       near: this.camera.near,
       far: this.camera.far,
+      bloom: this.bloomEnabled ? 'ON (half-res)' : 'OFF',
+      cityNightEnv: this.scene.environment === this.cityNightEnvMapTarget.texture,
     };
   }
 
@@ -4910,7 +5352,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     p.mesh.visible = true;
     p.mesh.position.set(x, y, z);
     p.mesh.scale.set(baseScale, baseScale * 0.72, baseScale * 1.35);
-    p.mat.opacity = 0.18;
+    p.mat.opacity = 0.34;
   }
 
   private updateWeatherVfx(state: Renderer3DFrameState): void {
@@ -4918,17 +5360,25 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     const p = state.player;
     const speedMps = state.phase === 'playing' ? p.speedKmh / 3.6 : 16;
 
-    const showRain = state.phase === 'playing' && !state.isTunnel && state.hasRain;
+    const effectiveRain =
+      state.weatherOverride === 'rain'
+        ? true
+        : state.weatherOverride !== 'auto'
+          ? false
+          : Boolean(state.hasRain);
+    const showRain =
+      (state.phase === 'playing' || state.phase === 'paused' ? state.phase === 'playing' : false) &&
+      !state.isTunnel &&
+      effectiveRain;
     const showLeaves = false;
 
-    // 1. Discreet Fine Rain Streaks anchored in world space around camera & road elevation (zero allocations)
+    // 1. Crisp Slanted Rain Streaks anchored in world space around camera & road elevation (180 streaks, zero allocations)
     this.rainLineSegments.visible = showRain;
     if (showRain) {
       const posArr = this.rainPositions;
       const forwardVz = 13 + speedMps * 0.42;
-      const slantX = -0.11;
-      const streakLenY = 0.68;
-      const streakLenZ = 0.22;
+      const slantX = -0.14;
+      const streakLenZ = 0.26 + Math.min(0.45, speedMps * 0.008);
       const camPos = this.camera.position;
       const baseRoadY = this.playerRoadBasePos.y;
       const rX = this.camRightXZ.x;
@@ -4937,7 +5387,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       const fZ = this.camSmoothFwdXZ.z;
 
       for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
-        let rx = this.rainBaseX[i] - 3.0 * dt;
+        let rx = this.rainBaseX[i] - 3.2 * dt;
         let ry = this.rainBaseY[i] - this.rainSpeed[i] * dt;
         let rz = this.rainBaseZ[i] + forwardVz * dt;
 
@@ -4958,6 +5408,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         const wx = camPos.x + rX * rx - fX * rz;
         const wy = baseRoadY + ry;
         const wz = camPos.z + rZ * rx - fZ * rz;
+        const streakLenY = 0.55 + (i % 5) * 0.10; // crisp 0.55..0.95 m variation
 
         const base = i * 6;
         posArr[base] = wx;
@@ -4970,14 +5421,14 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.rainLineSegments.geometry.attributes.position.needsUpdate = true;
     }
 
-    // 2. Discreet Rear-Tire Rain Water Mist behind player car in world space (zero allocations; suppressed in 360° Inspect Mode)
+    // 2. Rear-Tire Rain Water Mist behind player car in world space (> 40 km/h urban speed, zero allocations; suppressed in 360° Inspect Mode)
     const shouldEmitSpray =
       showRain &&
       !this.inspectModeActive &&
       state.phase === 'playing' &&
       p.crashTimer <= 0 &&
       p.jumpZ <= 1 &&
-      p.speedKmh > 65;
+      p.speedKmh > 40;
     if (shouldEmitSpray) {
       this.waterSprayEmitAccum += dt;
       if (this.waterSprayEmitAccum >= 0.055) {
@@ -5026,7 +5477,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       s.mesh.position.set(s.x, s.y, s.z);
       const expand = s.baseScale + progress * 0.34;
       s.mesh.scale.set(expand, expand * 0.66, expand * 1.38);
-      s.mat.opacity = Math.max(0, 1 - progress) * 0.18;
+      s.mat.opacity = Math.max(0, 1 - progress) * 0.34;
     }
 
     // 3. Drifting Autumn Leaves / Petals (InstancedMesh, disabled for Rio)
@@ -5069,6 +5520,73 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
 
   // ==================== MAIN 60 FPS RENDER PASS ====================
 
+  private renderWithHdrBloom(bloomIntensity: number, exposure: number): void {
+    if (!this.bloomEnabled) {
+      this.renderer.toneMapping = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = exposure;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    const prevAutoClear = this.renderer.autoClear;
+    const prevAutoReset = this.renderer.info.autoReset;
+    this.renderer.info.autoReset = false;
+    this.renderer.info.reset();
+
+    // 1. Render scene into full-res HalfFloat HDR target WITHOUT tone mapping (preserves radiance > 1.0)
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = exposure;
+    this.renderer.autoClear = true;
+    this.renderer.setRenderTarget(this.bloomSceneRT);
+    this.renderer.render(this.scene, this.camera);
+
+    // 2. Pass 1: Prefilter Rec.709 (threshold=1.08, knee=0.35) + Karis anti-firefly -> mip0 (half-res)
+    const prefilterU = this.bloomPrefilterMat.uniforms;
+    prefilterU.tDiffuse.value = this.bloomSceneRT.texture;
+    (prefilterU.uTexelSize.value as THREE.Vector2).copy(this.bloomSceneTexelSize);
+    this.bloomQuadMesh.material = this.bloomPrefilterMat;
+    this.renderer.setRenderTarget(this.bloomMipRTs[0]);
+    this.renderer.render(this.bloomQuadScene, this.bloomOrthoCam);
+
+    // 3. Downsample passes (mip0 -> mip1 -> mip2 -> mip3)
+    const downU = this.bloomDownsampleMat.uniforms;
+    this.bloomQuadMesh.material = this.bloomDownsampleMat;
+    for (let i = 0; i < 3; i++) {
+      downU.tDiffuse.value = this.bloomMipRTs[i].texture;
+      (downU.uTexelSize.value as THREE.Vector2).copy(this.bloomMipTexelSizes[i]);
+      this.renderer.setRenderTarget(this.bloomMipRTs[i + 1]);
+      this.renderer.render(this.bloomQuadScene, this.bloomOrthoCam);
+    }
+
+    // 4. Upsample + Additive tent filter passes (mip3 -> mip2 -> mip1 -> mip0)
+    const upU = this.bloomUpsampleMat.uniforms;
+    this.bloomQuadMesh.material = this.bloomUpsampleMat;
+    this.renderer.autoClear = false;
+    for (let i = 3; i > 0; i--) {
+      upU.tDiffuse.value = this.bloomMipRTs[i].texture;
+      (upU.uTexelSize.value as THREE.Vector2).copy(this.bloomMipTexelSizes[i]);
+      this.renderer.setRenderTarget(this.bloomMipRTs[i - 1]);
+      this.renderer.render(this.bloomQuadScene, this.bloomOrthoCam);
+    }
+
+    // 5. Final Composite pass -> Screen: HDR (scene + bloom * intensity) -> AgXToneMapping -> sRGB -> TPDF dither
+    const compU = this.bloomCompositeMat.uniforms;
+    compU.tScene.value = this.bloomSceneRT.texture;
+    compU.tBloom.value = this.bloomMipRTs[0].texture;
+    compU.uBloomIntensity.value = bloomIntensity;
+    compU.uExposure.value = exposure;
+    this.bloomQuadMesh.material = this.bloomCompositeMat;
+    this.renderer.autoClear = true;
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.bloomQuadScene, this.bloomOrthoCam);
+
+    this.renderer.info.autoReset = prevAutoReset;
+    this.renderer.autoClear = prevAutoClear;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = exposure;
+  }
+
   public render(state: Renderer3DFrameState): void {
     if (this.disposed) return;
 
@@ -5087,6 +5605,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
           this.scene.background.setHex(0x050911);
         }
         this.scene.environment = null;
+        this.scene.environmentIntensity = 1.0;
         this.applyActiveCarEnvMap(this.studioEnvMapTarget.texture);
         this.hemiLight.color.setHex(0xb8c8de);
         this.hemiLight.groundColor.setHex(0x202836);
@@ -5099,13 +5618,14 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
         this.garageRimLight.intensity = 1.75;
         this.garageRimLight.position.set(2.8, 5.2, -6.6);
         this.garageRimLight.target.position.set(0, 0.85, 0.2);
+        this.desiredExposure = 0.88;
         this.renderer.toneMappingExposure = 0.88;
         this.biomePaletteDirty = true;
       }
 
       this.updatePlayerCar(state);
       this.updateCamera(state);
-      this.renderer.render(this.scene, this.camera);
+      this.renderWithHdrBloom(0.16, this.desiredExposure);
       return;
     }
 
@@ -5116,13 +5636,16 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       this.raceWorldGroup.visible = true;
       this.garageIsDragging = false;
       this.garageTurntableDragVel = 0;
+      this.scene.environment = this.cityNightEnvMapTarget.texture;
+      this.scene.environmentIntensity = 0.22;
       this.applyActiveCarEnvMap(this.nightRioEnvMapTarget.texture);
       this.hemiLight.color.setHex(0xd4e6fa);
       this.hemiLight.groundColor.setHex(0x1b2436);
-      this.hemiLight.intensity = 0.56;
+      this.hemiLight.intensity = 0.56 * 0.6;
       this.dirLight.color.setHex(0xfffaf2);
       this.dirLight.intensity = 1.48;
       this.garageRimLight.intensity = 0;
+      this.desiredExposure = 1.06;
       this.renderer.toneMappingExposure = 1.06;
       this.biomePaletteDirty = true;
       this.hasRaceCamInitialized = false;
@@ -5187,7 +5710,7 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
     if (this.isRioTrackActive) {
       this.rioWorld.syncSkyToCamera(this.camera.position);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.renderWithHdrBloom(0.32, this.desiredExposure);
     this.restoreCameraBasePose();
 
     // Update zero-GC telemetry snapshot in-place
@@ -5209,6 +5732,8 @@ vec3 outgoingLight = clamp(rimBaseLit + rimTint * rimAmt, vec3(0.0), vec3(0.92))
       snap.brake = effectiveBrakeFlag;
       snap.nitro = effectiveNitroFlag;
       snap.speedKmh = state.player.speedKmh;
+      snap.dpr = this.appliedPixelRatio;
+      snap.bloom = this.bloomEnabled ? 'ON (half-res)' : 'OFF';
     }
 
     this.recordRenderTelemetry(false);

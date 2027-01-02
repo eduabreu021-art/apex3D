@@ -12,6 +12,7 @@ import {
   sampleRioSectorInto,
 } from './rioCircuit';
 import {
+  RIO_ORLA_MANHOLES,
   type RioLapProgressState,
   type RioSplineFrame,
   type RioSurfaceSample,
@@ -1441,6 +1442,10 @@ export class RoadFighterEngine {
     ...DEFAULT_RUSH_CAR_HANDLING_SPEC,
   };
   private lastRushWallImpactSeq = 0;
+  private smoothCurbElevationM = 0;
+  private prevTargetCurbElevationM = 0;
+  private manholeCooldownSec = 0;
+  private manholeDipY = 0;
   private lastFrameDt = 1 / 60;
   private steerSensitivity: SteerSensitivity = 'standard';
   public readonly input: InputState = directEngineInput;
@@ -2222,9 +2227,17 @@ export class RoadFighterEngine {
       resetRushCarState3D(this.rushCar3d, 0, 0);
       this.buildRushCarHandlingSpec(this.rushHandlingSpecScratch);
       this.lastRushWallImpactSeq = 0;
+      this.smoothCurbElevationM = 0;
+      this.prevTargetCurbElevationM = 0;
+      this.manholeCooldownSec = 0;
+      this.manholeDipY = 0;
       sampleRioSplineInto(this.rioFrameScratch, 0);
       this.rushPhysics.reset(this.rioFrameScratch.posY, this.rioFrameScratch.slopeGrade);
     } else {
+      this.smoothCurbElevationM = 0;
+      this.prevTargetCurbElevationM = 0;
+      this.manholeCooldownSec = 0;
+      this.manholeDipY = 0;
       this.rushPhysics.reset(0, 0);
     }
     this.rushLastOutput = null;
@@ -4253,6 +4266,53 @@ export class RoadFighterEngine {
       this.addCameraTrauma(vibAmp * dt * 6.5);
     }
 
+    // S3-V3: Damped physical curb/median/bike-lane elevation + tactile curb-lip & sunken manhole jolts (zero allocs/frame)
+    sampleRioSurfaceAtInto(this.rioSurfaceScratch, rc.trackS, rc.lateralOffsetM);
+    const targetCurbY = this.rioSurfaceScratch.curbElevationM;
+    const prevCurbY = this.smoothCurbElevationM;
+    this.smoothCurbElevationM +=
+      (targetCurbY - this.smoothCurbElevationM) * (1.0 - Math.exp(-20.0 * dt));
+    if (
+      Math.abs(targetCurbY - prevCurbY) > 0.08 &&
+      Math.abs(targetCurbY - this.prevTargetCurbElevationM) > 0.08 &&
+      rc.isGrounded &&
+      rc.speedKmh > 12
+    ) {
+      this.shakeTrauma = Math.min(1.0, this.shakeTrauma + 0.16);
+    }
+    this.prevTargetCurbElevationM = targetCurbY;
+
+    if (this.manholeCooldownSec > 0) {
+      this.manholeCooldownSec = Math.max(0, this.manholeCooldownSec - dt);
+    }
+    if (
+      rc.isGrounded &&
+      this.manholeCooldownSec <= 0 &&
+      rc.speedKmh > 18 &&
+      rc.trackS >= 38 &&
+      rc.trackS <= 1965
+    ) {
+      for (let mi = 0; mi < RIO_ORLA_MANHOLES.length; mi++) {
+        const mh = RIO_ORLA_MANHOLES[mi];
+        if (mh.s > rc.trackS + 1.0) break;
+        if (
+          Math.abs(rc.trackS - mh.s) < 0.75 &&
+          Math.abs(rc.lateralOffsetM - mh.d) < 0.72
+        ) {
+          this.manholeCooldownSec = 0.35;
+          this.shakeTrauma = Math.min(1.0, this.shakeTrauma + 0.13);
+          this.manholeDipY = -0.025;
+          break;
+        }
+      }
+    }
+    if (this.manholeDipY !== 0) {
+      this.manholeDipY *= Math.exp(-16.0 * dt);
+      if (Math.abs(this.manholeDipY) < 0.0005) {
+        this.manholeDipY = 0;
+      }
+    }
+
     rc.onOffroad = rc.lateralOffsetM < bnd.left - 0.35 || rc.lateralOffsetM > bnd.right + 0.35;
     if (atPreStartStop && rc.forwardSpeedMs < 0) {
       rc.vx *= Math.exp(-8.0 * dt);
@@ -4978,9 +5038,9 @@ export class RoadFighterEngine {
       const rc = this.rushCar3d;
       pOut.freeWorldActive = true;
       pOut.worldX = rc.worldX;
-      pOut.worldY = rc.worldY;
+      pOut.worldY = rc.worldY + this.smoothCurbElevationM + this.manholeDipY;
       pOut.worldZ = rc.worldZ;
-      pOut.roadHeightY = rc.roadHeightY;
+      pOut.roadHeightY = rc.roadHeightY + this.smoothCurbElevationM;
       pOut.headingYaw = rc.headingYaw;
       pOut.velX = rc.vx;
       pOut.velZ = rc.vz;

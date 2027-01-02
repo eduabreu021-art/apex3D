@@ -1108,7 +1108,52 @@ export function sampleRioSurfaceAtInto(
   let kind: RioSurfaceKind = 'asphalt';
   let curbElevationM = 0;
 
-  if (lateralOffsetM >= bnd.left && lateralOffsetM <= bnd.right) {
+  const inOrlaElevationZone = f.s >= -240.0 && f.s <= 2000.0;
+  const inCanalOpenGap = f.s >= 1028.07 && f.s <= 1050.07;
+
+  if (inOrlaElevationZone) {
+    if (
+      !inCanalOpenGap &&
+      bnd.hasMedian &&
+      lateralOffsetM >= -8.05 &&
+      lateralOffsetM <= -5.25 &&
+      !isInOrlaMedianOpening(f.s)
+    ) {
+      kind = 'curb';
+      curbElevationM = 0.165;
+    } else if (lateralOffsetM >= -5.25 && lateralOffsetM <= 5.25) {
+      kind = 'asphalt';
+      curbElevationM = 0.0;
+    } else if (lateralOffsetM >= -16.35 && lateralOffsetM < -8.05) {
+      kind = 'asphalt';
+      curbElevationM = 0.0;
+    } else if (lateralOffsetM >= -8.05 && lateralOffsetM < -5.25) {
+      // Cross-street opening or Canal bridge deck across median span: flat asphalt
+      kind = 'asphalt';
+      curbElevationM = 0.0;
+    } else if (lateralOffsetM >= -16.60 && lateralOffsetM < -16.35) {
+      kind = 'curb';
+      curbElevationM = 0.168;
+    } else if (lateralOffsetM >= -19.30 && lateralOffsetM < -16.60) {
+      kind = 'bike_lane';
+      curbElevationM = 0.168;
+    } else if (lateralOffsetM >= -25.80 && lateralOffsetM < -19.30) {
+      kind = 'promenade';
+      curbElevationM = 0.140;
+    } else if (lateralOffsetM > 5.25 && lateralOffsetM <= 5.50) {
+      kind = 'curb';
+      curbElevationM = 0.160;
+    } else if (lateralOffsetM > 5.50 && lateralOffsetM <= 10.25) {
+      kind = 'promenade';
+      curbElevationM = 0.160;
+    } else if (lateralOffsetM < -25.80) {
+      kind = 'promenade';
+      curbElevationM = 0.140;
+    } else {
+      kind = 'promenade';
+      curbElevationM = 0.160;
+    }
+  } else if (lateralOffsetM >= bnd.left && lateralOffsetM <= bnd.right) {
     if (
       bnd.hasMedian &&
       lateralOffsetM >= bnd.medianLeft &&
@@ -1174,6 +1219,90 @@ export function sampleRioSurfaceAtInto(
   out.curbStepM = curbElevationM;
   out.curbElevationM = curbElevationM;
 }
+
+/**
+ * S3-V3 Deterministic Carioca sunken CEDAE/Light manhole covers along Ipanema/Leblon Orla.
+ * Shared single source of truth for rioWorld3d.ts (visual InstancedMesh) and engine.ts (tactile jolt).
+ * Strictly skips Canal do Jardim de Alah (s ∈ [1000, 1080 m]), 30 main carriageway + 14 beach carriageway = 44 covers.
+ */
+export interface RioOrlaManhole {
+  readonly s: number;
+  readonly d: number;
+  readonly radius: number;
+}
+
+function buildRioOrlaManholes(): readonly RioOrlaManhole[] {
+  // 30 main-carriageway manholes: irregular realistic spacing + cross-street approaches (sCross ± 6 m),
+  // alternating between right lane (+2.85..+3.85 m) and center lane (-0.60..+0.90 m).
+  const mainSpecs: readonly [number, number][] = [
+    [46, 3.25],
+    [91, 0.45],   // near sCross=97 - 6
+    [144, 3.65],
+    [186, -0.35],
+    [232, 3.10],  // near sCross=226 + 6
+    [289, 0.72],
+    [349, 3.55],  // near sCross=355 - 6
+    [398, -0.52],
+    [445, 3.05],
+    [490, 0.28],  // near sCross=484 + 6
+    [551, 3.78],
+    [607, -0.18], // near sCross=613 - 6
+    [664, 3.32],
+    [708, 0.84],
+    [748, 2.95],  // near sCross=742 + 6
+    [806, -0.44],
+    [865, 3.60],  // near sCross=871 - 6
+    [928, 0.55],
+    [982, 3.18],
+    // Strictly skip Canal do Jardim de Alah [1000, 1080 m]
+    [1094, 3.42],
+    [1135, -0.25], // near sCross=1129 + 6
+    [1196, 3.75],
+    [1252, 0.62],  // near sCross=1258 - 6
+    [1310, 2.92],
+    [1393, -0.58], // near sCross=1387 + 6
+    [1454, 3.50],
+    [1510, 0.18],  // near sCross=1516 - 6
+    [1651, 3.68],  // near sCross=1645 + 6
+    [1768, -0.12], // near sCross=1774 - 6
+    [1909, 3.15],  // near sCross=1903 + 6
+  ];
+
+  // 14 beach-carriageway manholes: d ∈ [-14.20, -10.20 m], irregular spacing, skipping [1000, 1080 m]
+  const beachSpecs: readonly [number, number][] = [
+    [68, -11.40],
+    [162, -13.65],
+    [264, -10.55],
+    [374, -12.90],
+    [518, -11.15],
+    [638, -13.95],
+    [782, -10.80],
+    [902, -12.45],
+    // Strictly skip Canal do Jardim de Alah [1000, 1080 m]
+    [1164, -13.20],
+    [1284, -10.65],
+    [1424, -12.75],
+    [1578, -11.30],
+    [1712, -13.85],
+    [1846, -10.95],
+  ];
+
+  const list: RioOrlaManhole[] = [];
+  for (let i = 0; i < mainSpecs.length; i++) {
+    const [s, d] = mainSpecs[i];
+    if (s >= 1000 && s <= 1080) continue;
+    list.push({ s, d, radius: 0.50 });
+  }
+  for (let i = 0; i < beachSpecs.length; i++) {
+    const [s, d] = beachSpecs[i];
+    if (s >= 1000 && s <= 1080) continue;
+    list.push({ s, d, radius: 0.50 });
+  }
+  list.sort((a, b) => a.s - b.s);
+  return list;
+}
+
+export const RIO_ORLA_MANHOLES: readonly RioOrlaManhole[] = buildRioOrlaManholes();
 
 /**
  * Projects any world XZ point onto the open geodesic Sprint spline (clamped, zero wrap).

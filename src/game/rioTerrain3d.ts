@@ -1676,8 +1676,10 @@ function createOrlaPromenadeBRDFTextures(aniso: number): {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
 } {
+  // S3-V5.1 Authentic Ipanema/Leblon geometric mosaic BRDF tile (512×512 = 1 exact 2.0 m × 2.0 m module,
+  // ~0.04 m Portuguese tesserae stones = 10 px grid, LinearMipmapNearestFilter, anisotropy = 2, +0 DC!)
   const size = 512;
-  const clampedAniso = Math.min(2, Math.max(1, aniso));
+  const clampedAniso = Math.max(2, Math.min(2, aniso));
 
   const c = document.createElement('canvas');
   c.width = size;
@@ -1689,64 +1691,61 @@ function createOrlaPromenadeBRDFTextures(aniso: number): {
   cBump.height = size;
   const ctxB = cBump.getContext('2d')!;
 
-  // S2-A.11d Calibrated Carioca Beach Promenade mosaic: crisp warm limestone (#aba79d) + bold dark basalt (#25282e) waves
-  ctx.fillStyle = '#706d65';
+  // Dark mortar joints between Portuguese limestone/basalt tesserae
+  ctx.fillStyle = '#5a564e';
   ctx.fillRect(0, 0, size, size);
-  ctxB.fillStyle = 'rgb(76, 76, 76)';
+  ctxB.fillStyle = 'rgb(64, 64, 64)';
   ctxB.fillRect(0, 0, size, size);
 
-  // Limestone tesserae tiles (10x10 px grid -> legible Portuguese mosaic grain)
+  // Portuguese stone tesserae grid (~0.04 m world stones on 2.0 m module -> 10 px per stone, ±7% grain)
   const tileStep = 10;
   for (let y = 0; y < size; y += tileStep) {
     const stagger = (Math.floor(y / tileStep) % 2) * (tileStep * 0.5);
     for (let x = -tileStep; x < size; x += tileStep) {
+      const cx = (x + stagger + tileStep * 0.5) / size;
+      const cy = (y + tileStep * 0.5) / size;
+      const px = cx - 0.5;
+      const py = cy - 0.5;
+      const dSq = Math.max(Math.abs(px), Math.abs(py));
+      const dMin = Math.min(Math.abs(px), Math.abs(py));
+
+      // Classic Ipanema/Leblon concentric square frames + orthogonal linking bridges
+      const inOuter = Math.abs(dSq - 0.42) < 0.048;
+      const inBridge = dMin < 0.048 && dSq > 0.37;
+      const inMid = Math.abs(dSq - 0.23) < 0.046 && !(dMin < 0.042);
+      const inCore = dSq < 0.075;
+      const isBasalt = inOuter || inBridge || inMid || inCore;
+
       const n = hash2D(x * 0.37 + 3.1, y * 0.53 + 9.7);
-      ctx.fillStyle = n > 0.64 ? '#b6b2a7' : n < 0.32 ? '#989489' : '#aba79d';
-      ctx.fillRect(x + stagger + 1, y + 1, tileStep - 1.8, tileStep - 1.8);
-      const bVal = Math.round(145 + n * 42);
-      ctxB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
-      ctxB.fillRect(x + stagger + 1, y + 1, tileStep - 1.8, tileStep - 1.8);
-    }
-  }
-
-  // Broad proportional interlocking Carioca wave bands (2 bold sweeping crests across the 6.50 m promenade width!)
-  ctx.strokeStyle = '#25282e';
-  ctx.lineWidth = 36;
-  ctx.lineCap = 'round';
-  ctxB.strokeStyle = 'rgba(136, 136, 136, 0.35)';
-  ctxB.lineWidth = 36;
-  ctxB.lineCap = 'round';
-  for (let band = 0; band < 2; band++) {
-    const cx = band * 256 + 128;
-    ctx.beginPath();
-    ctxB.beginPath();
-    for (let y = 0; y <= size; y += 8) {
-      const wave = Math.sin((y / size) * Math.PI * 2 + band * Math.PI) * 72;
-      if (y === 0) {
-        ctx.moveTo(cx + wave, y);
-        ctxB.moveTo(cx + wave, y);
+      const grainMul = 0.93 + n * 0.14; // ±7% stone-to-stone variation
+      if (isBasalt) {
+        const r = Math.round(30 * grainMul);
+        const g = Math.round(33 * grainMul);
+        const b = Math.round(38 * grainMul);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        const bVal = Math.round(134 + n * 38);
+        ctxB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
       } else {
-        ctx.lineTo(cx + wave, y);
-        ctxB.lineTo(cx + wave, y);
+        const r = Math.round(201 * grainMul);
+        const g = Math.round(193 * grainMul);
+        const b = Math.round(178 * grainMul);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        const bVal = Math.round(156 + n * 44);
+        ctxB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
       }
+      ctx.fillRect(x + stagger + 1.0, y + 1.0, tileStep - 1.9, tileStep - 1.9);
+      ctxB.fillRect(x + stagger + 1.0, y + 1.0, tileStep - 1.9, tileStep - 1.9);
     }
-    ctx.stroke();
-    ctxB.stroke();
   }
 
-  // Crisp dark basalt trim borders framing both edges of the promenade
-  ctx.fillStyle = '#25282e';
-  ctx.fillRect(10, 0, 14, size);
-  ctx.fillRect(size - 24, 0, 14, size);
-
-  // Fine stone grain micro-noise across limestone & basalt
-  for (let i = 0; i < 2800; i++) {
+  // Fine mineral pebble micro-speckle inside tesserae
+  for (let i = 0; i < 2400; i++) {
     const x = hash2D(i * 2.13, 21.7) * size;
     const y = hash2D(i * 3.89, 53.1) * size;
     const hi = i % 2 === 0;
-    ctx.fillStyle = hi ? 'rgba(218, 214, 204, 0.14)' : 'rgba(24, 26, 30, 0.16)';
+    ctx.fillStyle = hi ? 'rgba(222, 216, 204, 0.12)' : 'rgba(22, 24, 28, 0.14)';
     ctx.fillRect(x, y, 2, 2);
-    ctxB.fillStyle = hi ? 'rgba(205, 205, 205, 0.25)' : 'rgba(92, 92, 92, 0.25)';
+    ctxB.fillStyle = hi ? 'rgba(208, 208, 208, 0.24)' : 'rgba(90, 90, 90, 0.24)';
     ctxB.fillRect(x, y, 2, 2);
   }
 
@@ -1754,6 +1753,7 @@ function createOrlaPromenadeBRDFTextures(aniso: number): {
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(3.25, 3.25); // 6.50 m promenade UV span / 2.0 m module = 3.25 exact repeats
   map.minFilter = THREE.LinearMipmapNearestFilter;
   map.magFilter = THREE.LinearFilter;
   map.anisotropy = clampedAniso;
@@ -1762,6 +1762,7 @@ function createOrlaPromenadeBRDFTextures(aniso: number): {
   bumpMap.colorSpace = THREE.NoColorSpace;
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(3.25, 3.25);
   bumpMap.minFilter = THREE.LinearMipmapNearestFilter;
   bumpMap.magFilter = THREE.LinearFilter;
   bumpMap.anisotropy = clampedAniso;
@@ -1782,15 +1783,14 @@ function createOrlaSandTexture(aniso: number): THREE.CanvasTexture {
   c.height = size;
   const ctx = c.getContext('2d')!;
 
-  // S2-A.13d Uniform natural Carioca quartz sand grain (ZERO baked dark charcoal band or straight foam line —
-  // 100% of wet-sand & organic FBM swash foam is computed seamlessly per-fragment in rio_beach_sand_v4_a13d!)
-  ctx.fillStyle = '#b4a58f';
+  // S3-V5.1 Warm nocturnal quartz dry sand base (#9c8c72 sRGB) with subtle micro-grain (ZERO grey concrete wash!)
+  ctx.fillStyle = '#9c8c72';
   ctx.fillRect(0, 0, size, size);
 
   // Subtle organic wind-rippled coastal micro-dunes across entire sand tile
   for (let row = 0; row < 26; row++) {
     const baseY = (row / 26) * size;
-    ctx.strokeStyle = row % 2 === 0 ? 'rgba(198, 184, 162, 0.14)' : 'rgba(128, 114, 96, 0.14)';
+    ctx.strokeStyle = row % 2 === 0 ? 'rgba(178, 160, 132, 0.14)' : 'rgba(124, 108, 86, 0.14)';
     ctx.lineWidth = 2.0;
     ctx.beginPath();
     for (let x = 0; x <= size; x += 8) {
@@ -1806,11 +1806,11 @@ function createOrlaSandTexture(aniso: number): THREE.CanvasTexture {
     const x = hash2D(i * 2.31, 19.1) * size;
     const y = hash2D(i * 4.13, 37.9) * size;
     if (i % 3 === 0) {
-      ctx.fillStyle = 'rgba(208, 194, 172, 0.22)';
+      ctx.fillStyle = 'rgba(186, 168, 140, 0.22)';
     } else if (i % 3 === 1) {
-      ctx.fillStyle = 'rgba(118, 106, 90, 0.20)';
+      ctx.fillStyle = 'rgba(116, 102, 82, 0.20)';
     } else {
-      ctx.fillStyle = 'rgba(172, 158, 138, 0.18)';
+      ctx.fillStyle = 'rgba(162, 146, 120, 0.18)';
     }
     ctx.fillRect(x, y, 2, 2);
   }
@@ -1819,9 +1819,9 @@ function createOrlaSandTexture(aniso: number): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.minFilter = THREE.LinearMipmapNearestFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = Math.min(2, Math.max(1, aniso));
+  tex.anisotropy = Math.min(8, Math.max(1, aniso));
   return tex;
 }
 
@@ -1915,21 +1915,149 @@ function createOrlaHardscapeAtlasTexture(aniso: number): THREE.CanvasTexture {
   }
 
   // 3) Bottom granular nocturnal grass band (canvas y 130..255 -> v ∈ [0.00, 0.49])
-  ctx.fillStyle = '#d4e2d5';
+  // S3-V7 Bloco C2: Organic Carioca median grass + bare-earth variation (±14%) + 18% moisture/AO darkening along both 0.25 m curb edges!
+  ctx.fillStyle = '#cfdecb';
   ctx.fillRect(0, 130, size, 126);
-  for (let i = 0; i < 3600; i++) {
+  // Soft organic turf & worn earth patches breaking flat felt look
+  for (let i = 0; i < 42; i++) {
+    const px = hash2D(i * 6.13, 17.3) * size;
+    const py = 136 + hash2D(i * 8.47, 29.1) * 112;
+    const rx = 10 + hash2D(i * 3.91, 5.7) * 18;
+    const ry = 6 + hash2D(i * 5.29, 13.1) * 11;
+    const earth = hash2D(i * 7.73, 41.9) < 0.28;
+    ctx.fillStyle = earth ? 'rgba(148, 136, 114, 0.34)' : 'rgba(164, 194, 158, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(px, py, rx, ry, hash2D(i * 2.11, 9.3) * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < 4200; i++) {
     const x = hash2D(i * 2.71, 61.3) * size;
     const y = 132 + hash2D(i * 4.93, 83.7) * 122;
-    const w = 1.5 + hash2D(i * 1.17, 9.1) * 2.5;
-    const h = 1.5 + hash2D(i * 3.07, 5.3) * 2.5;
+    const w = 1.4 + hash2D(i * 1.17, 9.1) * 2.4;
+    const h = 1.4 + hash2D(i * 3.07, 5.3) * 2.4;
     const r = hash2D(i * 5.77, 19.9);
-    ctx.fillStyle = r > 0.62
-      ? 'rgba(248, 255, 246, 0.46)'
-      : r < 0.34
-        ? 'rgba(132, 162, 136, 0.52)'
-        : 'rgba(176, 206, 178, 0.38)';
+    ctx.fillStyle = r > 0.66
+      ? 'rgba(252, 255, 246, 0.52)'
+      : r < 0.16
+        ? 'rgba(138, 126, 102, 0.48)'
+        : r < 0.42
+          ? 'rgba(118, 148, 120, 0.56)'
+          : 'rgba(176, 206, 174, 0.40)';
     ctx.fillRect(x, y, w, h);
   }
+  // 18% curb-edge moisture/AO darkening across outer 0.25 m on both sides of the 2.20 m lawn (v ∈ [0.06, 0.42] -> canvasY ∈ [148, 241])
+  const aoTop = ctx.createLinearGradient(0, 146, 0, 162);
+  aoTop.addColorStop(0.0, 'rgba(12, 18, 14, 0.22)');
+  aoTop.addColorStop(0.35, 'rgba(12, 18, 14, 0.18)');
+  aoTop.addColorStop(1.0, 'rgba(12, 18, 14, 0.0)');
+  ctx.fillStyle = aoTop;
+  ctx.fillRect(0, 146, size, 16);
+
+  const aoBot = ctx.createLinearGradient(0, 243, 0, 227);
+  aoBot.addColorStop(0.0, 'rgba(12, 18, 14, 0.22)');
+  aoBot.addColorStop(0.35, 'rgba(12, 18, 14, 0.18)');
+  aoBot.addColorStop(1.0, 'rgba(12, 18, 14, 0.0)');
+  ctx.fillStyle = aoBot;
+  ctx.fillRect(0, 227, size, 16);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearMipmapNearestFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(2, Math.max(1, aniso));
+  return tex;
+}
+
+/**
+ * S3-V4 Dedicated 256x256 Real Carioca Cycleway Texture (aniso <= 2):
+ * - U (horizontal X): repeats every 18.0 m along spline s
+ * - V (vertical Y): spans lateral cycleway width (2.69 m)
+ * Draws fine dark-gray asphalt (#454b54), light concrete side borders, yellow center stripe (#e0b32c),
+ * and crisp minimalist white bicycle pictograms in both lanes (~18 m rhythm).
+ */
+function createOrlaCyclewayTexture(aniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  // 1) Base dark-gray Carioca asphalt (#454b54) + fine mineral grain
+  ctx.fillStyle = '#454b54';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 3200; i++) {
+    const x = hash2D(i * 2.13, 17.9) * size;
+    const y = hash2D(i * 3.87, 41.3) * size;
+    const r = hash2D(i * 5.21, 9.7);
+    ctx.fillStyle = r > 0.55 ? 'rgba(130, 138, 150, 0.24)' : 'rgba(26, 30, 36, 0.26)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // 2) Light concrete side borders along both edges (y ∈ [0..14] & [242..256])
+  ctx.fillStyle = '#8b8d90';
+  ctx.fillRect(0, 0, size, 14);
+  ctx.fillRect(0, size - 14, size, 14);
+  ctx.fillStyle = 'rgba(22, 25, 30, 0.35)';
+  ctx.fillRect(0, 14, size, 3);
+  ctx.fillRect(0, size - 17, size, 3);
+
+  // 3) Crisp yellow center lane line (#e0b32c: continuous + dashed rhythm along X = s)
+  ctx.fillStyle = '#e0b32c';
+  ctx.fillRect(0, 123, size, 4);
+  for (let dx = 10; dx < size; dx += 44) {
+    ctx.fillRect(dx, 130, 26, 4);
+  }
+
+  // 4) Minimalist white bicycle pictograms (1 per lane per 18 m tile -> crisp, uncluttered rhythm!)
+  const drawBikeIcon = (cx: number, cy: number, dir: 1 | -1) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(dir, 1);
+    ctx.strokeStyle = '#eef2f6';
+    ctx.fillStyle = '#eef2f6';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Two wheels (back & front)
+    ctx.beginPath();
+    ctx.arc(-18, 8, 9.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(18, 8, 9.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Diamond bike frame + fork + handlebars + seat
+    ctx.beginPath();
+    ctx.moveTo(-18, 8);
+    ctx.lineTo(-2, 8);
+    ctx.lineTo(12, -5);
+    ctx.lineTo(-7, -5);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Front fork & handlebar
+    ctx.beginPath();
+    ctx.moveTo(18, 8);
+    ctx.lineTo(10, -12);
+    ctx.lineTo(16, -12);
+    ctx.stroke();
+
+    // Saddle post
+    ctx.beginPath();
+    ctx.moveTo(-2, 8);
+    ctx.lineTo(-8, -11);
+    ctx.moveTo(-13, -11);
+    ctx.lineTo(-4, -11);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  drawBikeIcon(86, 68, 1);
+  drawBikeIcon(176, 188, -1);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -2382,10 +2510,11 @@ function buildOrlaIpanemaLeblonCrossSection(
   const asphaltBRDF = createOrlaAsphaltBRDFTextures(aniso);
   const rightSidewalkTex = createOrlaPortugueseStoneTexture(secAniso);
   const promenadeBRDF = createOrlaPromenadeBRDFTextures(secAniso);
-  const sandTex = createOrlaSandTexture(secAniso);
+  const sandTex = createOrlaSandTexture(aniso);
   const foamTex = createOrlaSurfFoamTexture(1);
   const arpoadorTex = createArpoadorGraniteTex();
   const hardscapeAtlasTex = createOrlaHardscapeAtlasTexture(secAniso);
+  const cyclewayTex = createOrlaCyclewayTexture(secAniso);
   texsOut.push(
     asphaltBRDF.map,
     asphaltBRDF.roughnessMap,
@@ -2396,7 +2525,8 @@ function buildOrlaIpanemaLeblonCrossSection(
     sandTex,
     foamTex,
     arpoadorTex,
-    hardscapeAtlasTex
+    hardscapeAtlasTex,
+    cyclewayTex
   );
 
   // S2-A.12 Unified Studio GLSL Asphalt ('rio_global_road_studio_v1'):
@@ -2455,14 +2585,14 @@ function buildOrlaIpanemaLeblonCrossSection(
     { lightGain: 0.85 }
   );
 
-  // S2-A.13d Dedicated Red Terracotta Cycleway material with calibrated polygonOffset -> ZERO grazing-angle z-fighting!
+  // S3-V4 Dedicated Real Carioca Dark-Gray Asphalt Cycleway material (yellow center stripe + white bike icon + calibrated polygonOffset)
   const cyclewayMat = applyGlobalSurfaceLightShader(
     new THREE.MeshLambertMaterial({
-      map: hardscapeAtlasTex,
+      map: cyclewayTex,
       color: 0xffffff,
       vertexColors: true,
-      emissive: 0x1e1110,
-      emissiveIntensity: 0.14,
+      emissive: 0x0a0d12,
+      emissiveIntensity: 0.08,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
@@ -2473,13 +2603,16 @@ function buildOrlaIpanemaLeblonCrossSection(
     { lightGain: 0.85 }
   );
 
-  // S2-A.12 Portuguese-stone right sidewalk: emissive <= 0.06 + global uWorldLightMap spill + Height Fog
+  // S3-V2 Portuguese-stone right sidewalk: emissive <= 0.06 + global uWorldLightMap spill + Height Fog + polygonOffset (-1/-1)
   const rightSidewalkMat = applyGlobalSurfaceLightShader(
     new THREE.MeshLambertMaterial({
       map: rightSidewalkTex,
       color: 0xffffff,
       emissive: 0x262420,
       emissiveIntensity: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       side: THREE.FrontSide,
       fog: true,
     }),
@@ -2487,22 +2620,23 @@ function buildOrlaIpanemaLeblonCrossSection(
     { lightGain: 0.85 }
   );
 
-  // S2-A.12 Beach Promenade with analytical fwidth SDF waves, emissive <= 0.06, global uWorldLightMap spill & Height Fog
+  // S3-V5.1 Authentic Ipanema/Leblon Geometric Portuguese Mosaic (2.0 m × 2.0 m module aligned to cycleway,
+  // #1e2126 basalt + #c9c1b2 limestone, ~0.04 m stone micro-grain ±7%, bumpScale 0.026, roughness 0.88, +0 DC)
   const promenadeMat = new THREE.MeshStandardMaterial({
     map: promenadeBRDF.map,
     bumpMap: promenadeBRDF.bumpMap,
-    bumpScale: 0.022,
+    bumpScale: 0.026,
     color: 0xffffff,
-    roughness: 0.86,
+    roughness: 0.88,
     metalness: 0.0,
     envMapIntensity: 0.20,
-    emissive: 0x201f1c,
-    emissiveIntensity: 0.05,
+    emissive: 0x1c1b18,
+    emissiveIntensity: 0.04,
     flatShading: false,
     side: THREE.FrontSide,
     fog: true,
   });
-  promenadeMat.customProgramCacheKey = () => 'rio_orla_promenade_sdf_v3';
+  promenadeMat.customProgramCacheKey = () => 'rio_orla_promenade_ipanema_s3v7';
   promenadeMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
     shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
@@ -2534,40 +2668,79 @@ function buildOrlaIpanemaLeblonCrossSection(
         varying highp vec2 vPromUv;
         varying highp vec3 vRioWorldPos;
         ${getWorldLightSampleGLSL()}
-        ${getHeightFogGLSL()}`
+        ${getHeightFogGLSL()}
+
+        mediump float rioPromHash21(highp vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(float(p.x * p.y));
+        }
+        mediump float rioPromNoise2(highp vec2 p) {
+          highp vec2 i = floor(p);
+          mediump vec2 f = vec2(fract(p));
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(rioPromHash21(i), rioPromHash21(i + vec2(1.0, 0.0)), f.x),
+            mix(rioPromHash21(i + vec2(0.0, 1.0)), rioPromHash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }`
       )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         {
-          // Analytical Carioca wave mosaic SDF with exact gradient norm & fwidth AA
-          highp float uWave = fract(vPromUv.x);
-          highp float vPhase = vPromUv.y * 6.283185307;
-          highp float amp = 0.140625;
-          highp float wave0 = 0.25 + amp * sin(vPhase);
-          highp float wave1 = 0.75 + amp * sin(vPhase + 3.14159265);
-          highp float dWdV0 = amp * 6.283185307 * cos(vPhase);
-          highp float dWdV1 = amp * 6.283185307 * cos(vPhase + 3.14159265);
-          highp float dist0 = abs(uWave - wave0) / sqrt(1.0 + dWdV0 * dWdV0 * 0.02);
-          highp float dist1 = abs(uWave - wave1) / sqrt(1.0 + dWdV1 * dWdV1 * 0.02);
-          highp float sdfBand = min(dist0, dist1) - 0.034;
-          highp float aaW = max(fwidth(sdfBand), 0.0015);
-          mediump float bandMask = 1.0 - smoothstep(-aaW, aaW, sdfBand);
-          highp float borderSdf = min(uWave - 0.020, 0.980 - uWave);
-          highp float borderMask = 1.0 - smoothstep(-aaW, aaW, borderSdf - 0.016);
+          // S3-V7 Exact 2.0 m × 2.0 m Ipanema/Leblon geometric mosaic SDF aligned cleanly to cycleway edge (vPromUv.x = 1.0)
+          highp vec2 ipUv = vec2((1.0 - vPromUv.x) * 3.25, vPromUv.y * 3.25);
+          highp vec2 p = fract(ipUv) - 0.5;
+          highp float d = max(abs(p.x), abs(p.y));
+          highp float dMin = min(abs(p.x), abs(p.y));
+
+          // Concentric square basalt frames broken/linked by classic Ipanema orthogonal bridges
+          highp float ringOuter = abs(d - 0.42) - 0.048;
+          highp float bridgeCross = max(dMin - 0.048, 0.37 - d);
+          highp float ringMid = abs(d - 0.23) - 0.046;
+          highp float keyGap = max(dMin - 0.042, abs(d - 0.23) - 0.058);
+          highp float sdfMidCut = max(ringMid, -keyGap);
+          highp float coreSq = d - 0.075;
+          highp float sdfMosaic = min(min(ringOuter, sdfMidCut), min(coreSq, bridgeCross));
+
+          // S3-V7 Softened grazing anti-aliasing eliminating mobile shimmer (aaW >= 0.008)
+          highp float aaW = max(fwidth(d) * 1.45, 0.008);
+          mediump float bandMask = 1.0 - smoothstep(-aaW, aaW, sdfMosaic);
+          // Crisp dark basalt trim borders framing both edges of the 6.50 m promenade
+          highp float uEdge = clamp(vPromUv.x, 0.0, 1.0);
+          highp float borderSdf = min(uEdge - 0.020, 0.980 - uEdge);
+          mediump float borderMask = 1.0 - smoothstep(-aaW, aaW, borderSdf - 0.012);
           mediump float stoneMask = max(bandMask, borderMask);
-          mediump float texLuma = clamp(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) * 1.45, 0.78, 1.18);
-          mediump vec3 limestoneCol = vec3(0.415, 0.398, 0.362) * texLuma;
-          mediump vec3 basaltCol = vec3(0.024, 0.028, 0.034) * (0.88 + 0.22 * texLuma);
-          diffuseColor.rgb = mix(limestoneCol, basaltCol, stoneMask);
+
+          // S3-V7 Portuguese stone pebble micro-grain (±11%) + 7 m macro coastal wear/dirt (±6%) + subtle map mortar contrast
+          highp vec2 pebbleCell = floor(ipUv * 48.0);
+          mediump float pebbleGrain = 1.0 + (rioPromHash21(pebbleCell) - 0.5) * 0.22;
+          mediump float macroWear = 1.0 + (rioPromNoise2(vRioWorldPos.xz * (1.0 / 7.0)) - 0.5) * 0.12;
+          mediump float texLuma = clamp(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) * 1.32, 0.86, 1.14);
+          mediump float microStone = pebbleGrain * macroWear * (0.65 + 0.35 * texLuma);
+
+          // S3-V7 Calibrated nocturnal Portuguese stone (softened QR-code contrast: limestone 0.355/0.326/0.282, basalt 0.036/0.039/0.046)
+          mediump vec3 limestoneCol = vec3(0.355, 0.326, 0.282) * microStone;
+          mediump vec3 basaltCol = vec3(0.036, 0.039, 0.046) * (0.84 + 0.32 * pebbleGrain) * macroWear;
+
+          // S3-V4.2 (PRESERVED): Outer curb skirt (vPromUv.x < 0.0) darkened by beach sand moisture & blended to dry sand at foot
+          mediump float skirtMask = 1.0 - smoothstep(-0.002, 0.002, float(vPromUv.x));
+          mediump float skirtFootT = smoothstep(-0.015, -0.078, float(vPromUv.x));
+          mediump vec3 dampCurbCol = vec3(0.155, 0.150, 0.140) * (0.88 + 0.18 * texLuma);
+          mediump vec3 drySandFootCol = vec3(0.145, 0.122, 0.092);
+          mediump vec3 curbGraniteCol = mix(dampCurbCol, drySandFootCol, skirtFootT);
+          diffuseColor.rgb = mix(mix(limestoneCol, basaltCol, stoneMask), curbGraniteCol, skirtMask);
         }`
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
         {
-          mediump vec3 wSpill = rioSampleWorldLightColor(vRioWorldPos.xz) * diffuseColor.rgb * 1.35;
-          reflectedLight.directDiffuse += wSpill / (1.0 + wSpill * 0.45);
+          mediump float skirtMaskL = 1.0 - smoothstep(-0.002, 0.002, float(vPromUv.x));
+          mediump vec3 wSpill = rioSampleWorldLightColor(vRioWorldPos.xz) * diffuseColor.rgb * mix(1.28, 0.62, skirtMaskL);
+          reflectedLight.directDiffuse += wSpill / (1.0 + wSpill * 0.48);
         }`
       )
       .replace(
@@ -2580,24 +2753,23 @@ function buildOrlaIpanemaLeblonCrossSection(
       );
   };
 
-  // S2-A.13d Natural Nocturnal Quartz Beach Sand ('rio_beach_sand_v4_a13d'):
-  // - Warm-desaturated quartz (#6a5d4b under floodlights) + nocturnal blue-slate (#252c37 in shadow), ZERO concrete grey!
-  // - 2-scale FBM grain perturbs albedo (±11%) and normal (±0.032)
-  // - Gentle wet sand darkening strictly clamped to mix(1.0, 0.78, wetMask) (ZERO charcoal band!) & roughness mix(0.90, 0.18, wetMask)
-  // - Organic shoreWarp = (fbm3(pW * 0.045) - 0.5) * 3.0 + lacy foam break smoothstep(0.40, 0.80, fbm3(pW * 0.25 + uTime * 0.08))
+  // S3-V8A Analytical Beach Floodlight Illumination + 3-Scale Micro-Relief & Quartz Sparkle + Wet Mirror ('rio_beach_sand_v7_s3v8a'):
+  // - 100% aligned to the 36 real beach floodlight poles (sStart = -190.0 m, stepS = 58.0 m, sMax = 1930.0 m, skipping Canal |s - 1039.07| < 34.0)
+  // - 3-scale analytical micro-relief (9 m soft depressions + 0.75 m wind ripples + 0.09 m trig-free quartz micro-sparkle)
+  // - Standardized swashWave (identical constants to be synced with oceanMat in S3-V8B) + wet sand specular mirror + near heightFog attenuation
   const sandMat = new THREE.MeshStandardMaterial({
     map: sandTex,
     color: 0xffffff,
-    roughness: 0.90,
-    metalness: 0.02,
-    envMapIntensity: 0.24,
-    emissive: 0x0b1018,
-    emissiveIntensity: 0.05,
+    roughness: 0.92,
+    metalness: 0.0,
+    envMapIntensity: 0.22,
+    emissive: 0x0d0b08,
+    emissiveIntensity: 0.03,
     flatShading: false,
     side: THREE.FrontSide,
     fog: true,
   });
-  sandMat.customProgramCacheKey = () => 'rio_beach_sand_v4_a13d';
+  sandMat.customProgramCacheKey = () => 'rio_beach_sand_v7_s3v8a';
   sandMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWorldLightMap = rioGlobalLightUniforms.uWorldLightMap;
     shader.uniforms.uWorldLightMin = rioGlobalLightUniforms.uWorldLightMin;
@@ -2610,8 +2782,11 @@ function buildOrlaIpanemaLeblonCrossSection(
     shader.uniforms.uOceanY = rioGlobalLightUniforms.uOceanY;
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying highp vec3 vRioWorldPos;\nvarying highp float vSandProfileU;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvSandProfileU = uv.x;')
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying highp vec3 vRioWorldPos;\nvarying highp float vSandProfileU;\nvarying highp vec2 vSandUv;'
+      )
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvSandProfileU = uv.x;\nvSandUv = uv;')
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
@@ -2628,6 +2803,7 @@ function buildOrlaIpanemaLeblonCrossSection(
         uniform highp float uTime;
         varying highp vec3 vRioWorldPos;
         varying highp float vSandProfileU;
+        varying highp vec2 vSandUv;
         ${getWorldLightSampleGLSL()}
         ${getHeightFogGLSL()}
 
@@ -2636,73 +2812,112 @@ function buildOrlaIpanemaLeblonCrossSection(
           p += dot(p, p + 45.32);
           return fract(float(p.x * p.y));
         }
-        mediump float rioBeachVNoise(highp vec2 p) {
-          highp vec2 i = floor(p);
-          mediump vec2 f = vec2(fract(p));
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(rioBeachHash21(i), rioBeachHash21(i + vec2(1.0, 0.0)), f.x),
-            mix(rioBeachHash21(i + vec2(0.0, 1.0)), rioBeachHash21(i + vec2(1.0, 1.0)), f.x),
-            f.y
-          );
-        }
-        mediump float rioBeachFbm3(highp vec2 p) {
-          return rioBeachVNoise(p) * 0.55
-            + rioBeachVNoise(p * 2.07 + vec2(13.1, 7.3)) * 0.30
-            + rioBeachVNoise(p * 4.19 + vec2(27.4, 19.8)) * 0.15;
+
+        // S3-V8A Standardized coastal swash wave (shared constants for 1:1 sync with oceanMat in S3-V8B)
+        highp float rioEvalSwashWave(highp float wpX, highp float timeS) {
+          return sin(wpX * 0.015 + timeS * 0.45) * 0.50
+            + sin(wpX * 0.043 - timeS * 0.72) * 0.32
+            + sin(wpX * 0.110 + timeS * 1.15) * 0.18;
         }
 
-        void rioEvalBeachSwash(
-          highp vec2 wp,
-          highp float profU,
+        // S3-V8A Analytical per-pixel beach floodlight evaluator (aligned 1:1 with the 36 poles: sStart=-190, step=58, Canal skip)
+        void rioEvalBeachFloodlights(
+          highp float sandS,
+          highp float sandDistProm,
+          out mediump float outFloodTotal,
+          out mediump vec3 outPoleLightDir
+        ) {
+          const highp float POLE_S0 = -190.0;
+          const highp float POLE_STEP = 58.0;
+          const highp float POLE_SMAX = 1930.0;
+          const highp float CANAL_CENTER_S = 1039.07;
+
+          highp float kNearest = floor((sandS - POLE_S0) / POLE_STEP + 0.5);
+          highp float sigmaS = 9.5 + sandDistProm * 0.36;
+          highp float inv2SigS2 = 0.5 / (sigmaS * sigmaS);
+          highp float dd = sandDistProm - 18.0;
+          highp float expD = exp(-0.5 * (dd * dd) / (17.5 * 17.5));
+          highp float footD = exp(-0.5 * (sandDistProm * sandDistProm) / 72.0) * 0.55;
+
+          mediump float floodSum = 0.0;
+          mediump float bestWeight = -1.0;
+          highp float bestDs = 0.0;
+
+          for (int j = -1; j <= 1; j++) {
+            highp float sPole = POLE_S0 + (kNearest + float(j)) * POLE_STEP;
+            if (sPole < POLE_S0 - 0.5 || sPole > POLE_SMAX + 0.5) continue;
+            // Exact Canal gap exclusion matching rioWorld3d (|sPole - 1039.07| < 34.0 skips s=1028.0 inside [1020, 1058])
+            if (abs(sPole - CANAL_CENTER_S) < 34.0) continue;
+
+            highp float ds = sandS - sPole;
+            highp float ds2 = ds * ds;
+            mediump float beamPool = float(exp(-ds2 * inv2SigS2) * expD);
+            mediump float nearFoot = float(exp(-0.5 * ds2 / 56.0) * footD);
+            mediump float contrib = beamPool + nearFoot;
+            floodSum += contrib;
+            if (contrib > bestWeight) {
+              bestWeight = contrib;
+              bestDs = ds;
+            }
+          }
+
+          outFloodTotal = clamp(floodSum, 0.0, 1.35);
+          // Vector in world space from sand pixel toward nearest 11.5 m floodlight luminaire head
+          // (Along Ipanema/Leblon +s runs West (-X), seaward sandDistProm runs South (+Z), head sits +11.5 m above sand)
+          outPoleLightDir = normalize(vec3(float(bestDs), 11.5, -float(max(sandDistProm, 0.5))));
+        }
+
+        void rioEvalBeachSurfaceV8A(
+          highp vec3 wPos,
+          highp vec2 sandUv,
           highp float timeS,
           out mediump float outWetMask,
-          out mediump float outSwashFoam,
           out mediump float outSubmerged,
-          out mediump float outGrain,
-          out mediump vec2 outNormalGrad
+          out mediump float outMacroWave,
+          out mediump vec3 outNormalMod,
+          out mediump float outFloodTotal,
+          out mediump vec3 outPoleLightDir
         ) {
-          highp vec2 pW = wp;
-          // Continuous 60.2 m profile (d = -25.80 -> -86.00 m), waterline around rawDist = 30.0 m
-          highp float rawDist = profU * 60.2;
-          highp float baseShoreDist = 30.0 - rawDist;
+          highp vec2 wp = wPos.xz;
+          highp float sandS = sandUv.y * 24.0;
+          highp float sandDistProm = sandUv.x * 60.2;
+          mediump float hAboveOcean = float(wPos.y) - float(uOceanY);
 
-          // S2-A.13d Organic shoreline warp (shoreWarp = (fbm3(pW * 0.045) - 0.5) * 3.0) kills 100% of ruler-straight foam!
-          mediump float macroNoise = rioBeachFbm3(pW * 0.015);
-          mediump float shoreWarp = (rioBeachFbm3(pW * 0.045) - 0.5) * 3.0 + (macroNoise - 0.5) * 1.4;
-          mediump float warpedDist = float(baseShoreDist) + shoreWarp;
+          // Standardized swash wave & dynamic wet sand mirror band
+          highp float swashWave = rioEvalSwashWave(wp.x, timeS);
+          highp float swashEdge = 48.29 - (2.6 + (swashWave * 0.5 + 0.5) * 3.0);
+          outWetMask = smoothstep(float(swashEdge - 5.2), float(swashEdge + 0.8), float(sandDistProm));
+          outSubmerged = 1.0 - smoothstep(-0.35, 0.04, hAboveOcean);
 
-          // Organic travelling ocean swash wave
-          highp float wavePhase = float(macroNoise) * 4.2 + float(shoreWarp) * 0.55 - timeS * 0.72;
-          mediump float waveOsc = sin(float(wavePhase));
-          mediump float waveOsc2 = sin(float(wavePhase) * 1.57 + 1.4);
-          mediump float swashWave = clamp(0.5 + 0.5 * waveOsc, 0.0, 1.0);
+          // Analytical beach floodlight beams aligned 1:1 to real poles
+          rioEvalBeachFloodlights(sandS, sandDistProm, outFloodTotal, outPoleLightDir);
 
-          // Wide, smooth organic wet-sand transition (ZERO sharp charcoal edge!)
-          mediump float wetReach = 5.4 + 1.35 * swashWave + (macroNoise - 0.5) * 1.8;
-          outWetMask = 1.0 - smoothstep(-1.2, max(2.8, wetReach), warpedDist);
-          outSubmerged = smoothstep(0.45, -3.4, warpedDist);
+          // 1) Soft macro-depressions (~9 m scale)
+          highp float mA = wp.x * 0.42 + wp.y * 0.31;
+          highp float mB = wp.x * 0.27 - wp.y * 0.53;
+          mediump float sinA = float(sin(mA));
+          mediump float cosA = float(cos(mA));
+          mediump float sinB = float(sin(mB));
+          mediump float cosB = float(cos(mB));
+          outMacroWave = sinA * cosB;
+          mediump vec2 gMacro = vec2(
+            0.42 * cosA * cosB - 0.27 * sinA * sinB,
+            0.31 * cosA * cosB + 0.53 * sinA * sinB
+          ) * 0.22;
 
-          // Broken organic foam lace (smoothstep(0.40, 0.80, fbm3(pW * 0.25 + uTime * 0.08))) -> ZERO straight white line!
-          mediump float foamNoise = rioBeachFbm3(pW * 0.25 + vec2(timeS * 0.08, -timeS * 0.05));
-          mediump float foamBreak = smoothstep(0.40, 0.80, foamNoise);
-          mediump float washFront = 1.35 + waveOsc * 1.15 + waveOsc2 * 0.35;
-          mediump float swashEdge = warpedDist - washFront;
+          // 2) Shallow coastal wind ripples (~0.75 m wavelength) -> analytical world-space gradient
+          highp float rA = wp.x * 2.1 + wp.y * 8.1;
+          highp float rB = wp.x * -3.4 + wp.y * 6.0;
+          mediump float crA = float(cos(rA));
+          mediump float crB = float(cos(rB));
+          mediump vec2 gRipple = vec2(
+            crA * 0.26 - crB * 0.32,
+            crA * 0.94 + crB * 0.54
+          ) * 0.58;
 
-          mediump float crestW = 0.52 + 0.32 * foamNoise;
-          mediump float crest = exp(-pow(swashEdge / crestW, 2.0)) * (0.28 + 0.72 * foamBreak);
-          mediump float trail = exp(-pow((swashEdge + 1.25) / 1.10, 2.0)) * 0.42 * foamBreak;
-          mediump float innerFoam = exp(-pow((warpedDist - (0.35 + waveOsc2 * 0.85)) / 0.85, 2.0)) * 0.34 * foamBreak;
-          mediump float foamDomain = smoothstep(-2.4, 0.35, warpedDist) * (1.0 - smoothstep(4.2, 6.8, warpedDist));
-          outSwashFoam = clamp((crest + trail + innerFoam) * foamDomain * (0.50 + 0.50 * swashWave), 0.0, 0.78);
-
-          // 2-scale FBM wind-ripple & quartz grain perturbing albedo (±11%) and normal (±0.032)
-          mediump float g0 = rioBeachFbm3(pW * 0.32);
-          mediump float gx = rioBeachFbm3((pW + vec2(0.45, 0.0)) * 0.32);
-          mediump float gz = rioBeachFbm3((pW + vec2(0.0, 0.45)) * 0.32);
-          mediump float fineG = rioBeachVNoise(pW * 2.65) - 0.5;
-          outGrain = 1.0 + (g0 - 0.5) * 0.14 + fineG * 0.08;
-          outNormalGrad = clamp(vec2(gx - g0, gz - g0) * 0.14, vec2(-0.032), vec2(0.032)) * (1.0 - outWetMask * 0.55);
+          // Flatten micro-ripples on smooth water-washed wet sand mirror
+          mediump vec2 g = (gMacro + gRipple) * (1.0 - outWetMask * 0.72);
+          outNormalMod = normalize(vec3(g.x * 0.24, 1.0, g.y * 0.24));
         }`
       )
       .replace(
@@ -2710,27 +2925,25 @@ function buildOrlaIpanemaLeblonCrossSection(
         `#include <map_fragment>
         {
           mediump float wetMask;
-          mediump float swashFoam;
           mediump float submerged;
-          mediump float microGrain;
-          mediump vec2 nGrad;
-          rioEvalBeachSwash(vRioWorldPos.xz, vSandProfileU, uTime, wetMask, swashFoam, submerged, microGrain, nGrad);
+          mediump float macroWave;
+          mediump vec3 normalMod;
+          mediump float floodTotal;
+          mediump vec3 poleLightDir;
+          rioEvalBeachSurfaceV8A(vRioWorldPos, vSandUv, uTime, wetMask, submerged, macroWave, normalMod, floodTotal, poleLightDir);
 
-          // Natural nocturnal quartz palette: warm-desaturated #6a5d4b (linear ~0.144, 0.109, 0.070) under floodlight
-          // blending into soft nocturnal blue-slate #252c37 (linear ~0.0185, 0.0252, 0.0382) in moon shadow!
-          mediump vec3 wRaw = texture2D(uWorldLightMap, clamp((vRioWorldPos.xz - uWorldLightMin) * uWorldLightInvSize, 0.001, 0.999)).rgb;
-          mediump float floodMask = clamp(wRaw.g * 2.2 + wRaw.r * 1.1, 0.0, 1.0);
-          mediump vec3 quartzWarm = vec3(0.144, 0.109, 0.070);
-          mediump vec3 shadowSlate = vec3(0.030, 0.038, 0.052);
-          mediump float texVar = clamp(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) * 2.1, 0.84, 1.16);
-          mediump vec3 dryQuartz = mix(shadowSlate, quartzWarm, 0.24 + 0.76 * floodMask) * microGrain * texVar;
+          // S3-V8A Warm Carioca nocturnal sand palette (dry lit vs moonlit shadow, never dead lead-blue)
+          mediump vec3 drySandLit = vec3(0.56, 0.46, 0.33);
+          mediump vec3 drySandMoon = vec3(0.24, 0.21, 0.17);
+          mediump float litBlend = clamp(floodTotal / 1.05, 0.0, 1.0);
+          mediump float texVar = clamp(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) * 2.5, 0.90, 1.10);
+          mediump float macroTone = 1.0 + macroWave * 0.11;
+          mediump vec3 dryAlbedo = mix(drySandMoon, drySandLit, litBlend) * macroTone * texVar;
 
-          // S2-A.13d STRICT wet darkening floor: mix(1.0, 0.78, wetMask) — NEVER black charcoal!
-          mediump vec3 sandCol = dryQuartz * mix(1.0, 0.78, wetMask);
-          // Smooth seabed fade beneath ocean water (no dark charcoal edge!)
-          sandCol = mix(sandCol, vec3(0.012, 0.028, 0.050), submerged * 0.55);
-          // Organic silvery-white broken swash foam
-          diffuseColor.rgb = mix(sandCol, vec3(0.54, 0.62, 0.72), swashFoam * 0.76);
+          // Wet sand mirror darkening (mix 1.0 -> 0.46) + smooth seabed fade beneath ocean
+          mediump vec3 sandCol = dryAlbedo * mix(1.0, 0.46, wetMask);
+          sandCol = mix(sandCol, vec3(0.012, 0.028, 0.050), submerged * 0.65);
+          diffuseColor.rgb = sandCol;
         }`
       )
       .replace(
@@ -2738,17 +2951,17 @@ function buildOrlaIpanemaLeblonCrossSection(
         `#include <normal_fragment_maps>
         {
           mediump float wetMask;
-          mediump float swashFoam;
           mediump float submerged;
-          mediump float microGrain;
-          mediump vec2 nGrad;
-          rioEvalBeachSwash(vRioWorldPos.xz, vSandProfileU, uTime, wetMask, swashFoam, submerged, microGrain, nGrad);
-          // Perturb normal subtly (±0.032) by 2-scale FBM wind-ripples & quartz micro-relief
-          mediump vec3 nWorldPerturb = normalize(vec3(nGrad.x, 1.0, nGrad.y));
-          normal = normalize(mix(normal, normalize((viewMatrix * vec4(nWorldPerturb, 0.0)).xyz), 0.85));
-          mediump float rBase = mix(0.90, 0.18, wetMask);
-          rBase = mix(rBase, 0.54, swashFoam * 0.72);
-          roughnessFactor = clamp(rBase, 0.092, 0.95);
+          mediump float macroWave;
+          mediump vec3 normalMod;
+          mediump float floodTotal;
+          mediump vec3 poleLightDir;
+          rioEvalBeachSurfaceV8A(vRioWorldPos, vSandUv, uTime, wetMask, submerged, macroWave, normalMod, floodTotal, poleLightDir);
+
+          // Perturb shading normal by analytical macro-depressions & 0.75 m wind ripples
+          normal = normalize(mix(normal, normalize((viewMatrix * vec4(normalMod, 0.0)).xyz), 0.88));
+          // Exact dry -> wet roughness transition (0.92 -> 0.14, FP16 GGX floor >= 0.089)
+          roughnessFactor = clamp(mix(0.92, 0.14, wetMask), 0.089, 0.95);
         }`
       )
       .replace(
@@ -2756,57 +2969,86 @@ function buildOrlaIpanemaLeblonCrossSection(
         `#include <lights_fragment_end>
         {
           mediump float wetMask;
-          mediump float swashFoam;
           mediump float submerged;
-          mediump float microGrain;
-          mediump vec2 nGrad;
-          rioEvalBeachSwash(vRioWorldPos.xz, vSandProfileU, uTime, wetMask, swashFoam, submerged, microGrain, nGrad);
+          mediump float macroWave;
+          mediump vec3 normalMod;
+          mediump float floodTotal;
+          mediump vec3 poleLightDir;
+          rioEvalBeachSurfaceV8A(vRioWorldPos, vSandUv, uTime, wetMask, submerged, macroWave, normalMod, floodTotal, poleLightDir);
 
-          mediump vec3 lightDirWS;
-          mediump vec3 sandLight = rioSampleWorldLightColorAndDirWS(vRioWorldPos.xz, lightDirWS);
-          // Nocturnal lunar floor + warm-white beach floodlights -> readable quartz beach with zero concrete grey
-          mediump vec3 lunarFloor = vec3(0.16, 0.21, 0.30) * (1.0 - submerged * 0.38);
-          mediump vec3 beachIrradiance = lunarFloor + sandLight * 1.48;
-          mediump vec3 sandDiff = diffuseColor.rgb * beachIrradiance;
-          reflectedLight.directDiffuse += sandDiff / (1.0 + sandDiff * 0.45);
-          reflectedLight.directDiffuse += vec3(0.13, 0.18, 0.25) * swashFoam * 0.48;
+          mediump vec2 lightUv = clamp((vRioWorldPos.xz - uWorldLightMin) * uWorldLightInvSize, 0.001, 0.999);
+          mediump vec3 wRaw = texture2D(uWorldLightMap, lightUv).rgb;
 
-          // Grazing Fresnel wet sheen reflecting beach floodlights & silvery Moon along wet swash zone
-          mediump vec3 N_v = normalize(geometryNormal);
-          mediump vec3 V_v = normalize(geometryViewDir);
-          mediump float rSafe = max(roughnessFactor, 0.092);
-          mediump float aGGX = max(rSafe * rSafe, 0.0085);
-          mediump float wetFresnel = 0.03 + 0.97 * pow(1.0 - clamp(max(dot(N_v, V_v), 0.0), 0.0, 1.0), 4.0);
+          // Grazing floodlight incidence against 3-scale sand micro-relief
+          mediump float ndotl = clamp(dot(normalMod, poleLightDir), 0.35, 1.25);
 
-          mediump vec3 L_v = normalize((viewMatrix * vec4(lightDirWS, 0.0)).xyz);
-          mediump vec3 H_l = normalize(L_v + V_v);
-          mediump float NoH_l = max(dot(N_v, H_l), 0.0);
-          mediump vec3 NxH_l = cross(N_v, H_l);
-          mediump float kL = NoH_l * aGGX;
-          mediump float fL = aGGX / max(dot(NxH_l, NxH_l) + kL * kL, 1e-4);
-          mediump float D_l = (fL * fL) * 0.318309886;
+          // Analytical Rioluz 4300K beach floodlights + warm amber kiosk/Posto spill (channel B) + nocturnal lunar ambient
+          mediump vec3 floodIrrad = vec3(1.00, 0.93, 0.80) * floodTotal * 1.15 * ndotl;
+          mediump vec3 kioskPostoIrrad = wRaw.b * vec3(1.00, 0.64, 0.24) * 1.55;
+          mediump vec3 lunarAmbient = vec3(0.22, 0.23, 0.25) * (1.0 - submerged * 0.45);
+          mediump vec3 totalIrrad = (lunarAmbient + floodIrrad + kioskPostoIrrad) * (1.0 - submerged * 0.38);
 
-          mediump vec3 M_v = normalize((viewMatrix * vec4(uMoonDir, 0.0)).xyz);
-          mediump vec3 H_m = normalize(M_v + V_v);
-          mediump float NoH_m = max(dot(N_v, H_m), 0.0);
-          mediump vec3 NxH_m = cross(N_v, H_m);
-          mediump float kM = NoH_m * aGGX;
-          mediump float fM = aGGX / max(dot(NxH_m, NxH_m) + kM * kM, 1e-4);
-          mediump float D_m = (fM * fM) * 0.318309886;
+          // Soft Reinhard highlight compression keeps peak pre-AgX <= 0.80 under brightest floodlight pools
+          mediump vec3 sandDiff = diffuseColor.rgb * totalIrrad;
+          reflectedLight.directDiffuse += sandDiff / (1.0 + sandDiff * 0.72);
 
-          mediump float wetSheenMask = wetMask * (1.0 - swashFoam * 0.65);
-          reflectedLight.indirectSpecular +=
-            sandLight * (D_l * wetFresnel * wetSheenMask * 0.32) +
-            vec3(0.42, 0.58, 0.82) * (D_m * wetFresnel * wetSheenMask * 0.28) +
-            vec3(0.07, 0.13, 0.22) * (wetFresnel * wetSheenMask * 0.26);
+          // 3) Quartz Micro-Sparkle (zero texture, 0.09 m cells = floor(wp * 11.0), trig-free hash)
+          mediump float sandDistCam = float(length(cameraPosition - vRioWorldPos));
+          mediump vec3 viewDirWS = normalize(vec3(cameraPosition - vRioWorldPos));
+          highp vec2 spCell = floor(vRioWorldPos.xz * 11.0);
+          mediump float h1 = rioBeachHash21(spCell);
+          mediump float h2 = rioBeachHash21(spCell + vec2(37.1, 91.7));
+          mediump float facetMask = smoothstep(0.84, 0.99, h1);
+          mediump vec3 sparkN = normalize(vec3((h1 - 0.5) * 0.92, 1.0, (h2 - 0.5) * 0.92));
+          mediump vec3 halfV = normalize(poleLightDir + viewDirWS);
+          mediump float sparkDistFade = 1.0 - smoothstep(18.0, 82.0, sandDistCam);
+          mediump float quartzSpark =
+            pow(max(dot(sparkN, halfV), 0.0), 48.0) * 0.30 * facetMask * sparkDistFade *
+            clamp(floodTotal + 0.25, 0.0, 1.0) * (1.0 - wetMask * 0.55) * (1.0 - submerged);
+          reflectedLight.indirectSpecular += vec3(1.00, 0.95, 0.85) * quartzSpark;
+
+          // Wet sand mirror specular reflections (Moon + analytical beach floodlights when wetMask > 0.05)
+          if (wetMask > 0.05) {
+            mediump vec3 N_v = normalize(geometryNormal);
+            mediump vec3 V_v = normalize(geometryViewDir);
+            mediump float rSafe = max(roughnessFactor, 0.089);
+            mediump float aGGX = max(rSafe * rSafe, 0.0085);
+            mediump float wetFresnel = 0.04 + 0.96 * pow(1.0 - clamp(max(dot(N_v, V_v), 0.0), 0.0, 1.0), 4.2);
+
+            // Analytical beach floodlight reflection on wet mirror
+            mediump vec3 P_v = normalize((viewMatrix * vec4(poleLightDir, 0.0)).xyz);
+            mediump vec3 H_p = normalize(P_v + V_v);
+            mediump float NoH_p = max(dot(N_v, H_p), 0.0);
+            mediump vec3 NxH_p = cross(N_v, H_p);
+            mediump float kP = NoH_p * aGGX;
+            mediump float fP = aGGX / max(dot(NxH_p, NxH_p) + kP * kP, 1e-4);
+            mediump float D_p = min((fP * fP) * 0.318309886, 18.0);
+
+            // Analytical Moon reflection on wet mirror
+            mediump vec3 M_v = normalize((viewMatrix * vec4(uMoonDir, 0.0)).xyz);
+            mediump vec3 H_m = normalize(M_v + V_v);
+            mediump float NoH_m = max(dot(N_v, H_m), 0.0);
+            mediump vec3 NxH_m = cross(N_v, H_m);
+            mediump float kM = NoH_m * aGGX;
+            mediump float fM = aGGX / max(dot(NxH_m, NxH_m) + kM * kM, 1e-4);
+            mediump float D_m = min((fM * fM) * 0.318309886, 18.0);
+
+            mediump float mirrorMask = wetMask * (1.0 - submerged * 0.85);
+            reflectedLight.indirectSpecular +=
+              vec3(1.00, 0.93, 0.80) * (D_p * wetFresnel * mirrorMask * (0.04 + floodTotal * 0.14)) +
+              vec3(0.55, 0.68, 0.90) * (D_m * wetFresnel * mirrorMask * 0.16) +
+              vec3(0.08, 0.14, 0.24) * (wetFresnel * mirrorMask * 0.30);
+          }
         }`
       )
       .replace(
         '#include <fog_fragment>',
         `#include <fog_fragment>
         {
-          mediump float hFog = rioEvalHeightFogFactor(vRioWorldPos);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, hFog);
+          // S3-V8A Attenuate heightFog near camera on beach sand (30..240 m) to keep near sand contrast & floodlights crisp
+          mediump float sandDistCam = float(length(cameraPosition - vRioWorldPos));
+          mediump float hFogSand = rioEvalHeightFogFactor(vRioWorldPos) * smoothstep(30.0, 240.0, sandDistCam);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, hFogSand);
         }`
       );
   };
@@ -3073,8 +3315,9 @@ function buildOrlaIpanemaLeblonCrossSection(
   const colLagoaCycle = new THREE.Color(0x8b3b30);
   const colUrbanAsphalt = new THREE.Color(0x292d34);
   const colSidewalk = new THREE.Color(0x8b887f);
-  const colCycleway = new THREE.Color(0x853b31);
-  const colParapet = new THREE.Color(0xb8b4aa);
+  const colCycleway = new THREE.Color(0x454b54);
+  const colParapet = new THREE.Color(0xb2aba0);
+  const colParapetCap = new THREE.Color(0xcbc5ba);
   const colQuay = new THREE.Color(0x8f8d86);
   const colJetty = new THREE.Color(0x7c7a74);
   const colWhite = new THREE.Color(0xe6ebf2);
@@ -3797,9 +4040,9 @@ function buildOrlaIpanemaLeblonCrossSection(
         const bS = innerS0 + ((st + 1) / bodySteps) * (innerS1 - innerS0);
         sampleOrlaExtendedFrameInto(fM0, aS);
         sampleOrlaExtendedFrameInto(fM1, bS);
-        // Base dark gutters flanking median curb
-        pushColorUpQuad(acc, fM0, fM1, medLeftD - 0.33, medLeftD, medLeftD - 0.33, medLeftD, 0.008, 0.008, 0.008, 0.008, colMedianGutter.r, colMedianGutter.g, colMedianGutter.b);
-        pushColorUpQuad(acc, fM0, fM1, medRightD, medRightD + 0.33, medRightD, medRightD + 0.33, 0.008, 0.008, 0.008, 0.008, colMedianGutter.r, colMedianGutter.g, colMedianGutter.b);
+        // S3-V2: Base dark gutters flanking median curb elevated to +0.016 m (16 mm clean separation over asphalt 0.000 m!)
+        pushColorUpQuad(acc, fM0, fM1, medLeftD - 0.33, medLeftD, medLeftD - 0.33, medLeftD, 0.016, 0.016, 0.016, 0.016, colMedianGutter.r, colMedianGutter.g, colMedianGutter.b);
+        pushColorUpQuad(acc, fM0, fM1, medRightD, medRightD + 0.33, medRightD, medRightD + 0.33, 0.016, 0.016, 0.016, 0.016, colMedianGutter.r, colMedianGutter.g, colMedianGutter.b);
         // Concrete curb body with 1.0 m expansion joints (u = s / 4.0, v ∈ [0.54, 0.66])
         pushColorExtrudedBoxStrip(
           acc, fM0, fM1, medLeftD, medRightD, medLeftD, medRightD,
@@ -3866,9 +4109,12 @@ function buildOrlaIpanemaLeblonCrossSection(
       if (f0.s <= sEnd - 120) {
         const r0 = b0.left - 0.25;
         const r1 = b1.left - 0.25;
+        // Dedicated cyclewayTex bakes #454b54 asphalt + #e0b32c yellow line + white bike icon; neutral vertex tint preserves vivid markings & side AO
+        const cycScale = colCycleway.r > 0 ? 0.98 : 0.98;
         pushColorExtrudedBoxStrip(
           cycAcc, f0, f1, r0 - 2.70, r0 - 0.01, r1 - 2.70, r1 - 0.01, 0.136, 0.168, 0.136, 0.168,
-          colCycleway.r, colCycleway.g, colCycleway.b, false, false, 0.92
+          cycScale, cycScale, cycScale, false, false, 0.92,
+          f0.s / 18.0, f1.s / 18.0, 0.0, 1.0
         );
       }
     }
@@ -4002,23 +4248,31 @@ function buildOrlaIpanemaLeblonCrossSection(
         );
         pushUpQuad(
           swAcc, fM0, fM1, 10.25, 86.0, 10.25, 86.0,
-          0.154, 0.154, 0.154, 0.154,
+          0.162, 0.162, 0.162, 0.162,
           10.25 / 3.5, 86.0 / 3.5, sw0 / 3.5, sw1 / 3.5
         );
       }
     }
 
     // 3d. CANAL DO JARDIM DE ALAH STRUCTURES:
-    // - Low clean concrete bridge parapets (height = 0.72 m, #8e8a82) on both outer roadway bridge edges (zero protruding blue blocks!)
+    // - S3-V4 Carioca beige-concrete bridge parapets (#b2aba0, h = 0.82 m) + light beveled top coping/frieze (#cbc5ba) on both sides
     sampleOrlaExtendedFrameInto(fM0, sWater0 - 1.2);
     sampleOrlaExtendedFrameInto(fM1, sWater1 + 1.2);
     pushColorExtrudedBoxStrip(
-      acc, fM0, fM1, 5.25, 5.70, 5.25, 5.70, 0.0, 0.72, 0.0, 0.72,
-      colParapet.r, colParapet.g, colParapet.b, true, true
+      acc, fM0, fM1, 5.25, 5.72, 5.25, 5.72, 0.0, 0.82, 0.0, 0.82,
+      colParapet.r, colParapet.g, colParapet.b, true, true, 0.84
     );
     pushColorExtrudedBoxStrip(
-      acc, fM0, fM1, -19.75, -19.30, -19.75, -19.30, 0.0, 0.72, 0.0, 0.72,
-      colParapet.r, colParapet.g, colParapet.b, true, true
+      acc, fM0, fM1, 5.22, 5.75, 5.22, 5.75, 0.78, 0.86, 0.78, 0.86,
+      colParapetCap.r, colParapetCap.g, colParapetCap.b, true, true, 0.94
+    );
+    pushColorExtrudedBoxStrip(
+      acc, fM0, fM1, -19.75, -19.28, -19.75, -19.28, 0.0, 0.82, 0.0, 0.82,
+      colParapet.r, colParapet.g, colParapet.b, true, true, 0.84
+    );
+    pushColorExtrudedBoxStrip(
+      acc, fM0, fM1, -19.78, -19.25, -19.78, -19.25, 0.78, 0.86, 0.78, 0.86,
+      colParapetCap.r, colParapetCap.g, colParapetCap.b, true, true, 0.94
     );
 
     // - Concrete quay walls lining BOTH inland banks of the 22 m canal water channel (d ∈ [+5.75, shoreD(sCanal)])
@@ -4132,10 +4386,10 @@ function buildOrlaIpanemaLeblonCrossSection(
       const shore0 = getOrlaLagoaSouthShoreD(f0.s);
       const shore1 = getOrlaLagoaSouthShoreD(f1.s);
 
-      // Uniform continuous street/avenue asphalt bed (#34383f) underneath physical city-block slabs
+      // S3-V2: Uniform continuous street/avenue asphalt bed (#34383f) recessed to -0.042 m (30 mm clear below Ave 2 -0.012 m!)
       pushColorUpQuad(
         acc, f0, f1, 9.5, 235.0, 9.5, 235.0,
-        -0.02, -0.02, -0.02, -0.02,
+        -0.042, -0.042, -0.042, -0.042,
         colUrbanAsphalt.r, colUrbanAsphalt.g, colUrbanAsphalt.b
       );
 
@@ -4232,8 +4486,9 @@ function buildOrlaIpanemaLeblonCrossSection(
       const r1 = b1.left - 2.95;
       const l0 = r0 - 6.50;
       const l1 = r1 - 6.50;
-      pushUpQuad(acc, f0, f1, l0, r0, l1, r1, 0.14, 0.14, 0.14, 0.14, 0, 1.0, f0.s / 6.5, f1.s / 6.5);
-      pushUpQuad(acc, f0, f1, l0 - 0.35, l0, l1 - 0.35, l1, -0.35, 0.14, -0.35, 0.14, 0, 0.08, f0.s / 6.5, f1.s / 6.5);
+      pushUpQuad(acc, f0, f1, l0, r0, l1, r1, 0.125, 0.14, 0.125, 0.14, 0, 1.0, f0.s / 6.5, f1.s / 6.5);
+      // S3-V4.2: Discreet sand-hugging curb (d ∈ [-25.96, -25.80], y = +0.125 -> -0.26 buried 100% in dry sand, only +8.5 cm above high sand)
+      pushUpQuad(acc, f0, f1, l0 - 0.16, l0, l1 - 0.16, l1, -0.26, 0.125, -0.26, 0.125, -0.08, 0.0, f0.s / 6.5, f1.s / 6.5);
     }
     addStaticMesh('rioOrlaPromenade', finalizeAccGeomUint16(acc), promenadeMat, 1);
   }
@@ -4336,8 +4591,9 @@ function buildOrlaIpanemaLeblonCrossSection(
     const sandIdx: number[] = [];
     const foamAcc = sharedFoamAcc;
 
-    // 6 gentle continuous stations (0..60.2 m seaward of promenade d = -25.80 m, waterline at ~30.0 m, seabed at oceanY - 1.80 m, slope <= 3.5°)
-    const beachOffs: readonly number[] = [0.0, 10.5, 22.0, 30.0, 44.0, 60.2];
+    // S3-V2: Elevated Carioca beach plateau visible from road (6 exact stations synced 1:1 with rioWorld3d sampleOrlaSandY!)
+    // off = [0.0, 12.0, 24.0, 36.0, 48.0, 60.2] -> d = [-25.80, -37.80, -49.80, -61.80, -73.80, -86.00]
+    const beachOffs: readonly number[] = [0.0, 12.0, 24.0, 36.0, 48.0, 60.2];
     const bandCols = beachOffs.length;
 
     // Organic cove taper at east end of Praia de Ipanema across s ∈ [-290, -220 m] meeting Pedra do Arpoador
@@ -4352,16 +4608,14 @@ function buildOrlaIpanemaLeblonCrossSection(
 
     const yAtBeachBand = (f: RioSplineFrame, bIdx: number): number => {
       const tDrop = 1.0 - smoothstep(ORLA_BEACH_EAST_MIN_S, -250.0, f.s);
-      if (bIdx === 0) {
-        return Math.max(oceanY + 0.14, lerp(f.posY - 0.18, oceanY + 0.35, tDrop));
-      }
-      if (bIdx === 1) {
-        return Math.max(oceanY + 0.14, lerp(f.posY - 0.80, oceanY + 0.28, tDrop));
-      }
-      if (bIdx === 2) return oceanY + 0.48;
-      if (bIdx === 3) return oceanY + 0.04;
-      if (bIdx === 4) return oceanY - 0.80; // 0.84 / 14.0 = 3.43° (<= 3.5°!)
-      return oceanY - 1.80; // 1.00 / 16.2 = 3.53° -> smooth submerged slope to oceanY - 1.80 m!
+      const yPlateau = lerp(f.posY - 0.20, oceanY + 0.28, tDrop);
+      const yWater = oceanY + 0.04;
+      if (bIdx === 0) return lerp(f.posY + 0.04, oceanY + 0.35, tDrop);
+      if (bIdx === 1) return yPlateau;
+      if (bIdx === 2) return yPlateau + (yWater - yPlateau) * 0.28;
+      if (bIdx === 3) return yPlateau + (yWater - yPlateau) * 0.68;
+      if (bIdx === 4) return yWater;
+      return oceanY - 1.65;
     };
 
     // Emit contiguous ring runs (split cleanly at Canal mouth [sWater0..sWater1]) with SHARED vertices for 100% smooth normals!
@@ -4404,8 +4658,8 @@ function buildOrlaIpanemaLeblonCrossSection(
             const bPt = prevRowBase + c + 1;
             const cPt = rowBase + c;
             const dPt = rowBase + c + 1;
-            // Winding: (bPt - a) = +R, (cPt - a) = +T -> R x T = -Y, so (a, cPt, bPt) = T x R = +Y CCW!
-            sandIdx.push(a, cPt, bPt, bPt, cPt, dPt);
+            // Winding: (bPt - a) = +R (seaward->landward), (cPt - a) = +T -> R x T = +Y CCW!
+            sandIdx.push(a, bPt, cPt, bPt, dPt, cPt);
           }
         }
       }
